@@ -6,6 +6,7 @@ package fuse
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -14,61 +15,92 @@ import (
 
 // SegmentLoc describes where a file segment lives on disk.
 type SegmentLoc struct {
-	ShardPath string // absolute path to the shard file
-	Offset    int64  // byte offset within the shard file
-	Size      int64  // uncompressed data size
-	Csize     int64  // compressed data size (0 = not segment-compressed)
-	FileSize  int64  // total original file size
+	ShardPath  string // absolute path to the shard file
+	Offset     int64  // byte offset within the shard file
+	Size       int64  // uncompressed data size
+	Csize      int64  // compressed data size (0 = not segment-compressed)
+	FileOffset int64  // byte offset within the original file
+	FileSize   int64  // total original file size
 }
 
 // Index maps virtual file paths to their physical segment locations.
 // file_path (as stored in t_file, relative) → ordered list of SegmentLoc.
 type Index struct {
 	Files    map[string][]SegmentLoc
-	Compress string // overall compress mode for all files ("", "segment:zstd", "segment:xz", "zstd", "xz")
+	Format   string // bin / tar
+	Compress string // "", "segment:zstd", "segment:xz", "zstd", "xz"
+}
+
+// MountOptions selects the dataset index to build.
+type MountOptions struct {
+	DatasetID   int
+	DatasetRoot string
+	Format      string
+	Compress    string
 }
 
 // BuildIndex queries the database and builds an in-memory index for all files
-// belonging to the given dataset. datasetRoot is the dataset's current_path
-// (where shard files live on disk).
-func BuildIndex(ctx context.Context, db *sql.DB, datasetID int, datasetRoot, compress string) (*Index, error) {
+// belonging to the given dataset. DatasetRoot is where shard files live.
+func BuildIndex(ctx context.Context, db *sql.DB, opts MountOptions) (*Index, error) {
+	if opts.Format == "" {
+		opts.Format = "bin"
+	}
+	if err := ValidateFormatForMount(opts.Format); err != nil {
+		return nil, err
+	}
+	if err := ValidateCompress(opts.Compress); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(opts.DatasetRoot) {
+		return nil, fmt.Errorf("dataset shard root must be absolute: %q", opts.DatasetRoot)
+	}
+
 	query := `
 		SELECT f.file_path, f.file_size,
 		       COALESCE(s.file_path, '') AS shard_rel,
-		       COALESCE(seg.offset, 0), COALESCE(seg.size, 0), COALESCE(seg.csize, 0)
+		       COALESCE(seg.offset, 0), COALESCE(seg.size, 0), COALESCE(seg.csize, 0),
+		       COALESCE(seg.file_offset, 0)
 		FROM t_file f
 		JOIN t_segment seg ON seg.file = f.id
 		JOIN t_shard s ON s.id = seg.shard
 		WHERE f.dataset = ?
-		ORDER BY f.file_path, seg.offset`
+		ORDER BY f.file_path, COALESCE(seg.file_offset, 0), seg.id`
 
-	rows, err := db.QueryContext(ctx, query, datasetID)
+	rows, err := db.QueryContext(ctx, query, opts.DatasetID)
 	if err != nil {
-		return nil, errors.WrapE(err, "query file segments", "dataset_id", datasetID)
+		return nil, errors.WrapE(err, "query file segments", "dataset_id", opts.DatasetID)
 	}
 	defer rows.Close()
 
 	idx := &Index{
 		Files:    make(map[string][]SegmentLoc),
-		Compress: compress,
+		Format:   opts.Format,
+		Compress: opts.Compress,
 	}
 
 	for rows.Next() {
 		var fp string
 		var fileSize int64
 		var shardRel string
-		var offset, size, csize int64
-		if err := rows.Scan(&fp, &fileSize, &shardRel, &offset, &size, &csize); err != nil {
+		var offset, size, csize, fileOffset int64
+		if err := rows.Scan(&fp, &fileSize, &shardRel, &offset, &size, &csize, &fileOffset); err != nil {
 			return nil, errors.WrapE(err, "scan segment row")
 		}
+		if err := ValidateVirtualPath(fp); err != nil {
+			return nil, err
+		}
+		if shardRel == "" {
+			return nil, fmt.Errorf("file %s has empty shard path", fp)
+		}
 
-		shardAbs := filepath.Join(datasetRoot, shardRel)
+		shardAbs := filepath.Join(opts.DatasetRoot, shardRel)
 		idx.Files[fp] = append(idx.Files[fp], SegmentLoc{
-			ShardPath: shardAbs,
-			Offset:    offset,
-			Size:      size,
-			Csize:     csize,
-			FileSize:  fileSize,
+			ShardPath:  shardAbs,
+			Offset:     offset,
+			Size:       size,
+			Csize:      csize,
+			FileOffset: fileOffset,
+			FileSize:   fileSize,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -129,6 +161,40 @@ func (n *DirNode) FileSize() int64 {
 		total += s.Size
 	}
 	return total
+}
+
+// ValidateFormatForMount rejects formats that cannot be read through FUSE.
+func ValidateFormatForMount(format string) error {
+	switch format {
+	case "bin", "tar":
+		return nil
+	case "iso":
+		return fmt.Errorf("ISO shard does not support FUSE random reads; use dataset unpack")
+	default:
+		return fmt.Errorf("unsupported shard format for FUSE: %q", format)
+	}
+}
+
+// ValidateCompress rejects compression modes that are not implemented.
+func ValidateCompress(compress string) error {
+	switch compress {
+	case "", "zstd", "xz", "segment:zstd", "segment:xz":
+		return nil
+	default:
+		return fmt.Errorf("unsupported compress mode for FUSE: %q", compress)
+	}
+}
+
+// ValidateVirtualPath rejects paths that could escape the mount root.
+func ValidateVirtualPath(p string) error {
+	if p == "" || filepath.IsAbs(p) {
+		return fmt.Errorf("invalid virtual path %q", p)
+	}
+	clean := filepath.Clean(p)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("unsafe virtual path %q", p)
+	}
+	return nil
 }
 
 func splitPath(p string) []string {

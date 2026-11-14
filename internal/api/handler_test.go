@@ -106,4 +106,21 @@ func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 	if code != http.StatusServiceUnavailable || env.OK {
 		t.Fatalf("arcsets without PG: code=%d body=%+v", code, env)
 	}
+
+	code, env = doJSON(t, mux, http.MethodPost, "/api/fs/fsck", map[string]any{
+		"dataset_uid": created.UID,
+	})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("fsck dataset: code=%d body=%+v", code, env)
+	}
+	var report struct {
+		OK     bool `json:"ok"`
+		Shards int  `json:"shards"`
+	}
+	if err := json.Unmarshal(env.Data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK || report.Shards == 0 {
+		t.Fatalf("unexpected fsck report: %+v", report)
+	}
 }

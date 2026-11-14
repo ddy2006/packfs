@@ -21,10 +21,12 @@ type Shard struct {
 
 // UnpackInfo is a segment position + original file path, used for unpacking.
 type UnpackInfo struct {
-	FilePath string
-	Offset   int64
-	Size     int64
-	Csize    int64
+	FilePath   string
+	Offset     int64
+	Size       int64
+	Csize      int64
+	FileOffset int64
+	FileSize   int64
 }
 
 // Segment represents a row in the t_segment table.

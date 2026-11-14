@@ -61,24 +61,15 @@ func unpackCmd() *cobra.Command {
 				format = "bin"
 			}
 			shardStore := shard.NewDatasetStore(datasetDB)
-			shards, err := shardStore.FindByDataset(ctx, ds.ID)
+			total, err := shard.UnpackDataset(ctx, shardStore, ds.ID,
+				sourceRoot, targetRoot, compress, format)
 			if err != nil {
-				return errors.WrapE(err, "list dataset shards")
+				return errors.WrapE(err, "unpack dataset")
 			}
-			var total int
-			for _, sh := range shards {
-				n, err := shard.UnpackShardFile(ctx, shardStore, sh.ID,
-					filepath.Join(sourceRoot, sh.FilePath), targetRoot, compress, format)
-				if err != nil {
-					return errors.WrapE(err, "unpack shard", "path", sh.FilePath)
-				}
-				total += n
-			}
-			fmt.Fprintf(os.Stderr, "unpacked %d files from dataset %s (%d shards)\n", total, ds.Name, len(shards))
+			fmt.Fprintf(os.Stderr, "unpacked %d files from dataset %s\n", total, ds.Name)
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{
 				"dataset_uid": ds.UID,
 				"files":       total,
-				"shards":      len(shards),
 			})
 		},
 	}

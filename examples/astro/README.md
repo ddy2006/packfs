@@ -10,20 +10,70 @@
 
 ## 运行
 
-```sh
-# 1) 模拟数据
-bash simulate.sh
+### 1. PostgreSQL（arcset / EC 前置）
 
-# 2) dataset 串行打包 + 解包校验
+arcset 元数据保存在全局 PostgreSQL。首次运行前，在仓库根目录构建并启动独立实例：
+
+```sh
+docker build -t packfs/database build/postgres
+docker run -d --name packfs-pg \
+  -e POSTGRES_DB=packfs \
+  -e POSTGRES_USER=packfs \
+  -e POSTGRES_PASSWORD=changeme \
+  -p 5432:5432 \
+  -v packfs-pgdata:/var/lib/postgresql \
+  packfs/database
+
+export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:5432/packfs?sslmode=disable'
+docker exec packfs-pg pg_isready -U packfs -d packfs
+docker exec packfs-pg psql -U packfs -d packfs -c '\dt'
+```
+
+镜像首次启动时会自动执行 `build/postgres/arcset_schema.sql`；初始化脚本只在空数据卷上运行。需要重置数据库时：
+
+```sh
+docker rm -f packfs-pg
+docker volume rm packfs-pgdata
+```
+
+仅做 dataset 打包（`pack-serial.sh`）不需要 PostgreSQL。
+
+### 2. 打包流程
+
+在 `examples/astro/` 下执行。`full-pipeline.sh` 会先清理并重建 `./data`，已包含模拟数据、dataset 和 arcset 全流程，不需要先跑 `pack-serial.sh`。
+
+```sh
+# 仅 dataset：模拟数据 + 串行打包 + 解包校验
+bash simulate.sh
 bash pack-serial.sh
 
-# 3) 完整流程（含 arcset / EC / recover）
+# 完整流程（含 arcset / EC / recover）
 export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:5432/packfs?sslmode=disable'
 bash full-pipeline.sh --with-ec
 
-# 清理
+# 清理本地数据（不清理 PostgreSQL 数据卷）
 bash full-pipeline.sh --clean
 ```
+
+### 3. FUSE 挂载（可选）
+
+需要系统安装可用的 FUSE（Linux FUSE3 或 macFUSE）。挂载不写数据库，`fs list` / `fs umount` 读取本机 OS 挂载表。
+
+```sh
+# dataset 未加入 arcset 时
+packfs fs mount --source-root=./data/db --mount-point=/tmp/packfs-mnt
+
+# full-pipeline 已执行时，dataset 已被吸收，使用 arcset 挂载
+PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:5432/packfs?sslmode=disable' \
+  packfs fs mount --arcset-id=<id> --dataset-db-dir=./data/db --mount-point=/tmp/packfs-mnt
+
+packfs fs list
+packfs fs fsck --dataset-db=./data/db/<uid>.db
+packfs fs fsck --arcset-id=<id> --checksum --ec
+packfs fs umount --mount-point=/tmp/packfs-mnt
+```
+
+> 本机 macOS 14 + osxfuse（2019）环境在 go-fuse `getConnection` 阻塞，实际 mount 需在兼容环境验收；索引与读取已有单元测试。
 
 环境变量：
 

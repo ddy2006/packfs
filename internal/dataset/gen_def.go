@@ -1,9 +1,19 @@
 package dataset
 
-// GenerateShardDefs groups files into shards based on shard_max_bytes.
-// Files are kept in order; if a single file exceeds shardMaxBytes, it is split
-// into multiple segments. Otherwise files are kept whole.
+import "github.com/sirupsen/logrus"
+
+// GenerateShardDefs groups files into bin shards based on shard_max_bytes.
+// It is kept for callers that use the default bin split behavior.
 func GenerateShardDefs(files []*File, shardMaxBytes int64, datasetID int) []ShardDef {
+	return GenerateShardDefsForFormat(files, shardMaxBytes, datasetID, "bin")
+}
+
+// GenerateShardDefsForFormat groups files into shards based on shard_max_bytes.
+// Files are kept in order. For bin, a file larger than shardMaxBytes is split
+// into multiple segments. For tar/iso, files are never split; a file larger
+// than shardMaxBytes is packed whole and produces an oversized shard.
+func GenerateShardDefsForFormat(files []*File, shardMaxBytes int64, datasetID int, format string) []ShardDef {
+	splitFiles := format == "" || format == "bin"
 	var shards []ShardDef
 	var current ShardDef
 	var currentSize int64
@@ -18,6 +28,25 @@ func GenerateShardDefs(files []*File, shardMaxBytes int64, datasetID int) []Shar
 	}
 
 	for _, f := range files {
+		if !splitFiles {
+			if shardMaxBytes > 0 && currentSize > 0 && currentSize+f.FileSize > shardMaxBytes {
+				emit()
+			}
+			if shardMaxBytes > 0 && f.FileSize > shardMaxBytes {
+				logrus.Warnf("%s: file size %d exceeds shard max %d; packing whole file into one shard",
+					f.FilePath, f.FileSize, shardMaxBytes)
+			}
+			current.Segments = append(current.Segments, SegmentDesc{
+				FilePath:    f.FilePath,
+				FileSize:    f.FileSize,
+				FileOffset:  0,
+				SegmentSize: f.FileSize,
+				FileID:      0,
+			})
+			currentSize += f.FileSize
+			continue
+		}
+
 		// 文件不超过 maxBytes：整体处理
 		if shardMaxBytes == 0 || f.FileSize <= shardMaxBytes {
 			// 当前 shard 放不下 → 关闭，新建

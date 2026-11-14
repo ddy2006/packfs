@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
@@ -293,20 +292,11 @@ func (s *Server) unpackDataset(w http.ResponseWriter, r *http.Request) {
 		sourceRoot = ds.CurrentPath
 	}
 	store := shard.NewDatasetStore(dsDB)
-	shards, err := store.FindByDataset(r.Context(), ds.ID)
+	total, err := shard.UnpackDataset(r.Context(), store, ds.ID,
+		sourceRoot, req.TargetRoot, compress, format)
 	if err != nil {
 		writeOpError(w, err)
 		return
 	}
-	total := 0
-	for _, sh := range shards {
-		n, err := shard.UnpackShardFile(r.Context(), store, sh.ID,
-			filepath.Join(sourceRoot, sh.FilePath), req.TargetRoot, compress, format)
-		if err != nil {
-			writeOpError(w, err)
-			return
-		}
-		total += n
-	}
-	writeOK(w, map[string]any{"uid": uid, "files": total, "shards": len(shards)})
+	writeOK(w, map[string]any{"uid": uid, "files": total})
 }

@@ -27,11 +27,12 @@ func makeBin(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 	defer out.Close()
 
 	type segInfo struct {
-		offset   int64
-		size     int64
-		csize    int64
-		fileID   int
-		fileSize int64
+		offset     int64
+		size       int64
+		csize      int64
+		fileID     int
+		fileOffset int64
+		fileSize   int64
 	}
 	var segInfos []segInfo
 	var totalSize int64
@@ -58,19 +59,16 @@ func makeBin(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 					seg.Path, dbSize, info.Size())
 			}
 		}
+		if err := validateSegmentForFormat(cfg.Format, seg, dbSize); err != nil {
+			return nil, errors.WrapE(err, "validate segment", "path", seg.Path)
+		}
 
 		f, err := os.Open(srcPath)
 		if err != nil {
 			return nil, errors.WrapE(err, "open source file", "path", seg.Path)
 		}
 
-		var rawData []byte
-		if seg.Size <= 0 {
-			rawData, err = io.ReadAll(f)
-		} else {
-			rawData = make([]byte, seg.Size)
-			_, err = io.ReadFull(f, rawData)
-		}
+		rawData, err := readSourceSegment(f, seg.Offset, seg.Size)
 		f.Close()
 		if err != nil {
 			return nil, errors.WrapE(err, "read source file", "path", seg.Path)
@@ -98,11 +96,12 @@ func makeBin(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 		}
 
 		segInfos = append(segInfos, segInfo{
-			offset:   offset,
-			size:     int64(len(rawData)),
-			csize:    csize,
-			fileID:   fileID,
-			fileSize: dbSize,
+			offset:     offset,
+			size:       int64(len(rawData)),
+			csize:      csize,
+			fileID:     fileID,
+			fileOffset: seg.Offset,
+			fileSize:   dbSize,
 		})
 	}
 
@@ -137,7 +136,7 @@ func makeBin(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 			Csize:      si.csize,
 			Shard:      shardID,
 			File:       si.fileID,
-			FileOffset: 0,
+			FileOffset: si.fileOffset,
 			FileSize:   si.fileSize,
 		})
 	}

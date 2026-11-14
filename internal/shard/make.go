@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"os"
 
 	"github.com/kaichao/gopkg/errors"
 )
@@ -43,6 +45,12 @@ func MakeShardWithWriter(ctx context.Context, db *sql.DB, writer ShardWriter, cf
 	if cfg.Format == "" {
 		cfg.Format = "bin"
 	}
+	if err := ValidateFormat(cfg.Format); err != nil {
+		return nil, err
+	}
+	if err := ValidateCompress(cfg.Compress); err != nil {
+		return nil, err
+	}
 	switch cfg.Format {
 	case "tar":
 		return makeTar(ctx, db, writer, cfg, segs, outputPath)
@@ -53,6 +61,64 @@ func MakeShardWithWriter(ctx context.Context, db *sql.DB, writer ShardWriter, cf
 	default:
 		return nil, fmt.Errorf("unknown shard format: %s", cfg.Format)
 	}
+}
+
+// ValidateFormat checks a dataset shard format.
+func ValidateFormat(format string) error {
+	switch format {
+	case "bin", "tar", "iso":
+		return nil
+	default:
+		return fmt.Errorf("unsupported shard format %q (want bin, tar, or iso)", format)
+	}
+}
+
+// ValidateCompress checks a supported compression mode. Unsupported modes are
+// rejected instead of being silently treated as uncompressed.
+func ValidateCompress(compress string) error {
+	switch compress {
+	case "", "zstd", "xz", "segment:zstd", "segment:xz":
+		return nil
+	default:
+		return fmt.Errorf("unsupported compress mode %q", compress)
+	}
+}
+
+// readSourceSegment reads size bytes at offset from f. size <= 0 means read
+// from offset to EOF.
+func readSourceSegment(f *os.File, offset, size int64) ([]byte, error) {
+	if offset < 0 || size < 0 {
+		return nil, fmt.Errorf("invalid segment range offset=%d size=%d", offset, size)
+	}
+	if size > 0 {
+		buf := make([]byte, size)
+		if _, err := f.ReadAt(buf, offset); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(f)
+}
+
+// validateSegmentForFormat rejects split segments for archive formats that
+// cannot represent a file across multiple shards.
+func validateSegmentForFormat(format string, seg SegmentDef, fileSize int64) error {
+	if format == "bin" {
+		return nil
+	}
+	if seg.Offset != 0 {
+		return fmt.Errorf("%s does not support split segments (offset=%d)", format, seg.Offset)
+	}
+	if seg.Size > 0 && fileSize > 0 && seg.Size != fileSize {
+		return fmt.Errorf("%s does not support partial file segments (size=%d file_size=%d)",
+			format, seg.Size, fileSize)
+	}
+	return nil
 }
 
 // resolveSegFileID queries t_file for the file ID of a segment's relative path.

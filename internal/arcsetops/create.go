@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"time"
 
 	"github.com/ddy2006/packfs/internal/arcset"
@@ -39,6 +40,10 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 	}
 	if opts.TargetRoot == "" {
 		return nil, fmt.Errorf("target root is required")
+	}
+	targetRoot, err := filepath.Abs(opts.TargetRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve target root: %w", err)
 	}
 	if opts.EC == "" {
 		return nil, fmt.Errorf("ec is required")
@@ -102,7 +107,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 	a, err := store.Create(ctx, arcset.CreateParams{
 		Name:        opts.Name,
 		Label:       opts.Label,
-		CurrentPath: opts.TargetRoot,
+		CurrentPath: targetRoot,
 		Metadata:    metadata,
 		Comment:     opts.Comment,
 	})

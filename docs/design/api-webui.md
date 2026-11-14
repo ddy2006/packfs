@@ -1,6 +1,6 @@
 # API / WebUI
 
-## 现状（2026-10-30）
+## 现状（2026-11-14）
 
 - `internal/api` 已切到 dataset SQLite + PostgreSQL；`packfs serve --db-dir=...` 启动。
 - dataset 端点扫描 `--db-dir` 下的独立 SQLite；arcset 端点使用 `PACKFS_PG_URL`。
@@ -34,9 +34,11 @@
 | POST | `/api/arcsets/{id}/export` | 生成 `arcset.json` |
 | GET | `/api/arcsets/{id}/shards` | PG shard 列表 |
 | GET | `/api/arcsets/{id}/plan` | 实际条带布局（WebUI EC 预览） |
-| GET | `/api/fs/mounts` | PG `t_fs_mount` 列表 |
-| DELETE | `/api/fs/mounts?mount_point=...` | 删除挂载记录 |
+| GET | `/api/fs/mounts` | 本机 OS 挂载表中的 packfs 挂载 |
+| POST | `/api/fs/fsck` | 只读完整性检查（dataset 或 arcset） |
 | POST | `/api/simulate` | 生成仿真数据 |
+
+`POST /api/fs/fsck` 返回 `target` / `shards` / `files` / `issues` / `ok`；arcset 的 `files` 为所有关联 dataset 文件数之和。
 
 WebUI 旧路径 `/api/ec/plan/{id}`、`/api/ec/encode/{id}`、`/api/ec/recover/{id}` 保留为兼容别名。
 
@@ -45,7 +47,7 @@ WebUI 旧路径 `/api/ec/plan/{id}`、`/api/ec/encode/{id}`、`/api/ec/recover/{
 - 单 shard 详情 / 单 shard 校验 / 单 shard 解包端点。
 - dataset / arcset 删除端点（级联范围待定）。
 - `arcset rebuild`（首版不实现）。
-- FUSE 挂载/卸载 API 与 WebUI 页签；目前只提供挂载记录列表/删除，挂载仍用 CLI。
+- FUSE 挂载/卸载 API；挂载仍用 CLI，API 只提供本机挂载列表和 fsck。
 - 异步任务/轮询；长操作同步阻塞。
 
 ## WebUI
@@ -55,6 +57,7 @@ WebUI 旧路径 `/api/ec/plan/{id}`、`/api/ec/encode/{id}`、`/api/ec/recover/{
 - Shard 页签：按 dataset UID 查看 DATA shard 与 segment；`--gen-only` dataset 可生成 shards。
 - Arcset 页签：创建（EC/groups/layout/partition-capacity）、append dataset、列表显示 `status/build_phase/health/parity_degraded`、容量。
 - EC 页签：按实际 PG 布局展示 data/EC/PAD；支持 build-data、make-ec、validate、export、expand、recover。
+- 文件系统页签：展示本机 packfs 挂载和 fsck 结果；不触发挂载/卸载。
 - 不展示介质/磁带状态；也不展示外部流水线任务进度。
 
 ## 约定
@@ -71,4 +74,4 @@ WebUI 旧路径 `/api/ec/plan/{id}`、`/api/ec/encode/{id}`、`/api/ec/recover/{
 2. 解包是否允许覆盖？默认目标目录规则？
 3. WebUI 是否需要触发下游移交（调用外部 API），还是仅生成 manifest 由人工导入？
 4. 长操作是否需要异步任务/轮询，还是同步阻塞？
-5. FUSE 挂载是否由 serve 进程托管，还是始终由 CLI 触发？
+5. FUSE 挂载始终由 CLI 触发；serve 只提供本机挂载列表和 fsck。

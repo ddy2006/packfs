@@ -51,6 +51,16 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if opts.RootDir == "" {
 		return nil, fmt.Errorf("root directory is required")
 	}
+	format := opts.Format
+	if format == "" {
+		format = "bin"
+	}
+	if err := shard.ValidateFormat(format); err != nil {
+		return nil, err
+	}
+	if err := shard.ValidateCompress(opts.Compress); err != nil {
+		return nil, err
+	}
 	dbDir := opts.DBDir
 	if dbDir == "" {
 		dbDir = dataset.DefaultDBDir()
@@ -91,12 +101,12 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if targetRoot == "" {
 		targetRoot = ds.CurrentPath
 	}
+	targetRoot, err = filepath.Abs(targetRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve shard root: %w", err)
+	}
 	if err := os.MkdirAll(targetRoot, 0755); err != nil {
 		return nil, fmt.Errorf("create shard root: %w", err)
-	}
-	format := opts.Format
-	if format == "" {
-		format = "bin"
 	}
 	meta := ds.Metadata
 	if meta == nil {
@@ -297,7 +307,7 @@ func buildShards(ctx context.Context, dsDB *sql.DB, store *dataset.DatasetStore,
 	if err != nil {
 		return 0, fmt.Errorf("list dataset files: %w", err)
 	}
-	defs := dataset.GenerateShardDefs(files, shardMaxBytes, ds.ID)
+	defs := dataset.GenerateShardDefsForFormat(files, shardMaxBytes, ds.ID, format)
 	shardStore := shard.NewDatasetStore(dsDB)
 	for _, def := range defs {
 		outName := fmt.Sprintf("%04d.%s", def.Seq, format)

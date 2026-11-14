@@ -42,7 +42,11 @@ func buildTestIndex(t *testing.T) *Index {
 		t.Fatal(err)
 	}
 	defer dsDB.Close()
-	idx, err := BuildIndex(context.Background(), dsDB, result.Dataset.ID, shardDir, "")
+	idx, err := BuildIndex(context.Background(), dsDB, MountOptions{
+		DatasetID:   result.Dataset.ID,
+		DatasetRoot: shardDir,
+		Format:      "bin",
+	})
 	if err != nil {
 		t.Fatalf("build index: %v", err)
 	}

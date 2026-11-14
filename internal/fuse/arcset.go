@@ -13,13 +13,33 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// ArcsetMountOptions selects an arcset mount.
+type ArcsetMountOptions struct {
+	ArcsetID     int64
+	DatasetDBDir string // optional override for t_dataset_ref.sqlite_path
+}
+
 // BuildArcsetIndex builds a virtual index from PG placement plus each
 // dataset SQLite. The virtual tree root contains one directory per dataset_key.
-func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Index, error) {
+func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountOptions) (*Index, error) {
+	arcsetID := opts.ArcsetID
 	store := arcset.NewPGStore(pool)
 	a, err := store.FindByID(ctx, arcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
+	}
+	if !filepath.IsAbs(a.CurrentPath) {
+		return nil, fmt.Errorf("arcset current_path must be absolute: %q", a.CurrentPath)
+	}
+	format, _ := a.Metadata["format"].(string)
+	if format != "" {
+		if err := ValidateFormatForMount(format); err != nil {
+			return nil, err
+		}
+	}
+	compress, _ := a.Metadata["compress"].(string)
+	if err := ValidateCompress(compress); err != nil {
+		return nil, err
 	}
 	relations, err := store.ListRelations(ctx, arcsetID)
 	if err != nil {
@@ -37,38 +57,61 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (
 		dataPath[fmt.Sprintf("%d/%d", *sh.DatasetRef, *sh.Seq)] = sh.FilePath
 	}
 
-	idx := &Index{Files: map[string][]SegmentLoc{}}
-	idx.Compress, _ = a.Metadata["compress"].(string)
+	idx := &Index{Files: map[string][]SegmentLoc{}, Format: format, Compress: compress}
 	for _, rel := range relations {
-		dsDB, err := db.OpenDatasetSQLite(rel.SQLitePath, true)
+		sqlitePath := rel.SQLitePath
+		if opts.DatasetDBDir != "" {
+			sqlitePath = filepath.Join(opts.DatasetDBDir, rel.UID+".db")
+		}
+		dsDB, err := db.OpenDatasetSQLite(sqlitePath, true)
 		if err != nil {
-			return nil, fmt.Errorf("open dataset %s: %w", rel.UID, err)
+			return nil, fmt.Errorf("open dataset %s (%s): %w", rel.UID, sqlitePath, err)
 		}
 		ds, err := findDataset(ctx, dsDB)
 		if err != nil {
 			dsDB.Close()
 			return nil, fmt.Errorf("find dataset %s: %w", rel.UID, err)
 		}
+		if idx.Format == "" {
+			idx.Format, _ = ds.Metadata["format"].(string)
+			if idx.Format == "" {
+				idx.Format = "bin"
+			}
+			if err := ValidateFormatForMount(idx.Format); err != nil {
+				dsDB.Close()
+				return nil, err
+			}
+		}
 		if idx.Compress == "" {
 			idx.Compress, _ = ds.Metadata["compress"].(string)
+			if err := ValidateCompress(idx.Compress); err != nil {
+				dsDB.Close()
+				return nil, err
+			}
 		}
 		rows, err := dsDB.QueryContext(ctx, `
 			SELECT f.file_path, f.file_size, COALESCE(seg.offset,0),
-			       COALESCE(seg.size,0), COALESCE(seg.csize,0), s.seq
+			       COALESCE(seg.size,0), COALESCE(seg.csize,0),
+			       COALESCE(seg.file_offset,0), s.seq
 			FROM t_file f
 			JOIN t_segment seg ON seg.file = f.id
 			JOIN t_shard s ON s.id = seg.shard
 			WHERE f.dataset = ?
-			ORDER BY f.file_path, seg.offset`, ds.ID)
+			ORDER BY f.file_path, COALESCE(seg.file_offset,0), seg.id`, ds.ID)
 		if err != nil {
 			dsDB.Close()
 			return nil, fmt.Errorf("query dataset %s: %w", rel.UID, err)
 		}
 		for rows.Next() {
 			var fp string
-			var fileSize, offset, size, csize int64
+			var fileSize, offset, size, csize, fileOffset int64
 			var seq int
-			if err := rows.Scan(&fp, &fileSize, &offset, &size, &csize, &seq); err != nil {
+			if err := rows.Scan(&fp, &fileSize, &offset, &size, &csize, &fileOffset, &seq); err != nil {
+				rows.Close()
+				dsDB.Close()
+				return nil, err
+			}
+			if err := ValidateVirtualPath(fp); err != nil {
 				rows.Close()
 				dsDB.Close()
 				return nil, err
@@ -80,11 +123,12 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (
 			}
 			virtual := filepath.ToSlash(filepath.Join(rel.DatasetKey, fp))
 			idx.Files[virtual] = append(idx.Files[virtual], SegmentLoc{
-				ShardPath: shardPath,
-				Offset:    offset,
-				Size:      size,
-				Csize:     csize,
-				FileSize:  fileSize,
+				ShardPath:  shardPath,
+				Offset:     offset,
+				Size:       size,
+				Csize:      csize,
+				FileOffset: fileOffset,
+				FileSize:   fileSize,
 			})
 		}
 		if err := rows.Err(); err != nil {
@@ -94,6 +138,9 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (
 		}
 		rows.Close()
 		dsDB.Close()
+	}
+	if idx.Format == "" {
+		idx.Format = "bin"
 	}
 	return idx, nil
 }
@@ -112,13 +159,14 @@ func findDataset(ctx context.Context, db *sql.DB) (*dataset.Dataset, error) {
 }
 
 // MountArcset mounts an arcset read-only. Root children are dataset_key dirs.
-func MountArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, mountPoint string) (*fuse.Server, error) {
-	idx, err := BuildArcsetIndex(ctx, pool, arcsetID)
+func MountArcset(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountOptions,
+	mountPoint, fsName string) (*fuse.Server, error) {
+	idx, err := BuildArcsetIndex(ctx, pool, opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(idx.Files) == 0 {
-		return nil, fmt.Errorf("no files found for arcset %d", arcsetID)
+		return nil, fmt.Errorf("no files found for arcset %d", opts.ArcsetID)
 	}
-	return mountIndex(idx, mountPoint)
+	return MountIndex(idx, mountPoint, fsName)
 }

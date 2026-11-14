@@ -21,7 +21,7 @@
 | **DATA / EC / PAD** | shard 类型：数据、校验、0 字节填充；`m=0` 时只有 DATA | — |
 | **dataset** | 不可变文件集合，生成不带分区前缀的数据 shard | — |
 | **dataset SQLite** | 每个 dataset 一个独立 SQLite 文件 `<dataset_uid>.db`，保存 dataset/file/segment/DATA shard；首次注册到 arcset 后冻结 | — |
-| **PostgreSQL 全局库** | arcset 层权威库：`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`（DATA/EC/PAD）、`t_fs_mount` | — |
+| **PostgreSQL 全局库** | arcset 层权威库：`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`（DATA/EC/PAD）；`t_fs_mount` 已废弃 | — |
 | **dataset_uid** | dataset 的全局标识，本地生成 UUID；写入 dataset SQLite 和 PG 的 `t_dataset_ref` | — |
 | **dataset status** | dataset SQLite 生命周期：`building` / `built`；build 完成 = 所有 DATA shard 生成并写入 checksum；`--gen-only` 全部 `shard make` 完成后执行 `dataset mark-built` 置 `built` | — |
 | **frozen（冻结）** | dataset SQLite 首次在 PG 注册成功后转为只读；冻结后不再修改 | — |

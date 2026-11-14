@@ -80,6 +80,10 @@ func doMakeShardDataset(defFile string, meta shard.DefFileMeta, segs []shard.Seg
 	if targetRoot == "" {
 		targetRoot = ds.CurrentPath
 	}
+	targetRoot, err = filepath.Abs(targetRoot)
+	if err != nil {
+		return errors.WrapE(err, "resolve shard output directory")
+	}
 
 	outName := strings.TrimSuffix(filepath.Base(defFile), ".def")
 	outPath := filepath.Join(targetRoot, outName)

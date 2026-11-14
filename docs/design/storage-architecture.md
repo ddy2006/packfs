@@ -9,7 +9,7 @@
 |----|------|------|----------|
 | dataset 层 | 每个 dataset 一个 SQLite 文件 | `t_dataset`、`t_file`、`t_segment`、`t_shard`（仅 DATA） | 本地创建；build 完成后首次注册到 arcset 即冻结；只读 |
 | arcset 层 | 全局 PostgreSQL | `t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`（DATA/EC/PAD） | 随 arcset 构建、校验、恢复、扩容变化 |
-| 挂载状态 | 全局 PostgreSQL | `t_fs_mount` | 挂载记录统一在 PG；dataset SQLite 只读 |
+| 挂载状态 | 本机 OS 挂载表 | — | 不持久化；`t_fs_mount` 废弃；dataset SQLite 只读 |
 
 - dataset SQLite 是 file → segment → DATA shard 的权威来源。
 - PG 是 arcset 布局、DATA/EC/PAD 清单、容量与健康状态的权威来源。
@@ -21,7 +21,7 @@
 
 - `PACKFS_PG_URL`：PostgreSQL DSN。
 - dataset SQLite：`--db-dir` 指定；缺省 `$PACKFS_DATASET_DB_DIR`，未设置时 `~/data/packfs/datasets`。
-- 挂载状态：PG `t_fs_mount`；dataset SQLite 保持只读。
+- 挂载状态：不写数据库；以本机 OS 挂载表为准；dataset SQLite 保持只读。
 
 ## 2. 全局身份
 
@@ -90,7 +90,7 @@ dataset SQLite:  building ──所有 DATA shard 完成──> built
 | `t_arcset` | `id`、`name`、`metadata`、`status`、`build_phase`、`health`、`parity_degraded` | arcset 参数与状态 |
 | `r_arcset_dataset_ref` | `arcset`、`dataset_ref`、`dataset_key`、`append_order` | `UNIQUE(dataset_ref)` 保证一 dataset 一 arcset |
 | `t_shard` | `arcset`、`dataset_ref`、`dataset_key`、`seq`、`stripe_seq`、`group_no`、`pos`、`partition`、`file_path`、`type` | DATA/EC/PAD 布局与快照 |
-| `t_fs_mount` | `mount_point`、`type`、`dataset_uid`、`arcset` | 挂载记录统一在 PG；dataset 用 uid 逻辑引用 |
+| `t_fs_mount` | `mount_point`、`type`、`dataset_uid`、`arcset` | 已废弃；新 fs 不写入，保留历史 schema |
 
 索引与约束：
 
@@ -151,9 +151,9 @@ dataset SQLite:  building ──所有 DATA shard 完成──> built
 
 ## 8. 挂载
 
-- dataset 挂载：只支持未吸收的 dataset，要求 shard 仍在 `dataset.metadata.shard_root`（未设置时 `current_path`）；dataset SQLite 只读。
-- arcset 挂载：读 PG 的 arcset/relation/shard，再按 `dataset_ref.sqlite_path` 打开各 dataset SQLite 的 file/segment；跨库在应用层 join。`sqlite_path` 必须是当前节点可访问的路径。
-- `t_fs_mount` 在 PG；`fs mount` / `fs umount` / `fs list` 都访问 PG。PG 不可用时已挂载实例继续运行，新挂载失败。
+- dataset 挂载：只支持未吸收的 dataset，要求 shard 仍在 `dataset.metadata.shard_root`（未设置时 `current_path`）；dataset SQLite 只读。是否已吸收按物理 shard 是否存在判断，不依赖 PG。
+- arcset 挂载：读 PG 的 arcset/relation/shard，再按 `dataset_ref.sqlite_path`（可用 `--dataset-db-dir` 覆盖）打开各 dataset SQLite 的 file/segment；跨库在应用层 join。`sqlite_path` 必须是当前节点可访问的路径。
+- 挂载不写数据库；`fs mount` / `fs umount` / `fs list` 以本机 OS 挂载表为准。dataset 挂载不依赖 PG；arcset 挂载需要 PG。
 - 读取缺失 shard 返回 `ENOENT`；详见 [fuse.md](fuse.md)。
 
 ## 9. 待确认

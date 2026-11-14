@@ -4,9 +4,9 @@
 
 ## 功能概述
 
-- **打包**：将目录下所有文件打包成多个 shard。支持 bin（二进制拼接）和 tar 两种格式，支持 zstd / xz / zstd_seekable 压缩（shard 级或 segment 级）。记录每个 segment 在 shard 中的位置和大小，支持 `shard_max_bytes` 控制分片粒度。
-- **解包**：从 shard 文件恢复原始文件，自动处理压缩。支持 bin 和 tar 两种格式。
-- **挂载**：通过 FUSE 只读挂载未吸收的 dataset，或挂载 arcset；arcset 挂载跨 PG 与 dataset SQLite 读取（需要 `segment:*` 或 `zstd_seekable` 压缩才能支持随机读取）。
+- **打包**：将目录下所有文件打包成多个 shard。支持 bin（二进制拼接）、tar 和 iso，支持 zstd / xz 压缩（shard 级或 segment 级）。bin 支持大文件跨 shard；tar/iso 不拆分文件。`zstd_seekable` 未实现，入口直接报错。
+- **解包**：从 shard 文件恢复原始文件，自动处理压缩。支持 bin、tar 和 iso。
+- **挂载**：通过 FUSE 只读挂载未吸收的 dataset，或挂载 arcset；arcset 挂载跨 PG 与 dataset SQLite 读取。bin/tar 支持挂载，iso 不纳入 FUSE 新功能。
 - **校验**：重算 SHA-256 checksum 与 DB 记录对比；recover 不改变 checksum。
 - **导出**：`arcset export` 生成 `arcset.json`，不复制 dataset SQLite。
 
@@ -36,7 +36,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 |----|------|------|
 | dataset | 每个 dataset 一个 SQLite `<uid>.db` | `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA） |
 | arcset | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`（DATA/EC/PAD） |
-| 挂载 | 全局 PostgreSQL | `t_fs_mount` |
+| 挂载 | 本机 OS 挂载表 | 不持久化；`t_fs_mount` 废弃 |
 
 - 无跨库外键；逻辑键为 `dataset_uid` + `seq`。
 - dataset SQLite build 完成（所有 DATA shard 生成）后 `status=built`；首次 arcset 注册后冻结。
@@ -153,12 +153,12 @@ packfs shard make --def-file=./data/def/0000.tar.def --output-dir=./data/shard
 
 | 值 | 级别 | 算法 | 支持 mount |
 |----|------|------|-----------|
-| `""` | — | 无 | — |
-| `"zstd"` | shard | zstd | 否 |
-| `"xz"` | shard | xz | 否 |
+| `""` | — | 无 | 是 |
+| `"zstd"` | shard | zstd | 是，但每次读取全量解压 |
+| `"xz"` | shard | xz | 是，但每次读取全量解压 |
 | `"segment:zstd"` | segment | zstd | 是 |
 | `"segment:xz"` | segment | xz | 是 |
-| `"zstd_seekable"` | shard | zstd seekable | 是 |
+| `"zstd_seekable"` | shard | zstd seekable | 否，未实现 |
 
 ## 状态机
 
@@ -258,8 +258,8 @@ POST   /api/arcsets/{id}/build-data          → 移动 DATA shard
 POST   /api/arcsets/{id}/make-ec|validate|recover|expand|export
 GET    /api/arcsets/{id}/shards|plan         → shard 清单 / 条带布局
 
-GET    /api/fs/mounts                        → PG 挂载记录列表
-DELETE /api/fs/mounts?mount_point=...        → 删除挂载记录
+GET    /api/fs/mounts                        → 本机 OS 挂载表中的 packfs 挂载
+POST   /api/fs/fsck                          → dataset / arcset 只读完整性检查
 ```
 
 完整端点与缺口见 [design/api-webui.md](design/api-webui.md)。
@@ -270,6 +270,7 @@ DELETE /api/fs/mounts?mount_point=...        → 删除挂载记录
 - 工作流管道：页面顶部横向展示 `📁 源目录 → 📦 Dataset → 🔧 Shard → 📚 Arcset → 🛡️ EC → 🤝 移交下游存储`
 - EC 可视化：data shard 大方块 + EC parity 小方块，丢失/恢复状态颜色区分
 - CLI 命令栏：实时显示对应 packfs 命令，可一键复制
+- 文件系统页签：展示本机 packfs 挂载和 fsck 结果，不提供挂载/卸载按钮
 
 ### 与 CLI 的关系
 

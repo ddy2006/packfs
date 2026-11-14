@@ -79,6 +79,7 @@
     <button class="nav-btn" data-tab="shard">🔧 Shard 打包</button>
     <button class="nav-btn" data-tab="ec">🛡️ EC 纠删码</button>
     <button class="nav-btn" data-tab="arcset">📚 Arcset</button>
+    <button class="nav-btn" data-tab="fs">🗂️ 文件系统</button>
   </nav>
 
   <main class="container">
@@ -403,6 +404,53 @@
           </tbody>
         </table>
       </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- Tab 5: 文件系统                                                   -->
+    <!-- ================================================================ -->
+    <section class="tab-content" id="tab-fs">
+
+      <div class="card">
+        <h2 class="card-title">本机 packfs 挂载</h2>
+        <p class="card-desc">来自 serve 所在节点的 OS 挂载表；挂载/卸载仍通过 CLI 执行。</p>
+        <button class="btn btn-secondary" id="btn-refresh-mounts">刷新挂载列表</button>
+        <table class="table" id="fs-mount-table" style="margin-top:.75rem">
+          <thead>
+            <tr><th>挂载点</th><th>类型</th><th>目标</th><th>FSType</th></tr>
+          </thead>
+          <tbody id="fs-mount-tbody">
+            <tr class="placeholder"><td colspan="4">暂无 packfs 挂载</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">文件系统检查（只读）</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label for="fs-target-type">检查对象</label>
+            <select id="fs-target-type">
+              <option value="dataset">Dataset</option>
+              <option value="arcset">Arcset</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fs-target-id">Dataset UID / Arcset ID</label>
+            <select id="fs-target-id"></select>
+          </div>
+          <div class="field">
+            <label>选项</label>
+            <label><input type="checkbox" id="fs-checksum"> 校验 SHA-256</label>
+            <label><input type="checkbox" id="fs-ec"> 校验 EC 条带</label>
+          </div>
+          <div class="field field-btn">
+            <button class="btn btn-primary" id="btn-fsck">执行 fsck</button>
+          </div>
+        </div>
+        <div id="fsck-result" style="margin-top:.75rem"></div>
+      </div>
+
     </section>
 
   </main>

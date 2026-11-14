@@ -2,7 +2,7 @@
 
 ## 1. PostgreSQL
 
-现状（2026-10-30）：核心链路与 API/WebUI 已切到两层存储。`pgx`、`PGStore`、per-dataset SQLite Store、共享 datasetops/arcsetops、流式 EC、FUSE 索引、API/WebUI 和 examples 已落地。
+现状（2026-11-14）：核心链路与 API/WebUI 已切到两层存储。`pgx`、`PGStore`、per-dataset SQLite Store、共享 datasetops/arcsetops、流式 EC、FUSE 索引、API/WebUI 和 examples 已落地。
 
 仍需补：
 
@@ -10,7 +10,7 @@
 - PG 集成测试已补基础（临时 schema）；仍缺故障注入与高并发测试。
 - API/WebUI 已切到新 Store；旧命令 `dataset validate/finalize`、`arcset rebuild`、旧 `shard make-ec/recover` 已移除。
 - `arcset show/expand` 与 `--ec-parallel` 已实现；expand/create 有测试，show 与并行编码仍缺专门断言。
-- `t_fs_mount` 在 PG；`fs umount`/`fs list` 已实现，`fsck` 未实现。
+- 挂载记录不再写 `t_fs_mount`；`t_fs_mount` 废弃。`fs mount`/`fs umount`/`fs list` 以 OS 挂载表为准；`fsck` 已实现，支持 dataset/arcset、checksum、EC、JSON。
 
 ## 2. 测试缺口
 
@@ -20,10 +20,10 @@
 - `internal/arcsetops`：create/expand/ParseBytes；append 由 builddata/FUSE 测试覆盖。
 - `internal/ec`：多 chunk 的流式 encode/verify/reconstruct 正确性；尚无硬性内存上限断言和 100GB 基准。
 - `internal/builddata`：placement 单元测试；PG 下的幂等、删除 PG 行后的崩溃重试测试。
-- `internal/fuse`：dataset 索引/DirTree、arcset 跨库索引测试；实际 mount 在本机 macFUSE 阻塞。
+- `internal/fuse`：dataset 索引/DirTree、arcset 跨库索引、bin/tar 读取、跨 shard、Open 检查测试；Linux FUSE3 真实挂载已验收，本机 macFUSE 仍阻塞。
 - `internal/db`：仍缺 dataset SQLite schema、PG schema、迁移测试。
 - 故障注入：已覆盖 build-data 单行缺失重试；仍缺 PG 写入中途失败、进程中断等更强故障注入。
-- WebUI：无浏览器自动化；API 层已覆盖。
+- WebUI：无浏览器自动化；API 层已覆盖。文件系统页签和 fsck API 已实现。
 
 ## 3. 文档同步
 
@@ -34,7 +34,7 @@
 
 仍待同步：
 
-- `cmd/cli/README.md` 仍是旧命令参考。
+- `cmd/cli/README.md` 的 fs 部分已更新；其余命令仍需逐节核对。
 - `webui/README.md` 已按新 API/下游存储描述更新。
 - `docs/todo.md` 的 Phase 进度尚未重排。
 

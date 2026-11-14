@@ -27,6 +27,7 @@
     datasets: [],
     arcsets: [],
     shards: [],
+    mounts: [],
     selectedDatasetUID: '',
     online: false,
     postgres: false,
@@ -106,6 +107,7 @@
     }
     if (tabName === 'ec') refreshECTabSelects();
     if (tabName === 'arcset') refreshArcsetTabSelects();
+    if (tabName === 'fs') refreshFsTab();
   }
   $('#nav').addEventListener('click', (e) => {
     const btn = e.target.closest('.nav-btn');
@@ -215,6 +217,81 @@
     ).join('') || '<option value="">-- 无 Dataset --</option>';
     if (dsCurrent) dsSel.value = dsCurrent;
   }
+
+  function refreshFsTab() {
+    refreshFsTargets();
+    loadMounts();
+  }
+
+  function refreshFsTargets() {
+    const type = $('#fs-target-type').value;
+    const sel = $('#fs-target-id');
+    if (type === 'dataset') {
+      sel.innerHTML = state.datasets.map(d =>
+        `<option value="${esc(d.uid)}">[${esc(shortUID(d.uid))}] ${esc(d.name)}</option>`
+      ).join('') || '<option value="">-- 无 Dataset --</option>';
+    } else {
+      sel.innerHTML = state.arcsets.map(a =>
+        `<option value="${a.id}">[${a.id}] ${esc(a.name)}</option>`
+      ).join('') || '<option value="">-- 无 Arcset --</option>';
+    }
+  }
+
+  async function loadMounts() {
+    const res = await API.get('/api/fs/mounts');
+    state.mounts = res.ok ? (res.data || []) : [];
+    renderMountTable();
+  }
+
+  function renderMountTable() {
+    const tbody = $('#fs-mount-tbody');
+    if (!state.mounts.length) {
+      tbody.innerHTML = '<tr class="placeholder"><td colspan="4">暂无 packfs 挂载</td></tr>';
+      return;
+    }
+    tbody.innerHTML = state.mounts.map(m => `
+      <tr>
+        <td><code>${esc(m.mount_point)}</code></td>
+        <td>${esc(m.type)}</td>
+        <td><code>${esc(m.target)}</code></td>
+        <td>${esc(m.fstype || '-')}</td>
+      </tr>`).join('');
+  }
+
+  async function doFsck() {
+    const type = $('#fs-target-type').value;
+    const target = $('#fs-target-id').value;
+    if (!target) { toast('请选择检查对象'); return; }
+    const body = {
+      checksum: $('#fs-checksum').checked,
+      ec: $('#fs-ec').checked,
+    };
+    if (type === 'dataset') body.dataset_uid = target;
+    else body.arcset_id = parseInt(target);
+    const res = await API.post('/api/fs/fsck', body);
+    const result = $('#fsck-result');
+    if (!res.ok) {
+      result.innerHTML = `<div style="color:#c0392b">fsck 失败: ${esc(res.error || '未知错误')}</div>`;
+      return;
+    }
+    const r = res.data;
+    const issues = (r.issues || []).map(i =>
+      `<li><code>${esc(i.kind)}</code> ${esc(i.path || '')} ${esc(i.detail)}</li>`
+    ).join('');
+    result.innerHTML = `
+      <div class="result-box" style="border:1px solid ${r.ok ? '#4caf50' : '#e74c3c'};border-radius:8px;padding:1rem">
+        <strong>${r.ok ? '✓ 检查通过' : '✗ 发现问题'}</strong>
+        <p style="margin:.35rem 0;color:#555">${esc(r.target)} · shards=${r.shards} · files=${r.files} · issues=${(r.issues || []).length}</p>
+        ${issues ? `<ul>${issues}</ul>` : ''}
+      </div>`;
+    setCliCmd(type === 'dataset'
+      ? `packfs fs fsck --dataset-db=<serve-db-dir>/${target}.db`
+      : `packfs fs fsck --arcset-id=${target}`);
+  }
+
+  $('#btn-refresh-mounts').addEventListener('click', loadMounts);
+  $('#fs-target-type').addEventListener('change', refreshFsTargets);
+  $('#btn-fsck').addEventListener('click', doFsck);
 
   function renderDSTable() {
     const tbody = $('#ds-tbody');
@@ -686,6 +763,7 @@
     refreshShardTabSelects();
     refreshECTabSelects();
     refreshArcsetTabSelects();
+    refreshFsTargets();
     updatePipeline();
     if (!online) {
       setCliCmd('API 离线 — 请启动 packfs serve');

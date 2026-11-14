@@ -20,12 +20,12 @@
 | [arcset-lifecycle.md](arcset-lifecycle.md) | arcset 定义、容量模型、构建/校验/恢复状态机、命名 | P0 | 已实现（核心） |
 | [commands-db.md](commands-db.md) | 命令细化、DB 字段与索引、实施顺序 | P0 | 部分实现 |
 | [downstream-handoff.md](downstream-handoff.md) | 命名契约、manifest、分区映射 | P0 | 讨论中 |
-| [fuse.md](fuse.md) | mount/unmount/fsck、arcset 挂载、T_fs_mount | P0 | 部分实现 |
+| [fuse.md](fuse.md) | mount/unmount/fsck、arcset 挂载、OS 挂载表 | P0 | 已实现（Linux 实测通过） |
 | [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | 已实现（核心） |
 | [packaging.md](packaging.md) | 压缩校验、输出目录、gen-def、并行、ISO、scalebox | P1 | 讨论中 |
 | [platform.md](platform.md) | PostgreSQL、测试、文档同步、补全 | P1 | 部分实现 |
 
-## 实现状态（2026-10-30）
+## 实现状态（2026-11-14）
 
 已实现并通过 `examples/astro` 验收：
 
@@ -33,16 +33,16 @@
 - shard：`shard make` 读取 `# dataset_db`，写 dataset SQLite 的 shard/segment
 - arcset：PG `create` / `append` / `build-data` / `make-ec` / `validate` / `expand` / `recover` / `export` / `list` / `show`
 - EC：分块流式编码、恢复、校验；默认 chunk 8MiB，`make-ec` 支持 `--ec-parallel`
-- FUSE：dataset/arcset 索引、PG `t_fs_mount`、`fs list`、`fs umount` 已落地；实际 mount 尚未做运行验证
-- API/WebUI：`packfs serve` 已切到 dataset SQLite + PG；dataset/arcset/shard/EC/挂载记录端点已实现，WebUI 管道与表单已适配
+- FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表、API/WebUI 文件系统页签已落地；Linux FUSE3 真实挂载验收通过（dataset/arcset 读取、写拒绝、卸载）
+- API/WebUI：`packfs serve` 已切到 dataset SQLite + PG；dataset/arcset/shard/EC/文件系统端点已实现，WebUI 管道与表单已适配
 - examples：`pack-serial.sh` 与 `full-pipeline.sh --with-ec` 已改为新 CLI；全流程通过
 
 尚未完成：
 
-- FUSE 实际 mount 在本机 macFUSE 环境阻塞；索引测试已覆盖 dataset 和 arcset 跨库索引。
+- 本机 macOS + osxfuse 环境仍无法完成真实挂载；Linux FUSE3 已验收，索引、读取、fsck 已有测试。
 - 尚无 100GB 级内存基准、PG schema 迁移测试和 WebUI 浏览器自动化。
 - `shard validate` 的 bin 路径仍依赖旧全局库。
-- WebUI 尚未提供 FUSE 挂载/卸载页签；API 只提供挂载记录列表和删除。
+- ISO 保留现有代码但不纳入新功能；shard 级压缩可挂载但每次读取全量解压。
 
 已移除旧命令：`dataset validate` / `dataset finalize` / `arcset rebuild` / `shard make-ec` / `shard recover`。
 
@@ -83,7 +83,7 @@
 33. recover 重建的 DATA shard checksum 必须与记录一致；只更新 PG 的 `last_check` 和 arcset `health`。
 34. `arcset export` 产物只有 `arcset.json`；不复制 dataset SQLite，不生成 arcset 范围 `packfs.db`。
 35. dataset 挂载只支持未吸收的 dataset；吸收后只能 arcset 挂载。
-36. `t_fs_mount` 放全局 PostgreSQL；dataset SQLite 只读，不再使用本地状态库。
+36. 挂载不写数据库；`t_fs_mount` 废弃。`fs list` / `fs umount` 以本机 OS 挂载表为准；dataset SQLite 只读。
 37. EC 编码/恢复/校验必须分块流式，禁止整 shard 读入内存；默认 chunk 8MiB，内存约 `(k+m) × chunk`。
 38. 同一 arcset 的控制面操作由 scalebox router 串行化；packfs 不内置 arcset 锁，数据面 stripe 可并行。router 实现与故障恢复由 scalebox 项目负责，不在 packfs 范围。
 39. 跨节点时 `sqlite_path` 只需对 router/执行节点可见，由 scalebox 负责共享或同步；packfs 不做跨节点复制。

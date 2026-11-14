@@ -11,6 +11,7 @@ PACKFS_PG_URL='postgres://...' packfs serve --addr=:8080 --db-dir=/data/packfs/d
 
 - dataset 页签读取 `--db-dir` 下的独立 SQLite。
 - arcset / EC / shard 布局页签使用 PostgreSQL；未配置 PG 时这些页签返回 503。
+- 文件系统页签展示本机 OS 挂载表中的 packfs 挂载，并执行只读 fsck；挂载/卸载仍用 CLI。
 - 管道末端为“移交下游存储”，不展示介质/磁带状态。
 
 ## 文件

@@ -176,6 +176,13 @@ func (s *DatasetStore) ListFiles(ctx context.Context, datasetID int) ([]*File, e
 	return files, rows.Err()
 }
 
+func (s *DatasetStore) CountFiles(ctx context.Context, datasetID int) (int, error) {
+	var count int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM t_file WHERE dataset = ?`, datasetID).Scan(&count)
+	return count, errors.WrapE(err, "count files", "dataset_id", datasetID)
+}
+
 func (s *DatasetStore) scanOne(row *sql.Row) (*Dataset, error) {
 	ds := &Dataset{}
 	var metadata []byte

@@ -63,7 +63,7 @@ func TestBuildArcsetIndex(t *testing.T) {
 		t.Fatalf("build-data: %v", err)
 	}
 
-	idx, err := BuildArcsetIndex(ctx, pool, arcID)
+	idx, err := BuildArcsetIndex(ctx, pool, ArcsetMountOptions{ArcsetID: arcID})
 	if err != nil {
 		t.Fatalf("build arcset index: %v", err)
 	}
@@ -79,5 +79,16 @@ func TestBuildArcsetIndex(t *testing.T) {
 	tree := idx.DirTree()
 	if tree.Children[appendResult.DatasetKey] == nil {
 		t.Fatalf("missing dataset_key directory %q", appendResult.DatasetKey)
+	}
+
+	idx, err = BuildArcsetIndex(ctx, pool, ArcsetMountOptions{
+		ArcsetID:     arcID,
+		DatasetDBDir: filepath.Dir(dsResult.SQLitePath),
+	})
+	if err != nil {
+		t.Fatalf("build arcset index with --dataset-db-dir: %v", err)
+	}
+	if len(idx.Files) != 2 {
+		t.Fatalf("override index files=%d, want 2", len(idx.Files))
 	}
 }

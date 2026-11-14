@@ -40,7 +40,7 @@ data shard 文件名不受限制：
 - 内置模式：`0000.tar`、`0001.tar` 等标准序号名；
 - 脚本模式：用户自定义文件名，只要是单文件名（不含路径分隔符）即可。
 
-dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` / `iso`。`iso` 保留在 packfs 仓库中，可继续使用；不做特殊处理。
+dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` / `iso`。bin 支持大文件跨 shard；tar/iso 不拆分文件，单文件超过 `shard_max_bytes` 时整体入一个 shard 并告警。`iso` 现有代码保留，但不纳入 FUSE 新功能。
 
 ### arcset 阶段（partition 目录 + seq 前缀）
 

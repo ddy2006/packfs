@@ -21,11 +21,14 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `recoverec` | PG + 文件 | 流式恢复 DATA/EC |
 | `validate` | PG + 文件 | data/ec/all 校验 |
 | `export` | PG | 生成 arcset.json |
+| `fuse` | dataset SQLite + PG + 文件 | 只读 FUSE 索引、目录树、segment 读取 |
+| `fsops` | dataset SQLite + PG + OS 挂载表 | CLI/API 共享的挂载准备、OS 挂载表、卸载 |
+| `fsck` | dataset SQLite + PG + 文件 | 只读完整性检查 |
 | `api` | dataset SQLite + PG | REST handler；不直接操作旧全局 SQLite |
 
 依赖方向：`shard` → `arcset`（使用 `SegmentDesc`），`arcset` 直连 `t_file` 查询。
 
-当前实现：`dataset` 包有 `DatasetStore` 操作每个 dataset 的 SQLite；arcset 层（`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`、`t_fs_mount`）走 `arcset.PGStore`。CLI 与 API 共享 `datasetops` / `arcsetops`，避免重复业务逻辑。无跨库外键，用 `dataset_uid` + `seq` 逻辑关联。旧的 `SQLiteStore` / `OpenSQLite` 只保留给 `shard validate` 的未迁移 bin 路径。
+当前实现：`dataset` 包有 `DatasetStore` 操作每个 dataset 的 SQLite；arcset 层（`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`）走 `arcset.PGStore`。`t_fs_mount` 已废弃，挂载不写数据库。CLI 与 API 共享 `datasetops` / `arcsetops` / `fsops` / `fsck`，避免重复业务逻辑。无跨库外键，用 `dataset_uid` + `seq` 逻辑关联。旧的 `SQLiteStore` / `OpenSQLite` 只保留给 `shard validate` 的未迁移 bin 路径。
 
 ## 包约定
 

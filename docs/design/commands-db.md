@@ -281,17 +281,9 @@ metadata（`t_arcset.metadata`）：
 | `total_bytes` / `shard_count` / `sum_bytes` / `net_bytes` | 统计 |
 | `create_time` | RFC3339 |
 
-### 3.3 `t_fs_mount`（PostgreSQL）
+### 3.3 `t_fs_mount`（已废弃）
 
-`t_fs_mount` 放全局 PostgreSQL；dataset SQLite 只读，不使用本地状态库。完整 DDL 见 [`build/postgres/arcset_schema.sql`](../../build/postgres/arcset_schema.sql)。
-
-| 字段 | 说明 |
-|------|------|
-| `mount_point` | 挂载点，唯一 |
-| `type` | `dataset` / `arcset` |
-| `dataset_uid` | dataset 挂载时使用；逻辑引用，不要求已注册 |
-| `arcset` | arcset 挂载时使用，引用 `t_arcset` |
-| `create_time` | 创建时间 |
+新 fs 不写数据库挂载记录，以本机 OS 挂载表为准；`t_fs_mount` 仅保留历史 schema，后续 schema 迁移时删除。挂载点、类型、dataset UID / arcset ID 由 FUSE `FsName` 编码为 `packfs:dataset:<uid>` / `packfs:arcset:<id>`，从 OS 挂载表读取。
 
 ### 3.4 废弃表
 
@@ -305,7 +297,7 @@ metadata（`t_arcset.metadata`）：
 - `arcset.Store`：`Create`、`UpdateState`、`FindByID/Name`、`List`、`AddDatasetRef`、`FindDatasetRef`。
 - `arcset.ShardStore`：`Insert`、`Update`、`FindByStripe`、`FindByStripePos`、`SumPartitionUsed`、`ListByArcset`。
 - `dataset.RefStore`：`Register`、`FindByUID`、`FindBySQLitePath`。
-- `mount.Store`（PG）：`Create`、`Delete`、`List`、`FindByMountPoint`。
+- `mount.Store`：废弃；新实现使用 OS 挂载表。
 
 ## 4. 命令与状态矩阵
 
@@ -339,7 +331,7 @@ metadata（`t_arcset.metadata`）：
 11. arcset expand。
 12. arcset export（只导出 JSON）。
 13. arcset recover（checksum 不变，只更新 PG）。
-14. FUSE：dataset 挂载限制、arcset 跨库挂载、PG `t_fs_mount`。
+14. FUSE：dataset 挂载限制、arcset 跨库挂载、OS 挂载表（`t_fs_mount` 废弃）。
 15. API/WebUI（已完成）与自动化测试（待补）。
 
 ## 6. 待定

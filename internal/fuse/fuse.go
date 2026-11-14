@@ -15,19 +15,21 @@ import (
 )
 
 // Mount mounts a read-only FUSE filesystem for the given dataset at mountPoint.
-func Mount(db *sql.DB, datasetID int, datasetRoot, compress, mountPoint string) (*fuse.Server, error) {
+func Mount(db *sql.DB, opts MountOptions, mountPoint, fsName string) (*fuse.Server, error) {
 	ctx := context.Background()
-	idx, err := BuildIndex(ctx, db, datasetID, datasetRoot, compress)
+	idx, err := BuildIndex(ctx, db, opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(idx.Files) == 0 {
-		return nil, errors.E("no files found for dataset", "dataset_id", datasetID)
+		return nil, errors.E("no files found for dataset", "dataset_id", opts.DatasetID)
 	}
-	return mountIndex(idx, mountPoint)
+	return MountIndex(idx, mountPoint, fsName)
 }
 
-func mountIndex(idx *Index, mountPoint string) (*fuse.Server, error) {
+// MountIndex mounts an already-built index. fsName is exposed by the OS mount
+// table (e.g. packfs:dataset:<uid>) so fs list/umount can identify the mount.
+func MountIndex(idx *Index, mountPoint, fsName string) (*fuse.Server, error) {
 	tree := idx.DirTree()
 
 	root := &rootNode{idx: idx, tree: tree}
@@ -37,7 +39,8 @@ func mountIndex(idx *Index, mountPoint string) (*fuse.Server, error) {
 			Debug:      false,
 			AllowOther: false,
 			Name:       "packfs",
-			FsName:     "packfs",
+			FsName:     fsName,
+			Options:    []string{"ro"},
 		},
 	}
 
@@ -176,6 +179,34 @@ func (n *fileNode) fileSize() int64 {
 }
 
 func (n *fileNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	if flags&uint32(syscall.O_WRONLY|syscall.O_RDWR) != 0 {
+		return nil, 0, syscall.EROFS
+	}
+	shardCompress := n.idx.Compress == "zstd" || n.idx.Compress == "xz"
+	for _, seg := range n.segments {
+		if seg.ShardPath == "" {
+			return nil, 0, syscall.ENOENT
+		}
+		if seg.Offset < 0 || seg.Size < 0 || seg.Csize < 0 || seg.FileOffset < 0 {
+			return nil, 0, syscall.EIO
+		}
+		info, err := os.Stat(seg.ShardPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, 0, syscall.ENOENT
+			}
+			return nil, 0, syscall.EIO
+		}
+		if !shardCompress {
+			size := seg.Size
+			if seg.Csize > 0 {
+				size = seg.Csize
+			}
+			if seg.Offset+size > info.Size() {
+				return nil, 0, syscall.EIO
+			}
+		}
+	}
 	return &fileHandle{
 		idx:      n.idx,
 		segments: n.segments,
@@ -267,8 +298,14 @@ func readSegment(seg SegmentLoc, start, length int64, compress string) ([]byte, 
 		if err != nil {
 			return nil, err
 		}
+		if start >= int64(len(decompressed)) {
+			return []byte{}, nil
+		}
 		if start+length > int64(len(decompressed)) {
 			length = int64(len(decompressed)) - start
+		}
+		if length <= 0 {
+			return []byte{}, nil
 		}
 		return decompressed[start : start+length], nil
 
@@ -283,8 +320,14 @@ func readSegment(seg SegmentLoc, start, length int64, compress string) ([]byte, 
 			return nil, err
 		}
 		absStart := seg.Offset + start
+		if absStart >= int64(len(decompressed)) {
+			return []byte{}, nil
+		}
 		if absStart+length > int64(len(decompressed)) {
 			length = int64(len(decompressed)) - absStart
+		}
+		if length <= 0 {
+			return []byte{}, nil
 		}
 		return decompressed[absStart : absStart+length], nil
 

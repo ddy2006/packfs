@@ -19,4 +19,5 @@ type Store interface {
 	AddFileRecord(ctx context.Context, f *File) error
 	BatchAddFileRecords(ctx context.Context, files []*File) error
 	ListFiles(ctx context.Context, datasetID int) ([]*File, error)
+	CountFiles(ctx context.Context, datasetID int) (int, error)
 }

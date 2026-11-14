@@ -67,9 +67,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ec/encode/{arcsetID}", s.ecEncodeAlias)
 	mux.HandleFunc("POST /api/ec/recover/{arcsetID}", s.ecRecoverAlias)
 
-	// FUSE mount records
+	// FUSE mounts and integrity checks
 	mux.HandleFunc("GET /api/fs/mounts", s.listMounts)
-	mux.HandleFunc("DELETE /api/fs/mounts", s.deleteMount)
+	mux.HandleFunc("POST /api/fs/fsck", s.fsck)
 
 	// Simulation
 	mux.HandleFunc("POST /api/simulate", s.simulateData)

@@ -6,7 +6,10 @@ import (
 	"time"
 )
 
-// MountRow is a t_fs_mount record.
+// MountRow is a legacy t_fs_mount record.
+//
+// Deprecated: new fs mounts do not write database records; OS mount table is
+// authoritative.
 type MountRow struct {
 	ID         int64
 	MountPoint string
@@ -16,6 +19,7 @@ type MountRow struct {
 	CreateTime time.Time
 }
 
+// Deprecated: use the OS mount table instead.
 func (s *PGStore) AddMount(ctx context.Context, mountPoint, typ string, datasetUID *string, arcsetID *int64) (*MountRow, error) {
 	var row MountRow
 	err := s.Pool.QueryRow(ctx,
@@ -30,6 +34,7 @@ func (s *PGStore) AddMount(ctx context.Context, mountPoint, typ string, datasetU
 	return &row, nil
 }
 
+// Deprecated: use the OS mount table instead.
 func (s *PGStore) ListMounts(ctx context.Context) ([]*MountRow, error) {
 	rows, err := s.Pool.Query(ctx,
 		`SELECT id, mount_point, type, dataset_uid::text, arcset, create_time
@@ -50,6 +55,7 @@ func (s *PGStore) ListMounts(ctx context.Context) ([]*MountRow, error) {
 	return out, rows.Err()
 }
 
+// Deprecated: use the OS mount table instead.
 func (s *PGStore) DeleteMount(ctx context.Context, mountPoint string) error {
 	_, err := s.Pool.Exec(ctx, `DELETE FROM t_fs_mount WHERE mount_point=$1`, mountPoint)
 	if err != nil {

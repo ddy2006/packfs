@@ -63,7 +63,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 核心链路使用两层存储，见 `docs/design/storage-architecture.md`：
 
 - 每个 dataset 一个 SQLite：`--db-dir` / `PACKFS_DATASET_DB_DIR`，缺省 `~/data/packfs/datasets/<uid>.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_segment`。
-- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_fs_mount`。
+- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD)。`t_fs_mount` 已废弃，不再写挂载记录。
 - 旧 `SQLITE_DB` / `~/data/packfs.db` 仅剩旧命令路径，逐步清理；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
@@ -127,16 +127,27 @@ EC 后的 shard 文件命名（目标）：
 ## FUSE 挂载
 
 ```sh
-packfs fs mount --dataset-db=/data/datasets/<uid>.db --mount-point=/mnt/pk  # 仅未吸收 dataset
-packfs fs mount --arcset-id=1 --mount-point=/mnt/pk                          # arcset 挂载
-fusermount -u /mnt/pk
+# dataset：从含 *.db 的目录自动发现；不依赖 PG，不写挂载记录
+packfs fs mount --source-root=/data/datasets --mount-point=/mnt/pk
+packfs fs mount --dataset-db=/data/datasets/<uid>.db --mount-point=/mnt/pk
+
+# arcset：PG 必需；可用 --dataset-db-dir 覆盖 dataset SQLite 路径
+packfs fs mount --arcset-id=1 --dataset-db-dir=/data/datasets --mount-point=/mnt/pk
+
+packfs fs list
+packfs fs umount --mount-point=/mnt/pk
+packfs fs fsck --dataset-db=/data/datasets/<uid>.db [--checksum]
+packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 ```
 
-- 基于 `hanwen/go-fuse/v2`，只读；bin 随机读最优
-- dataset 挂载直接读 dataset SQLite；吸收后必须用 arcset 挂载
-- arcset 挂载读 PG + 各 dataset SQLite；根目录为 `<dataset_key>/`
-- 无压缩直接 seek+read；segment 级压缩按需解压；shard 级压缩全量解压（慢）
-- 物理 shard 缺失时读取返回 `ENOENT`
+- 基于 `hanwen/go-fuse/v2`，只读；bin 随机读最优。
+- dataset 挂载只读 dataset SQLite；shard 不在 `shard_root` 时拒绝，提示改用 arcset 挂载。
+- arcset 挂载读 PG + 各 dataset SQLite；根目录为 `<dataset_key>/`。
+- 无压缩直接 seek+read；segment 级压缩按需解压；shard 级压缩全量解压（慢）。
+- 物理 shard 缺失时 `Open` 返回 `ENOENT`。
+- 挂载不写数据库；`fs list` / `fs umount` 以本机 OS 挂载表为准。
+- fsck 报告 `files`：dataset 为本 dataset 文件数；arcset 为所有关联 dataset 文件数之和。
+- ISO 现有代码保留，但不支持 FUSE 挂载；bin 支持跨 shard 大文件，tar/iso 不拆分。
 
 ## Shard 定义文件（.def）
 

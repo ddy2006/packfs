@@ -2,13 +2,15 @@
 
 ## 1. 压缩取值校验
 
-现状：`parseCompressMode` 只识别 `zstd`/`xz`/`segment:zstd`/`segment:xz`，其他字符串静默按不压缩处理（`internal/shard/make.go:57`）；`dataset create --compress` 接受任意值，README/design 还宣传 `zstd_seekable`。
+> 2026-11-14：已实现。`dataset create` / `shard make` 只接受 `""`、`zstd`、`xz`、`segment:zstd`、`segment:xz`；其他值（含 `zstd_seekable`）直接报错。以下保留设计记录。
+
+现状：`parseCompressMode` 只识别 `zstd`/`xz`/`segment:zstd`/`segment:xz`，其他字符串静默按不压缩处理（`internal/shard/make.go`）；`dataset create --compress` 接受任意值，README/design 还宣传 `zstd_seekable`。
 
 设计：
 
 - 定义唯一合法集合；`dataset create`、`arcset append`、`shard make` 入口统一校验，非法值直接报错。
-- `zstd_seekable`：要么实现（writer + FUSE/解包读取），要么从文档和 CLI 帮助中删除；不支持前必须拒绝。
-- 建议短期：拒绝 `zstd_seekable`，保留 TODO；FUSE 随机读优先 `segment:*`。
+- `zstd_seekable`：首版不实现；入口直接报错，文档不再宣传。
+- FUSE 随机读优先 `segment:*`；shard 级压缩可挂载但每次读取全量解压。
 
 ## 2. dataset create 输出目录
 

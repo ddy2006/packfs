@@ -149,7 +149,8 @@ func nullTimeValue(t time.Time) any {
 
 func (s *DatasetStore) ListUnpackInfo(ctx context.Context, shardID int) ([]UnpackInfo, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT f.file_path, seg.offset, seg.size, COALESCE(seg.csize, 0)
+		`SELECT f.file_path, seg.offset, seg.size, COALESCE(seg.csize, 0),
+		        COALESCE(seg.file_offset, 0), COALESCE(f.file_size, 0)
 		 FROM t_segment seg JOIN t_file f ON f.id = seg.file
 		 WHERE seg.shard = ? ORDER BY seg.offset`, shardID)
 	if err != nil {
@@ -159,7 +160,8 @@ func (s *DatasetStore) ListUnpackInfo(ctx context.Context, shardID int) ([]Unpac
 	var infos []UnpackInfo
 	for rows.Next() {
 		var info UnpackInfo
-		if err := rows.Scan(&info.FilePath, &info.Offset, &info.Size, &info.Csize); err != nil {
+		if err := rows.Scan(&info.FilePath, &info.Offset, &info.Size, &info.Csize,
+			&info.FileOffset, &info.FileSize); err != nil {
 			return nil, errors.WrapE(err, "scan unpack info")
 		}
 		infos = append(infos, info)

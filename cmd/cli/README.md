@@ -174,17 +174,23 @@ packfs shard validate --shard-file=/data/0000.bin --arcset-id=1
 ### fs
 
 ```sh
-# dataset 挂载（仅未吸收的 dataset）
+# dataset 挂载：从目录中的 *.db 自动发现，或显式指定
+packfs fs mount --source-root=/data/datasets --mount-point=/mnt/pk
 packfs fs mount --dataset-db=/data/datasets/<uid>.db --mount-point=/mnt/pk
 
 # arcset 挂载（根目录为 <dataset_key>/）
-packfs fs mount --arcset-id=1 --mount-point=/mnt/pk
+packfs fs mount --arcset-id=1 --dataset-db-dir=/data/datasets --mount-point=/mnt/pk
 
 packfs fs list
 packfs fs umount --mount-point=/mnt/pk
+
+packfs fs fsck --dataset-db=/data/datasets/<uid>.db [--checksum]
+packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 ```
 
-`fs fsck` 仍是占位实现。
+- 挂载记录不写数据库；`fs list` / `fs umount` 读取本机 OS 挂载表。
+- dataset 挂载不依赖 PostgreSQL；arcset 挂载需要 PG。
+- ISO 现有代码保留，但不支持 FUSE 挂载。
 
 ### serve
 

@@ -3,21 +3,18 @@ package fs
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
-	"github.com/ddy2006/packfs/internal/arcset"
-	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/db"
+	"github.com/ddy2006/packfs/internal/fsck"
+	"github.com/ddy2006/packfs/internal/fsops"
 	pfuse "github.com/ddy2006/packfs/internal/fuse"
-	gofuse "github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/kaichao/gopkg/errors"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
@@ -43,97 +40,70 @@ func mountCmd() *cobra.Command {
 			if mountPoint == "" {
 				return errors.NewUsage("--mount-point is required")
 			}
-			datasetDBPath, _ := cmd.Flags().GetString("dataset-db")
+			sourceRoot, _ := cmd.Flags().GetString("source-root")
+			datasetDB, _ := cmd.Flags().GetString("dataset-db")
+			datasetUID, _ := cmd.Flags().GetString("dataset-uid")
 			arcsetID, _ := cmd.Flags().GetInt64("arcset-id")
-			if (datasetDBPath == "") == (arcsetID == 0) {
-				return errors.NewUsage("exactly one of --dataset-db or --arcset-id is required")
+			datasetDBDir, _ := cmd.Flags().GetString("dataset-db-dir")
+
+			hasDatasetTarget := sourceRoot != "" || datasetDB != ""
+			if hasDatasetTarget && arcsetID != 0 {
+				return errors.NewUsage("--arcset-id cannot be combined with --source-root or --dataset-db")
 			}
+			if arcsetID == 0 && !hasDatasetTarget {
+				return errors.NewUsage("one of --arcset-id, --source-root, or --dataset-db is required")
+			}
+			if sourceRoot != "" && datasetDB != "" {
+				return errors.NewUsage("--source-root and --dataset-db are mutually exclusive")
+			}
+			if datasetUID != "" && sourceRoot == "" && datasetDB == "" {
+				return errors.NewUsage("--dataset-uid requires --source-root")
+			}
+
 			absMount, err := filepath.Abs(mountPoint)
 			if err != nil {
 				return errors.WrapE(err, "resolve mount point")
 			}
-			if err := os.MkdirAll(absMount, 0755); err != nil {
-				return errors.WrapE(err, "create mount point")
+			if err := prepareMountPoint(absMount); err != nil {
+				return err
 			}
 
 			ctx := context.Background()
-			pool, err := db.OpenPostgres(ctx)
-			if err != nil {
-				return errors.WrapE(err, "open postgres")
-			}
-			defer pool.Close()
-			store := arcset.NewPGStore(pool)
-
 			var (
-				server     *gofuse.Server
-				mountRow   *arcset.MountRow
-				datasetDB  *sql.DB
-				cleanupErr error
+				index  *pfuse.Index
+				fsName string
+				close  func() error
 			)
-			if datasetDBPath != "" {
-				absDB, err := filepath.Abs(datasetDBPath)
+			if arcsetID != 0 {
+				pool, err := db.OpenPostgres(ctx)
 				if err != nil {
-					return errors.WrapE(err, "resolve dataset sqlite path")
+					return errors.WrapE(err, "open postgres")
 				}
-				datasetDB, err = db.OpenDatasetSQLite(absDB, true)
-				if err != nil {
-					return errors.WrapE(err, "open dataset sqlite")
-				}
-				defer datasetDB.Close()
-				ds, err := findDataset(ctx, datasetDB)
+				defer pool.Close()
+				m, err := fsops.OpenArcset(ctx, pool, arcsetID, datasetDBDir)
 				if err != nil {
 					return err
 				}
-				rel, _, err := store.FindRelationByDatasetUID(ctx, ds.UID)
-				if err != nil {
-					return errors.WrapE(err, "find dataset relation")
-				}
-				if rel != nil {
-					return errors.E("dataset is absorbed; mount the arcset instead",
-						"arcset_id", rel.ArcsetID)
-				}
-				shardRoot, _ := ds.Metadata["shard_root"].(string)
-				if shardRoot == "" {
-					shardRoot = ds.CurrentPath
-				}
-				compress, _ := ds.Metadata["compress"].(string)
-				mountRow, err = store.AddMount(ctx, absMount, "dataset", &ds.UID, nil)
-				if err != nil {
-					return errors.WrapE(err, "record fs mount")
-				}
-				server, err = pfuse.Mount(datasetDB, ds.ID, shardRoot, compress, absMount)
+				index, fsName = m.Index, m.FsName
+				close = func() error { return nil }
 			} else {
-				a, err := store.FindByID(ctx, arcsetID)
+				m, err := fsops.OpenDataset(ctx, sourceRoot, datasetDB, datasetUID)
 				if err != nil {
-					return errors.WrapE(err, "find arcset")
+					return err
 				}
-				arcID := a.ID
-				mountRow, err = store.AddMount(ctx, absMount, "arcset", nil, int64Ptr(int64(arcID)))
-				if err != nil {
-					return errors.WrapE(err, "record fs mount")
-				}
-				server, err = pfuse.MountArcset(ctx, pool, arcsetID, absMount)
+				index, fsName = m.Index, m.FsName
+				close = m.Close
 			}
+			defer close()
+
+			server, err := pfuse.MountIndex(index, absMount, fsName)
 			if err != nil {
-				if mountRow != nil {
-					cleanupErr = store.DeleteMount(ctx, absMount)
-				}
-				if cleanupErr != nil {
-					logrus.Warnf("cleanup mount record: %v", cleanupErr)
-				}
 				return errors.WrapE(err, "mount FUSE")
 			}
-			defer func() {
-				if err := store.DeleteMount(context.Background(), absMount); err != nil {
-					logrus.Warnf("delete mount record: %v", err)
-				}
-			}()
-
 			sigCh := make(chan os.Signal, 1)
 			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 			go func() {
 				<-sigCh
-				logrus.Info("unmounting...")
 				server.Unmount()
 			}()
 			server.Wait()
@@ -141,10 +111,30 @@ func mountCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("dataset-db", "", "dataset SQLite to mount (unabsorbed)")
+	cmd.Flags().String("source-root", "", "directory containing the dataset *.db")
+	cmd.Flags().String("dataset-db", "", "dataset SQLite to mount")
+	cmd.Flags().String("dataset-uid", "", "dataset UID when --source-root has multiple *.db")
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID to mount")
+	cmd.Flags().String("dataset-db-dir", "", "override directory for dataset SQLite files of an arcset")
 	cmd.Flags().String("mount-point", "", "mount point directory")
 	return cmd
+}
+
+func prepareMountPoint(path string) error {
+	if mounted, err := fsops.IsMounted(path); err == nil && mounted {
+		return errors.E("mount point is already a packfs mount", "mount_point", path)
+	}
+	if err := os.MkdirAll(path, 0755); err != nil {
+		return errors.WrapE(err, "create mount point")
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return errors.WrapE(err, "read mount point")
+	}
+	if len(entries) > 0 {
+		return errors.E("mount point must be empty", "mount_point", path)
+	}
+	return nil
 }
 
 func umountCmd() *cobra.Command {
@@ -160,23 +150,8 @@ func umountCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var cmdErr error
-			if _, lookErr := exec.LookPath("fusermount"); lookErr == nil {
-				cmdErr = exec.Command("fusermount", "-u", abs).Run()
-			} else {
-				cmdErr = exec.Command("umount", abs).Run()
-			}
-			if cmdErr != nil {
-				return errors.WrapE(cmdErr, "OS unmount", "mount_point", abs)
-			}
-			ctx := context.Background()
-			pool, err := db.OpenPostgres(ctx)
-			if err != nil {
-				return errors.WrapE(err, "open postgres")
-			}
-			defer pool.Close()
-			if err := arcset.NewPGStore(pool).DeleteMount(ctx, abs); err != nil {
-				return errors.WrapE(err, "delete mount record")
+			if err := fsops.Unmount(abs); err != nil {
+				return err
 			}
 			return nil
 		},
@@ -186,58 +161,96 @@ func umountCmd() *cobra.Command {
 }
 
 func listCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List recorded mounts",
+		Short: "List local packfs mounts",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
-			pool, err := db.OpenPostgres(ctx)
-			if err != nil {
-				return errors.WrapE(err, "open postgres")
-			}
-			defer pool.Close()
-			mounts, err := arcset.NewPGStore(pool).ListMounts(ctx)
+			mounts, err := fsops.ListMounts()
 			if err != nil {
 				return err
 			}
+			jsonOut, _ := cmd.Flags().GetBool("json")
+			if jsonOut {
+				return json.NewEncoder(os.Stdout).Encode(mounts)
+			}
 			for _, m := range mounts {
-				fmt.Printf("%s\t%s\t", m.MountPoint, m.Type)
-				if m.DatasetUID != nil {
-					fmt.Printf("dataset=%s", *m.DatasetUID)
-				}
-				if m.ArcsetID != nil {
-					fmt.Printf("arcset=%d", *m.ArcsetID)
-				}
-				fmt.Println()
+				fmt.Printf("%s\t%s\t%s\n", m.MountPoint, m.Type, m.Target)
 			}
 			return nil
 		},
 	}
+	cmd.Flags().Bool("json", false, "output JSON")
+	return cmd
 }
 
 func fsckCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fsck",
-		Short: "Check filesystem integrity",
+		Short: "Check filesystem integrity (read-only)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return errors.E("not implemented")
+			datasetDB, _ := cmd.Flags().GetString("dataset-db")
+			arcsetID, _ := cmd.Flags().GetInt64("arcset-id")
+			checksum, _ := cmd.Flags().GetBool("checksum")
+			verifyEC, _ := cmd.Flags().GetBool("ec")
+			datasetDBDir, _ := cmd.Flags().GetString("dataset-db-dir")
+			jsonOut, _ := cmd.Flags().GetBool("json")
+			if (datasetDB == "") == (arcsetID == 0) {
+				return errors.NewUsage("exactly one of --dataset-db or --arcset-id is required")
+			}
+
+			ctx := context.Background()
+			opts := fsck.Options{Checksum: checksum, EC: verifyEC, DatasetDBDir: datasetDBDir}
+			var (
+				report *fsck.Report
+				err    error
+			)
+			if datasetDB != "" {
+				abs, absErr := filepath.Abs(datasetDB)
+				if absErr != nil {
+					return absErr
+				}
+				report, err = fsck.CheckDataset(ctx, abs, opts)
+			} else {
+				pool, poolErr := db.OpenPostgres(ctx)
+				if poolErr != nil {
+					return errors.WrapE(poolErr, "open postgres")
+				}
+				defer pool.Close()
+				report, err = fsck.CheckArcset(ctx, pool, arcsetID, opts)
+			}
+			if err != nil {
+				return err
+			}
+			if jsonOut {
+				if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+					return err
+				}
+			} else {
+				printReport(report)
+			}
+			if !report.OK {
+				return errors.E("fsck found issues", "target", report.Target, "issues", len(report.Issues))
+			}
+			return nil
 		},
 	}
+	cmd.Flags().String("dataset-db", "", "dataset SQLite to check")
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID to check")
+	cmd.Flags().String("dataset-db-dir", "", "override directory for dataset SQLite files of an arcset")
+	cmd.Flags().Bool("checksum", false, "verify shard SHA-256")
+	cmd.Flags().Bool("ec", false, "verify EC stripes")
+	cmd.Flags().Bool("json", false, "output JSON")
 	return cmd
 }
 
-func findDataset(ctx context.Context, sqlDB *sql.DB) (*dataset.Dataset, error) {
-	store := dataset.NewDatasetStore(sqlDB)
-	limit := 1
-	all, err := store.Find(ctx, dataset.Filter{Limit: &limit})
-	if err != nil {
-		return nil, errors.WrapE(err, "list datasets")
+func printReport(report *fsck.Report) {
+	fmt.Printf("target: %s\n", report.Target)
+	fmt.Printf("shards: %d, files: %d, issues: %d\n", report.Shards, report.Files, len(report.Issues))
+	for _, issue := range report.Issues {
+		if issue.Path != "" {
+			fmt.Printf("  [%s] %s: %s\n", issue.Kind, issue.Path, issue.Detail)
+		} else {
+			fmt.Printf("  [%s] %s\n", issue.Kind, issue.Detail)
+		}
 	}
-	if len(all) == 0 {
-		return nil, errors.E("dataset sqlite contains no dataset")
-	}
-	return all[0], nil
 }
-
-func int64Ptr(v int64) *int64 { return &v }

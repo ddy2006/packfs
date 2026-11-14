@@ -103,6 +103,21 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		t.Fatalf("plan stripe: data=%d ec=%d", len(plan.Stripes[0].Data), len(plan.Stripes[0].EC))
 	}
 
+	code, env = doJSON(t, mux, http.MethodPost, "/api/fs/fsck", map[string]any{
+		"arcset_id": arc.ID,
+		"checksum":  true,
+		"ec":        true,
+	})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("fsck arcset: code=%d body=%+v", code, env)
+	}
+	var fsckReport struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(env.Data, &fsckReport); err != nil || !fsckReport.OK {
+		t.Fatalf("fsck report: %+v err=%v", env.Data, err)
+	}
+
 	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID), nil)
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("get arcset: code=%d body=%+v", code, env)

@@ -48,7 +48,7 @@ packfs arcset recover --id=1 --shard-file=00/000D-ds3f2a1c9b-0000.tar
 
 ## 打包格式
 
-支持 **bin**（二进制拼接）、**tar** 和 **iso**，以及 **zstd** / **xz** / **zstd_seekable** 压缩（shard 级或 segment 级）。
+支持 **bin**（二进制拼接）、**tar** 和 **iso**，以及 **zstd** / **xz** 压缩（shard 级或 segment 级）。`bin` 支持大文件跨 shard；`tar` / `iso` 不拆分文件。`zstd_seekable` 未实现，创建或打包时直接报错。
 
 ## 文档
 
