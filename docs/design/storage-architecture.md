@@ -140,7 +140,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 ## 8. 挂载
 
-- dataset 挂载：读取 dataset SQLite 和 `t_shard_replica`；本地副本不可用且 dataset 已注册时，可回退 PG 读取。dataset SQLite 只读。
+- dataset 挂载：目标模型是读取 dataset SQLite 和 `t_shard_replica`，本地副本不可用且 dataset 已注册时可回退 PG；当前 `fs mount` 和 `fsck --dataset-db` 仍按 `shard_root + logical_path` 读取，副本回退尚未实现。dataset SQLite 只读。
 - arcset 挂载：读 PG 的 arcset/relation/shard/replica，再按 `dataset_ref.sqlite_path`（可用 `--dataset-db-dir` 或 `--dataset-db` 覆盖）打开各 dataset SQLite 的 file/segment；跨库在应用层 join。
 - 挂载不写数据库；`fs mount` / `fs umount` / `fs list` 以本机 OS 挂载表为准。dataset 挂载不依赖 PG；arcset 挂载需要 PG。
 - 读取缺失 shard 返回 `ENOENT`；详见 [fuse.md](fuse.md)。

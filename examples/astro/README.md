@@ -7,7 +7,7 @@
 - dataset: `1177938016`
 - 文件名格式：`1177938016/<start_ts>_<end_ts>_ch<channel>.dat`
 - channel：133 ~ 156（24 个）
-- `dataset.def` 控制仿真参数、打包格式/压缩、每个 shard 的最大文件数（`group_size`，默认 40）
+- `dataset.def` 是仿真/脚本配置（不是旧 shard `.def`），控制仿真参数、打包格式/压缩、每个 shard 的最大文件数（`group_size`，默认 40）；最终分组仍写入 `t_shard`/`t_segment`
 - dataset 按 channel 分组：`--group-regex='ch([0-9]+)' --group-index=1 --group-size=40`
 
 ## 运行
@@ -79,13 +79,13 @@ packfs fs umount --mount-point=/tmp/packfs-mnt
 
 | 文件 | 用途 |
 |------|------|
-| `dataset.def` | 仿真参数与打包配置（name/时间/channel/file_bytes/format/compress/group_size） |
+| `dataset.def` | 仿真/脚本配置（name/时间/channel/file_bytes/format/compress/group_size），不是旧 shard `.def` |
 | `simulate.sh` | 生成固定大小随机数据文件 |
 | `pack-serial.sh` | dataset 计划、shard pack/import、mark-built、解包校验 |
 | `full-pipeline.sh` | dataset + arcset + EC + recover 全流程 |
 | `MANUAL.md` | 纯手工 CLI 操作步骤（推荐按此验收） |
 | `unpack.sh` | 解包辅助（转发 `shard unpack`） |
-| `scalebox/` | 分布式打包示例；旧命令待迁移 |
+| `scalebox/` | 旧分布式示例，仍用 `.def`/`shard make`，暂不维护 |
 
 `full-pipeline.sh` 实际执行：
 

@@ -3,7 +3,7 @@
 > packfs 只知道“下游存储系统”，不出现下游产品名。
 > 术语见 [glossary.md](glossary.md)：partition group / partition / stripe，不使用 tape group 等下游概念。
 >
-> 2026-12 起，固定目录、副本与定位以 [shard-location.md](shard-location.md) 为准；命名契约仍以本文为准。§3/§4 中重复或冲突的条目待收敛。
+> 2026-12 起，固定目录、副本与定位以 [shard-location.md](shard-location.md) 为准；命名契约以本文为准。命名、`logical_path` 和 `original_name` 的重复/冲突已收敛。
 
 ## 1. 职责边界
 
@@ -118,7 +118,6 @@ data shard 文件名不受限制：标准序号（`0000.tar`）或用户脚本�
   }],
   "shards": [{
     "name": "00/000D-ds3f2a1c9b-0000.tar",
-    "original_name": "0000.tar",
     "dataset_uid": "...",
     "dataset_key": "ds3f2a1c9b",
     "type": "DATA",
@@ -134,7 +133,7 @@ data shard 文件名不受限制：标准序号（`0000.tar`）或用户脚本�
 }
 ```
 
-- 数据 shard 同时保留 `name`、`original_name`、`dataset_uid`、`dataset_key`，便于取出后还原；示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
+- 数据 shard 保留 `name`、`dataset_uid`、`dataset_key`；`original_name` 不再单独持久化，需要原名时从 `name` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
 - EC/PAD 的 `seq` 必须与同条带的数据 shard 顺序一致；数据 shard 的全局顺序由 `seq` 表达。
 - `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 等于 `data_capacity`，`parity_degraded` 恒为 false。
 - `partitions` 记录每个分区的 `partition_capacity` / `used_capacity` / `available_capacity`；`used_capacity` 按已写入 shard 的实际压缩后大小累计，PAD 不计入。

@@ -5,10 +5,11 @@
 | 文件 | 数据库 | 用途 |
 |------|--------|------|
 | `sqlite/dataset_schema.sql` | 每个 dataset 一个 SQLite | `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`；计划与构建结果 |
-| `postgres/arcset_schema.sql` | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica` / `t_fs_mount` |
+| `postgres/arcset_schema.sql` | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica` |
 
 - dataset SQLite 在 `dataset mark-built` 后冻结；`arcset append` 不冻结。
-- PostgreSQL 不保存 file/segment 明细；DATA shard 的 `file_size` / `sha256` 是快照；`t_fs_mount` 已废弃。
+- PostgreSQL 不保存 file/segment 明细；DATA shard 的 `file_size` / `sha256` 是快照。
+- `t_fs_mount` 已废弃，仅为兼容旧库保留 DDL；新挂载不写该表。
 - `t_shard.logical_path` 是规范相对路径；`t_shard_replica` 记录物理副本。
 - 无跨库外键；逻辑键为 `dataset_uid` + `dataset_seq`。
 - `postgres/Dockerfile` 直接初始化 `postgres/arcset_schema.sql`。

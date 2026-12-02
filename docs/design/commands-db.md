@@ -1,6 +1,6 @@
-# 命令与 DB 字段（目标设计）
+# 命令与 DB 字段
 
-> 2026-12 新设计：数据面与元数据面分离。核心命令已切换，实现进度见 [../todo.md](../todo.md)。
+> 2026-12 新设计：数据面与元数据面分离。核心命令已切换，当前状态见 [README.md](README.md)。
 > 目录、规范路径、副本与定位见 [shard-location.md](shard-location.md)；arcset 生命周期、容量与 EC 状态机见 [arcset-lifecycle.md](arcset-lifecycle.md)；DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准。
 > 旧命令不保留，不考虑兼容性。
 
@@ -87,7 +87,7 @@ packfs shard unpack [--dataset-db=./dataset.db] [--dataset-seq=N] --target-root=
 
 ```sh
 packfs shard ec --arcset-id=ID [--group=G] [--stripe-seq=S] \
-  [--ec-chunk-size=8MiB] [--ec-parallel=1] [--metadata-out=DIR]
+  [--ec-chunk-size=8MiB] [--metadata-out=DIR]
 ```
 
 - 从 PG 读取 placement 和副本，按 stripe 生成 EC 文件。

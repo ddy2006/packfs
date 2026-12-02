@@ -1,13 +1,13 @@
 # EC 流式编解码
 
-> 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/makeec`、`internal/recoverec`、`internal/validate` 使用；旧 `EncodeStripe` / `ReconstructStripe` / `VerifyStripe` 仅保留兼容测试。
+> 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/ecbuild`、`internal/recoverec.RunData`、`internal/validate`、`internal/fsck` 使用；旧 `EncodeStripe` / `ReconstructStripe` / `VerifyStripe` 仅供测试兼容和旧 `ec_app` 示例。
 
-## 实现状态（2026-10-29）
+## 实现状态（2026-12）
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
-- 目标数据面：`shard ec` / `shard pad` 负责流式编码，`shard recover` 负责流式恢复；元数据由 `arcset import-ec` 写入。
-- `--ec-parallel` 按 stripe 并行，缺省 1（串行）；stripe 之间只共享只读元数据，PG 行按 stripe 隔离。
-- 旧非流式 API 保留，不再作为新调用路径。
+- 数据面：`shard ec` / `shard pad` 负责编码和 PAD，`shard recover` 负责恢复；元数据由 `arcset import-ec` 写入。
+- 新 `shard ec` 当前按条带串行处理，尚未提供并行参数；旧 `internal/makeec` 的并行参数随旧 API 清理。
+- 旧非流式 API 不再作为新调用路径。
 
 ## 1. 目标与约束
 
@@ -22,7 +22,6 @@
 | 参数 | 缺省 | 说明 |
 |------|------|------|
 | `--ec-chunk-size` | 8MiB | 单次 RS 编码块大小；允许 1–64MiB |
-| `--ec-parallel` | 1 | 并行处理的 stripe 数；受磁盘带宽限制 |
 
 内存估算（k=8, m=4, chunk=8MiB）：约 `12 × 8MiB = 96MiB`，加文件缓冲；chunk=16MiB 约 192MiB。
 
@@ -87,12 +86,12 @@
 
 ## 8. 代码改造范围
 
-- `internal/ec/stream.go`：新增流式 API；旧 `internal/ec/encode.go` / `decode.go` 保留兼容测试。
-- 调用方：`internal/makeec`、`internal/recoverec`、`internal/validate` 已改用流式 API；旧 `internal/shard/make_ec.go` 待清理。
+- `internal/ec/stream.go`：流式 API；旧 `internal/ec/encode.go` / `decode.go` 保留兼容测试。
+- 调用方：`internal/ecbuild`、`internal/recoverec.RunData`、`internal/validate`、`internal/fsck` 使用流式 API；旧 `internal/makeec`、`internal/recoverec.Run`、`internal/shard/make_ec.go` 随旧 API 清理。
 - 测试：用 2–4GiB 稀疏/生成文件做内存上限测试；用小文件做正确性测试；100GB 场景用 mock/chunk 计数验证不整文件读取。
 
 ## 9. 待确认
 
 1. 默认 chunk 固定 8MiB；是否按 `k+m` 自动调整（当前未做）。
-2. `--ec-parallel` 已实现；并行 stripe 的磁盘带宽上限仍待实测。
+2. 数据面 `shard ec` 尚未实现并行 stripe；旧 `makeec` 的并行参数不迁移。
 3. 旧非流式 API 仅保留测试兼容，后续可删除。

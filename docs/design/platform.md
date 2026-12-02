@@ -4,14 +4,14 @@
 
 ## 1. PostgreSQL
 
-现状（2026-11-14）：核心链路与 API/WebUI 已切到两层存储；目标设计增加 `t_shard_replica`、`logical_path` 和增量导入。
+现状（2026-12）：核心链路已切到两层存储，`logical_path`、`t_shard_replica` 和增量导入已落地；API/WebUI 仍使用旧端点。
 
 仍需补：
 
 - PG schema 版本化迁移；`build/postgres/arcset_schema.sql` 为初始化脚本，`internal/db/postgres_schema.sql` 为嵌入式测试副本，两者必须同步。
 - PG 集成测试已补基础（临时 schema）；仍缺故障注入与高并发测试。
-- 数据面/元数据面命令拆分后，旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 将移除。
-- `arcset show/expand` 与 `--ec-parallel` 已实现；expand/create 有测试，show 与并行编码仍缺专门断言。
+- 旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 已移除；旧代码和旧 API 仍在清理。
+- `arcset show/expand` 已实现；expand/create 有测试，show 仍缺专门断言；并行 EC 未在数据面实现。
 - 挂载记录不再写 `t_fs_mount`；`t_fs_mount` 废弃。`fs mount`/`fs umount`/`fs list` 以 OS 挂载表为准；`fsck` 已实现。
 
 ## 2. 测试缺口
@@ -33,13 +33,13 @@
 
 - `docs/design/shard-location.md`、`commands-db.md`、`storage-architecture.md`、`arcset-lifecycle.md`、`downstream-handoff.md`、`packaging.md` 已按数据面/元数据面目标更新。
 - 根 `README.md` 快速开始已改为新命令。
-- `docs/todo.md` 增加 2026-12 目标实施清单。
+- `examples/astro/` 脚本和 `MANUAL.md` 已按新 CLI 改造并验收。
 
 仍待同步：
 
-- 代码目录下的 `CLAUDE.md` / `README.md` 当前仍描述已实现代码；实现切换时同步。
-- `docs/design/api-webui.md`、`fuse.md` 的端点/路径细节待实现时更新。
-- `examples/astro/` 脚本待按新 CLI 改造。
+- WebUI/API 仍对应旧命令；迁移后重写 `docs/design/api-webui.md` 和 `webui/README.md`。
+- `examples/astro/scalebox/` 仍按旧 `.def`/`shard make` 流程，未迁移。
+- dataset FUSE 挂载的副本/PG 回退尚未实现，`fuse.md` 已标注为目标能力。
 
 ## 4. 自动补全
 

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `internal/`.
 
-> **2026-12 目标设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。本文当前仍描述已实现代码；实现切换时同步更新。
+> **2026-12 设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。核心链路已切换；旧 Store、`makeec` 和 `recoverec.Run` 仅剩旧 API/测试路径，待清理。
 
 ## 领域模型
 
@@ -19,7 +19,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `arcsetops` | PG + dataset SQLite | CLI/API 共享的 create、append、expand |
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
 | `builddata` | dataset SQLite + PG | 排序 shard、placement、PAD 复用；目标为只写元数据，不移动文件 |
-| `makeec` | PG + 文件 | 按 stripe 生成 EC/PAD；目标拆为 `shard ec`/`shard pad` + `arcset import-ec` |
+| `makeec` | PG + 文件 | 旧 API 的 EC/PAD 生成路径；已由 `shard ec`/`shard pad` + `arcset import-ec` 替代，待删除 |
 | `recoverec` | PG + 文件 | 流式恢复 DATA/EC |
 | `validate` | PG + 文件 | data/ec/all 校验 |
 | `export` | PG | 生成 arcset.json |
@@ -30,7 +30,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 依赖方向：`shard` → `arcset`（使用 `SegmentDesc`），`arcset` 直连 `t_file` 查询。
 
-当前实现：`dataset` 包有 `DatasetStore` 操作每个 dataset 的 SQLite；arcset 层（`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`、`t_shard_replica`）走 `arcset.PGStore`。`t_fs_mount` 已废弃，挂载不写数据库。CLI 与 API 共享 `datasetops` / `arcsetops` / `fsops` / `fsck`，避免重复业务逻辑。无跨库外键，用 `dataset_uid` + `dataset_seq` 逻辑关联。旧的 `SQLiteStore` / `OpenSQLite` 只保留给未迁移的旧命令路径。
+当前实现：`dataset` 包有 `DatasetStore` 操作每个 dataset 的 SQLite；arcset 层（`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`、`t_shard_replica`）走 `arcset.PGStore`。`t_fs_mount` 已废弃，挂载不写数据库。CLI 与 API 共享 `datasetops` / `arcsetops` / `fsops` / `fsck`，避免重复业务逻辑。无跨库外键，用 `dataset_uid` + `dataset_seq` 逻辑关联。旧的 `SQLiteStore` / `OpenSQLite` 已无生产调用，仅测试/旧 API 使用，待删除。
 
 ## 包约定
 
@@ -62,4 +62,4 @@ internal/<package>/
 - dataset：每个 dataset 一个 SQLite，入口 `internal/db.OpenDatasetSQLite(path, readOnly)`；新文件自动应用 `dataset_schema.sql`。
 - arcset：全局 PostgreSQL，入口 `internal/db.OpenPostgres(ctx)` / `PACKFS_PG_URL`；`arcset.PGStore`。
 - schema 源文件：`build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql`；`internal/db/*_schema.sql` 为嵌入式副本，修改时必须同步。
-- 旧全局 `SQLITE_DB` / `OpenSQLite` 只供未迁移的旧命令使用，新代码不要依赖。
+- 旧全局 `SQLITE_DB` / `OpenSQLite` 已无生产调用，相关代码待删除；新代码不要依赖。

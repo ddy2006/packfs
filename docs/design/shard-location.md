@@ -4,21 +4,9 @@
 > 范围：目录规范、shard 逻辑模型、物理副本、定位规则、packfs-cli 结果元数据。
 > 不在本文展开：GC、容量口径、EC 调度细节。
 >
-> 文档地位：本文是固定目录、副本、定位、交接与增量构建的目标模型。与 [storage-architecture.md](storage-architecture.md)、[commands-db.md](commands-db.md)、[arcset-lifecycle.md](arcset-lifecycle.md)、[downstream-handoff.md](downstream-handoff.md)、[packaging.md](packaging.md) 的相关章节冲突时，以本文为准；这些文档待逐项确认后回写。
+> 文档地位：本文是固定目录、副本、定位、交接与增量构建的目标模型。相关文档已按本文回写；如仍有冲突，以本文为准。
 >
 > 权威边界：两层 DB 总览与 schema 清单见 [storage-architecture.md](storage-architecture.md)，DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准；下游命名契约见 [downstream-handoff.md](downstream-handoff.md)，本文只定义规范路径与 partition。
-
-## 文档关系与影响范围
-
-| 文档 | 相关章节 | 处理 |
-|------|----------|------|
-| [storage-architecture.md](storage-architecture.md) | §2 全局身份、§3 生命周期与冻结、§6 跨库操作、§7 文件移动、§8 挂载 | 目标模型以本文为准，待回写 |
-| [commands-db.md](commands-db.md) | §1 命令总览、§4 状态矩阵 | 目标命令已回写 |
-| [arcset-lifecycle.md](arcset-lifecycle.md) | §2 命名、§3.1 冻结、§5.3 PAD 复用与重算、§7 阶段 | 命名与冻结以本文为准；容量与 EC 状态机仍以该文为准 |
-| [downstream-handoff.md](downstream-handoff.md) | §3 命名、§4 文件进入 arcset | 命名契约仍以该文为准；固定目录与副本以本文为准 |
-| [packaging.md](packaging.md) | §2 dataset 输出目录、§3 gen-def、§6 分布式打包 | 目标模型以本文为准，待回写 |
-| [../design.md](../design.md) | 数据库设计、状态机、`.def` 章节 | 待回写 |
-| [../refactoring-plan.md](../refactoring-plan.md) | 全文 | 历史方案，已废弃 |
 
 ## 1. 固定目录
 
@@ -306,6 +294,8 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 4. dataset 如果未注册 arcset（可移植或独立 dataset），本地和 SQLite 副本都不可用就直接报错，不回退。
 5. PG 回退只用于读取，不修改 dataset SQLite 的副本记录。
 
+> `shard path`、`shard copy`、`shard verify` 以及 `shard unpack --dataset-seq` 已按上述规则解析副本；`shard unpack` 全量模式、`fs mount` 和 `fsck --dataset-db` 当前只实现第 1 步（`shard_root + logical_path`），第 2–5 步为目标能力。
+
 ### 4.2 arcset 级
 
 arcset 模式只以 PG 为准，不读取 dataset SQLite 的副本快照。
@@ -333,7 +323,7 @@ arcset 模式只以 PG 为准，不读取 dataset SQLite 的副本快照。
 - dataset 模式在 SQLite 副本不可用且 dataset 已注册时，可回退 PG；回退只读，不回写 SQLite。
 - 本地文件存在但校验失败时报错，并尝试其他副本。
 - `NEED_STAGE` 输出 shard 列表（节点/对象池/介质、rel_path 或 logical_path），供流水线取数。
-- `shard unpack`、`shard ec`、`shard recover`、`arcset validate` 要求所需 shard 至少有一个可访问副本；否则 fail-fast。`fs mount` 只需元数据可读，缺失 shard 在 `open` 时返回错误。
+- `shard ec`、`shard recover`、`arcset validate` 和 `shard unpack --dataset-seq` 要求所需 shard 至少有一个可访问副本；否则 fail-fast。全量 `shard unpack` 当前只读 `shard_root`。`fs mount` 只需元数据可读，缺失 shard 在 `open` 时返回错误。
 - 构建期副本由 `dataset import-shard` 写入 dataset SQLite；交接后的副本新增/删除由 router 调 `arcset add-replica`/`remove-replica` 更新 PG；只读命令不改库。
 
 ## 5. packfs-cli 结果元数据
@@ -395,12 +385,10 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 3. **默认根字段**：dataset/arcset metadata 的 `default_root`、`node_root` 字段命名和写入时机；`object`/`offline` 的 root 由下游填写。
 4. **副本校验与回退**：是否每副本单独存 `sha256`/`verified_at`；校验失败时是否自动尝试下一副本。
 5. **副本迁移原子性**：先加新 location、校验通过、再删旧 location；`priority`/`state` 如何配合。
-6. **schema 迁移**：现有 `t_shard.file_path` 改为 `logical_path`，新增 `t_shard_replica`；SQLite/PG 以及嵌入式 schema 副本都要同步。
-7. **`shard pack` 输出接口（已定）**：`shard pack --dataset-db --dataset-seq` 读 `t_shard`/`t_segment`，只输出 `shards.tsv` + `replicas.tsv`，不写库；`dataset import-shard` 入库。剩余问题是 TSV 字段版本化。
-8. **mount/unpack 数据未就位**：FUSE `open` 的错误码、staging 后缓存刷新。
-9. **保留/删除**：arcset 引用期间 `dataset.db` 不能删；节点 IP/对象池/介质编号生命周期。
-10. **GC 与容量**：`used_capacity` 按逻辑还是物理计算，暂缓。
-11. **examples/astro 的 def 迁移（已定方向）**：不再使用 `.def`；astro 的 channel/time 分组迁移到 `dataset create` 分组参数或一次性导入结果，写入 `t_shard`/`t_segment`；在改造 `examples/astro/` 时处理。
+6. **`shard pack` 输出接口（已定）**：`shard pack --dataset-db --dataset-seq` 读 `t_shard`/`t_segment`，只输出 `shards.tsv` + `replicas.tsv`，不写库；`dataset import-shard` 入库。剩余问题是 TSV 字段版本化。
+7. **mount/unpack 数据未就位**：FUSE `open` 的错误码、staging 后缓存刷新。
+8. **保留/删除**：arcset 引用期间 `dataset.db` 不能删；节点 IP/对象池/介质编号生命周期。
+9. **GC 与容量**：`used_capacity` 按逻辑还是物理计算，暂缓。
 
 ## 7. 增量构建流程
 

@@ -48,7 +48,7 @@ packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
 - dataset SQLite 缺省为当前目录 `./dataset.db`；`--dataset-db` 覆盖。
 - `PACKFS_TEST_PG_URL`：仅测试用；PG 集成测试在临时 schema 中运行，未设置时跳过。
 
-完整应用验收见 `examples/astro/`（待按新 CLI 改造）；WebUI 通过 `packfs serve --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`。
+完整应用验收见 `examples/astro/MANUAL.md` 与 `examples/astro/README.md`；WebUI 通过 `packfs serve --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`，WebUI/API 仍待迁移到数据面/元数据面端点。
 
 ## 打包格式
 
@@ -63,7 +63,9 @@ packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
 | `docs/design/shard-location.md` | 目录、副本、定位与增量构建（目标模型） |
 | `docs/design/commands-db.md` | 命令、DB 字段与实现顺序 |
 | `docs/design/ec-streaming.md` | 大 shard 流式 EC |
+| `examples/astro/MANUAL.md` | 纯手工 CLI 验收步骤 |
 | `examples/astro/README.md` | 应用级全流程验收 |
+| `build/README.md` | PostgreSQL 容器与 schema |
 
 ## 技术栈
 

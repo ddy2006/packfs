@@ -2,13 +2,13 @@
 
 > 2026-10-23：缺口与后续功能的概要设计（讨论中）见 [docs/design/](design/README.md)，术语见 [docs/design/glossary.md](design/glossary.md)。数据库分两层：dataset SQLite + 全局 PostgreSQL，见 [design/storage-architecture.md](design/storage-architecture.md)。磁带相关职责归下游存储系统；arcset 状态模型以 [design/arcset-lifecycle.md](design/arcset-lifecycle.md) 为准（`defined` / `building` / `completed` + health）。
 >
-> 2026-12 起，固定目录、副本、定位与增量构建以 [design/shard-location.md](design/shard-location.md) 为准；本文数据库设计、状态机与 `.def` 章节待同步。
+> 2026-12 起，固定目录、副本、定位与增量构建以 [design/shard-location.md](design/shard-location.md) 为准；命令与状态矩阵以 [design/commands-db.md](design/commands-db.md)、[design/arcset-lifecycle.md](design/arcset-lifecycle.md) 为准。
 
 ## 功能概述
 
 - **打包**：将目录下所有文件打包成多个 shard。支持 bin（二进制拼接）、tar 和 iso，支持 zstd / xz 压缩（shard 级或 segment 级）。bin 支持大文件跨 shard；tar/iso 不拆分文件。`zstd_seekable` 未实现，入口直接报错。
 - **解包**：从 shard 文件恢复原始文件，自动处理压缩。支持 bin、tar 和 iso。
-- **挂载**：通过 FUSE 只读挂载未吸收的 dataset，或挂载 arcset；arcset 挂载跨 PG 与 dataset SQLite 读取。bin/tar 支持挂载，iso 不纳入 FUSE 新功能。
+- **挂载**：通过 FUSE 只读挂载已构建的 dataset，或挂载 arcset；arcset 挂载跨 PG 与 dataset SQLite 读取。bin/tar 支持挂载，iso 不纳入 FUSE 新功能。
 - **校验**：重算 SHA-256 checksum 与 DB 记录对比；recover 不改变 checksum。
 - **导出**：`arcset export` 生成 `arcset.json`，不复制 dataset SQLite。
 
@@ -194,7 +194,7 @@ packfs arcset import-shard --id=1 --metadata-dir=...
 
 ### shard_count 检查
 
-`gen-def` / `dataset create` 写入 `metadata["shard_count"]`，build / validate 执行比较：
+`dataset create` 写入 `metadata["shard_count"]`，build / validate 执行比较：
 
 | 实际 vs 预期 | 行为 |
 |-------------|------|
@@ -251,7 +251,7 @@ POST   /api/fs/fsck                          → dataset / arcset 只读完整�
 
 ### 与 CLI 的关系
 
-WebUI 和 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑。WebUI 只调用元数据面操作；`shard pack`/`shard ec`/`shard copy` 等数据面命令由流水线 worker 执行。挂载/卸载仍由 CLI 触发。
+WebUI 和 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑。目标是 WebUI 只调用元数据面操作，`shard pack`/`shard ec`/`shard copy` 等数据面命令由流水线 worker 执行；当前 WebUI 仍调用旧 API，迁移完成前不要按此描述验收。挂载/卸载仍由 CLI 触发。
 
 ## 幂等性
 

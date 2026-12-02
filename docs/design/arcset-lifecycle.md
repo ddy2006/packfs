@@ -103,13 +103,9 @@ seq=6  D D D D E E
 | raid3 | 正常只读数据分区；出错才读 EC 分区 | EC 集中在专用分区，可能浪费容量 | ✅ |
 | raid5 | 可并发读多个分区；按条带轮转 | EC 与数据共享分区，EC 大小取同条带最大 shard，利用率通常更高 | — |
 - 数据 shard 的 `seq` 直接写在文件名中，用于定位同一个 stripe；条带内 `pos` 仍由 DB/manifest 记录。
-- manifest 必须随 shard 集合一起移交；DB/manifest 中同时保留 `name`、`original_name`、`dataset_key`、`seq`、`pos`。
+- manifest 必须随 shard 集合一起移交；DB/manifest 中保留 `logical_path`、`dataset_key`、`seq`、`pos`。`original_name` 当前未持久化，不纳入契约；需要原名时从 `logical_path` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。
 - EC/PAD 的 `<ext>` 使用同条带数据 shard 的格式与压缩后缀（如 `.tar`、`.tar.zst`）。
-- 解析：
-  - 数据：`^D([0-9]+)-([0-9]+)-([A-Za-z0-9_]+)-(.+)$`
-  - EC/PAD：`^([EP])([0-9]+)-([0-9]+)\.(.+)$`
-  - 原文件名可包含 `-`，但不得含路径分隔符。
-- 取出/回传时去掉 partition 目录和 `<seq>D-<dataset_key>-` 前缀即可还原 dataset 原名。
+- 解析规则见 §2；文件名中的原文件名可包含 `-`，但不得含路径分隔符。
 - 不做存量命名兼容；新版本从零开始。
 
 ## 3. dataset_key 的选择
@@ -141,7 +137,7 @@ shard_sort_index: 1,2
 - `shard_sort_regex`：Go RE2 正则，匹配 dataset 阶段的原始 shard 文件名（不含分区前缀）；捕获组从 1 开始编号。
 - `shard_sort_index`：逗号分隔的捕获组编号，按从前到后排序；先按第 1 个、再按第 2 个……
 - 比较规则：两侧都是数字时按数值，否则按字符串；全部相等时以 `t_shard.seq` 或原文件名兜底。
-- 未设置时，按 `t_shard.seq` / .def 顺序。
+- 未设置时，按 `t_shard.seq` 或 `logical_path` 兜底。
 - 正则不匹配、捕获组不存在、`shard_sort_index` 为空 → append 时报错。
 - 不保留 `group_regex` / `group_index` 别名，统一使用 `shard_sort_*`，避免与“分区组”混淆。
 

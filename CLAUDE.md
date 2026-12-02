@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 与 WebUI 仍待迁移。
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI/API 仍待迁移。
 
 ## 构建与测试
 
@@ -51,7 +51,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 |------|------|------|
 | `internal/` | 领域模型 + Store + 业务逻辑 | `internal/CLAUDE.md` |
 | `cmd/cli/` | CLI 适配层 + cobra 命令 | `cmd/cli/README.md`、`cmd/cli/CLAUDE.md` |
-| `docs/` | 设计文档 + TODO | `docs/design.md`、`docs/design/`、`docs/todo.md` |
+| `docs/` | 设计文档 | `docs/design.md`、`docs/design/` |
 | `webui/` | 前端管理面板（真实 API 驱动） | `webui/README.md` |
 | `internal/api/` | REST handler（dataset SQLite + PG） | 本文件 |
 | `internal/fuse/` | 只读 FUSE 文件系统（hanwen/go-fuse/v2） | 本文件 |
@@ -66,7 +66,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 - 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
 - arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
-- 旧 `SQLITE_DB` / `~/data/packfs.db` 仅剩旧命令路径，逐步清理；新代码不要依赖它。
+- 旧 `SQLITE_DB` / `~/data/packfs.db` 已无生产调用，相关代码待删除；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
 `dataset create` 用 `BatchAddFileRecords`（多值 INSERT，199 行/批），10 万文件 ~11s。`PACKFS_BATCH_INSERT` 可调批大小。
@@ -154,7 +154,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 ```
 
 - 基于 `hanwen/go-fuse/v2`，只读；bin 随机读最优。
-- dataset 挂载按本地 `shard/` → SQLite `t_shard_replica` → 已注册时回退 PG 解析 shard。
+- dataset 挂载当前按 `shard_root + logical_path` 读取；SQLite `t_shard_replica` 与 PG 回退尚未接入。
 - arcset 挂载读 PG + 各 dataset SQLite；根目录为 `<dataset_key>/`。
 - 无压缩直接 seek+read；segment 级压缩按需解压；shard 级压缩全量解压（慢）。
 - 物理 shard 缺失时 `Open` 返回 `ENOENT`。

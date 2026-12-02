@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `cmd/cli/`.
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令见 `docs/design/commands-db.md`。`examples/astro` 与 WebUI 待迁移。
+> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。命令语义见 `docs/design/commands-db.md`。`examples/astro` 已迁移；WebUI/API 仍待迁移。
 
 ## 架构
 
@@ -50,7 +50,7 @@ func subCmd1() *cobra.Command {
 
 不再使用 `.def`。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。自定义分组通过 `dataset create` 参数或一次性导入结果实现。
 
-## 目标命令（待实现）
+## 命令参考
 
 ```sh
 # 数据面，不写库
