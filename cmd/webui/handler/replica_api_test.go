@@ -1,4 +1,4 @@
-package api
+package handler
 
 import (
 	"bytes"
@@ -26,7 +26,7 @@ func TestDatasetReplicaEndpoints(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	NewServer(nil, dbDir).RegisterRoutes(mux)
+	New(nil, dbDir).RegisterRoutes(mux)
 
 	_, env := doJSON(t, mux, http.MethodPost, "/api/datasets", map[string]any{
 		"root_dir":        src,

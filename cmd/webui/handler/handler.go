@@ -1,5 +1,5 @@
-// Package api provides HTTP REST handlers for the packfs WebUI.
-package api
+// Package handler provides HTTP REST handlers for the packfs WebUI.
+package handler
 
 import (
 	"context"
@@ -21,9 +21,9 @@ type Server struct {
 	DBDir string
 }
 
-// NewServer creates an API server. Pool may be nil when PostgreSQL is not
+// New creates an API server. Pool may be nil when PostgreSQL is not
 // configured; dataset endpoints still work.
-func NewServer(pool *pgxpool.Pool, dbDir string) *Server {
+func New(pool *pgxpool.Pool, dbDir string) *Server {
 	if dbDir == "" {
 		dbDir = dataset.DefaultDBDir()
 	}

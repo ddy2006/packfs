@@ -7,28 +7,33 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 构建与测试
 
 ```sh
-go build ./...                  # 全量编译
-go build -o packfs ./cmd/cli    # 编译 CLI 二进制
-go test ./internal/...          # 全部测试
+go build ./...                       # 全量编译
+go build -o packfs ./cmd/cli         # 编译 CLI 二进制
+go build -o packfs-webui ./cmd/webui # 编译 WebUI 二进制
+go test ./...                   # 全部测试
 go test -v ./internal/dataset/  # 单包测试
 PACKFS_TEST_PG_URL=postgres://... go test ./internal/...  # 含 PG 集成测试
 ```
 
 PG 集成测试使用临时 schema（`internal/pgtest`），未设置 `PACKFS_TEST_PG_URL` 时自动跳过；不会污染 public schema。
 
-没有 Makefile（除 `build/postgres/Makefile` 用于 Docker 镜像外）。
+根目录没有 Makefile；`build/postgres/Makefile`、`build/webui/Makefile` 仅用于构建 Docker 镜像。
 
 ## WebUI
 
+WebUI 是独立二进制 `packfs-webui`，不再是 `packfs` CLI 的子命令。
+
 ```sh
-packfs serve --addr=:8080 --db-dir=/data/packfs/datasets  # 启动管理面板
+go build -o packfs-webui ./cmd/webui
+PACKFS_PG_URL='postgres://...' ./packfs-webui --addr=127.0.0.1:8080 --db-dir=/data/packfs/datasets
 # 浏览器打开 http://localhost:8080
 ```
 
-- REST API 在 `internal/api/`（`handler.go` 路由/helpers，`dataset.go`、`arcset.go`、`replica.go`、`fs.go` 等端点）；dataset 端点读 `--db-dir` 下的 SQLite，arcset 端点读 PG。
+- 入口在 `cmd/webui/main.go`；REST handler 在 `cmd/webui/handler/`；路由在 `cmd/webui/router/`。
+- 前端在 `cmd/webui/frontend/`，通过 `cmd/webui/embed.go` 的 `//go:embed all:frontend` 嵌入。
+- dataset 端点读 `--db-dir` 下的 SQLite，arcset 端点读 PG；`--db-dir` 缺省 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。
 - PostgreSQL 通过 `PACKFS_PG_URL` 配置；未配置时 dataset 功能可用，arcset 端点返回 503。
-- 前端在 `webui/`，编译时通过 `embed.go` 的 `//go:embed all:webui` 嵌入。
-- `cmd/cli/webui/serve.go`：serve 命令 + 路由注册；`--db-dir` 缺省 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。
+- 容器部署见 `build/webui/` 与 `build/compose.yaml`；容器内外必须用相同绝对路径挂载 dataset/shard 目录。
 - 工作流管道末端为“移交下游存储”，不展示介质/磁带状态。
 
 ## 项目概述
@@ -51,12 +56,10 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 |------|------|------|
 | `internal/` | 领域模型 + Store + 业务逻辑 | `internal/CLAUDE.md` |
 | `cmd/cli/` | CLI 适配层 + cobra 命令 | `cmd/cli/README.md`、`cmd/cli/CLAUDE.md` |
+| `cmd/webui/` | 独立 WebUI 二进制、REST handler、前端资源 | `cmd/webui/README.md` |
 | `docs/` | 设计文档 | `docs/design.md`、`docs/design/` |
-| `webui/` | 前端管理面板（真实 API 驱动） | `webui/README.md` |
-| `internal/api/` | REST handler（dataset SQLite + PG） | 本文件 |
 | `internal/fuse/` | 只读 FUSE 文件系统（hanwen/go-fuse/v2） | 本文件 |
 | `internal/simulate/` | 仿真数据生成（crypto/rand） | 本文件 |
-| `cmd/cli/webui/` | `packfs serve` 命令 | 本文件 |
 | `cmd/cli/fs/` | `packfs fs mount` 命令 | 本文件 |
 | `build/` | SQL schema（pg/sqlite）、Docker | — |
 

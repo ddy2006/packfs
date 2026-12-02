@@ -8,7 +8,7 @@ services:
     environment:
       POSTGRES_DB: packfs
       POSTGRES_USER: packfs
-      POSTGRES_PASSWORD: changeme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
     ports:
       - "${PACKFS_PG_PORT:-5432}:5432"
     volumes:
@@ -18,6 +18,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    restart: unless-stopped
+
+  webui:
+    build:
+      context: ..
+      dockerfile: build/webui/Dockerfile
+    image: packfs/webui:local
+    container_name: packfs-webui
+    environment:
+      PACKFS_WEBUI_ADDR: ":8080"
+      PACKFS_PG_URL: postgres://packfs:${POSTGRES_PASSWORD:-changeme}@postgres:5432/packfs?sslmode=disable
+      PACKFS_DATASET_DB_DIR: ${PACKFS_STORE_ROOT:-/data/packfs}/datasets
+    ports:
+      - "127.0.0.1:${PACKFS_WEBUI_PORT:-8080}:8080"
+    volumes:
+      # Keep the same absolute path inside and outside the container because
+      # dataset metadata stores absolute shard_root paths.
+      - "${PACKFS_STORE_ROOT:-/data/packfs}:${PACKFS_STORE_ROOT:-/data/packfs}"
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

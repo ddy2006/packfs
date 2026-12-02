@@ -83,14 +83,12 @@ packfs arcset expand --id=... --add-groups=N
 packfs arcset export --id=...
 packfs arcset show --id=...
 
-# 挂载与 WebUI 保持
+# 挂载
 packfs fs mount --source-root=... | --dataset-db=... | --arcset-id=...
 packfs fs mount --arcset-id=... --dataset-db-dir=...
 packfs fs list [--json]
 packfs fs umount --mount-point=...
 packfs fs fsck --dataset-db=... | --arcset-id=... [--dataset-db-dir=...] [--checksum] [--ec] [--json]
-
-packfs serve --addr=:8080 --db-dir=/data/packfs/datasets
 ```
 
-`--dataset-db` 缺省为当前目录的 `./dataset.db`。数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。
+`--dataset-db` 缺省为当前目录的 `./dataset.db`。数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。WebUI 已拆为独立 `packfs-webui`，不在 CLI 命令树内。

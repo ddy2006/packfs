@@ -205,14 +205,14 @@ packfs arcset import-shard --id=1 --metadata-dir=...
 
 ## WebUI 管理面板
 
-`packfs serve --addr=:8080 --db-dir=/data/packfs/datasets` 启动内嵌 HTTP server，WebUI 编译进二进制。dataset 端点读独立 SQLite，arcset 端点使用 `PACKFS_PG_URL`；未配置 PG 时 dataset 功能仍可用。
+`packfs-webui --addr=127.0.0.1:8080 --db-dir=/data/packfs/datasets` 启动独立 HTTP server，WebUI 编译进独立二进制。dataset 端点读独立 SQLite，arcset 端点使用 `PACKFS_PG_URL`；未配置 PG 时 dataset 功能仍可用。
 
 ### 架构
 
 ```
-浏览器 ── HTTP ──> packfs serve
-                    ├─ /api/*  → REST handler (internal/api/)
-                    └─ /*      → 内嵌静态文件 (//go:embed webui)
+浏览器 ── HTTP ──> packfs-webui
+                    ├─ /api/*  → REST handler (cmd/webui/handler/)
+                    └─ /*      → 内嵌静态文件 (//go:embed frontend)
 ```
 
 ### REST API
@@ -225,7 +225,6 @@ GET    /api/datasets/{uid}                   → dataset 详情
 GET    /api/datasets/{uid}/files|shards      → 文件 / shard 清单
 POST   /api/datasets/{uid}/mark-built        → 校验并置 built
 POST   /api/datasets/{uid}/import-shard      → 导入 packed 元数据
-POST   /api/datasets/{uid}/unpack            → 解包
 
 GET    /api/arcsets                          → 列表（PG）
 POST   /api/arcsets                          → 创建
@@ -247,11 +246,11 @@ POST   /api/fs/fsck                          → dataset / arcset 只读完整�
 - 工作流管道：页面顶部横向展示 `📁 源目录 → 📦 Dataset → 🔧 Shard → 📚 Arcset → 🛡️ EC → 🤝 移交下游存储`
 - EC 可视化：data shard 大方块 + EC parity 小方块，丢失/恢复状态颜色区分
 - CLI 命令栏：实时显示对应 packfs 命令，可一键复制
-- 文件系统页签：展示本机 packfs 挂载和 fsck 结果，不提供挂载/卸载按钮
+- 文件系统页签：展示 `packfs-webui` 所在环境的 packfs 挂载和 fsck 结果，不提供挂载/卸载按钮；容器内只显示容器命名空间
 
 ### 与 CLI 的关系
 
-WebUI 和 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑。WebUI 只调用元数据面操作，`shard pack`/`shard ec`/`shard copy` 等数据面命令由流水线 worker 执行；界面只展示可复制的 CLI 命令。旧 API 仍保留，待清理。挂载/卸载仍由 CLI 触发。
+WebUI 和 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑。WebUI 只调用元数据面操作，`shard pack`/`shard ec`/`shard copy` 等数据面命令由流水线 worker 执行；界面只展示可复制的 CLI 命令。WebUI 已拆为独立二进制 `packfs-webui`；挂载/卸载仍由 CLI 触发。
 
 ## 幂等性
 

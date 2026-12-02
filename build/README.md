@@ -1,4 +1,6 @@
-# 数据库 schema
+# 构建与容器
+
+## 数据库 schema
 
 新设计采用两层数据库：
 
@@ -13,19 +15,67 @@
 - `t_shard.logical_path` 是规范相对路径；`t_shard_replica` 记录物理副本。
 - 无跨库外键；逻辑键为 `dataset_uid` + `dataset_seq`。
 - `postgres/Dockerfile` 直接初始化 `postgres/arcset_schema.sql`。
-- `compose.yaml` 构建并启动 PostgreSQL 容器（镜像 `packfs/database:local`）：
+
+## compose
+
+`compose.yaml` 构建并启动 PostgreSQL 与 WebUI：
 
 ```sh
 docker compose -f build/compose.yaml up -d --build
 docker compose -f build/compose.yaml ps
+
 export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:5432/packfs?sslmode=disable'
+curl http://127.0.0.1:8080/api/health
 ```
 
-数据卷为 `build_packfs-pgdata`；首次启动时执行 `arcset_schema.sql`。修改 schema 后需重建卷：
+服务：
+
+| 服务 | 容器 | 说明 |
+|------|------|------|
+| `postgres` | `packfs-pg` | 初始化 `postgres/arcset_schema.sql` |
+| `webui` | `packfs-webui` | 独立 `packfs-webui` 二进制；连接 `postgres` |
+
+- WebUI 默认只绑定宿主机 `127.0.0.1:8080`，不直接暴露到外网；需要远程访问时自行加反向代理和认证。
+- WebUI 镜像使用 CGO（`mattn/go-sqlite3`），运行阶段为 Debian slim，不使用 scratch/alpine。
+- 数据卷为 `build_packfs-pgdata`；首次启动时执行 `arcset_schema.sql`。修改 schema 后需重建卷：
 
 ```sh
 docker compose -f build/compose.yaml down -v
 docker compose -f build/compose.yaml up -d --build
 ```
 
-- 旧单库 schema 已移除，构建和运行只使用上述两层 schema。
+## WebUI 数据目录
+
+compose 默认把宿主 `${PACKFS_STORE_ROOT:-/data/packfs}` 以相同绝对路径挂入容器。dataset 元数据中的 `shard_root` 是绝对路径，容器内外必须一致；否则 `mark-built`、`validate`、`fsck` 找不到 shard。
+
+```sh
+# 宿主数据在 /srv/packfs/datasets、/srv/packfs/arcsets 时
+# PACKFS_STORE_ROOT 必须是绝对路径
+PACKFS_STORE_ROOT=/srv/packfs docker compose -f build/compose.yaml up -d --build
+```
+
+容器内默认：
+
+- `PACKFS_DATASET_DB_DIR=${PACKFS_STORE_ROOT}/datasets`
+- `PACKFS_WEBUI_ADDR=:8080`
+- `PACKFS_PG_URL=postgres://packfs:${POSTGRES_PASSWORD:-changeme}@postgres:5432/packfs?sslmode=disable`
+
+Filesystem 页签只显示容器挂载命名空间中的 packfs 挂载；宿主 FUSE 挂载需在宿主机用 `packfs fs list` 查看。
+
+## 单独构建 WebUI 镜像
+
+```sh
+cd build/webui
+make build                 # packfs/webui:latest
+make push                  # docker push
+make clean
+```
+
+## 单独构建 PostgreSQL 镜像
+
+```sh
+cd build/postgres
+make build                 # hub.cstcloud.cn/packfs/database
+make push
+make clean
+```

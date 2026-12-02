@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `internal/`.
 
-> **2026-12 设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。核心链路已切换；旧全局 SQLite Store、`.def` 解析器、`makeec` 和 `recoverec.Run` 已删除；WebUI 已切换新端点。
+> **2026-12 设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。核心链路已切换；旧全局 SQLite Store、`.def` 解析器、`makeec` 和 `recoverec.Run` 已删除；WebUI 已拆为独立 `cmd/webui`，REST handler 在 `cmd/webui/handler`。
 
 ## 领域模型
 
@@ -25,7 +25,6 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `fuse` | dataset SQLite + PG + 文件 | 只读 FUSE 索引、目录树、segment 读取 |
 | `fsops` | dataset SQLite + PG + OS 挂载表 | CLI/API 共享的挂载准备、OS 挂载表、卸载 |
 | `fsck` | dataset SQLite + PG + 文件 | 只读完整性检查 |
-| `api` | dataset SQLite + PG | REST handler；不直接操作旧全局 SQLite |
 
 依赖方向：`shard` → `arcset`（使用 `SegmentDesc`），`arcset` 直连 `t_file` 查询。
 

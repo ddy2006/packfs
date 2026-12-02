@@ -1,4 +1,4 @@
-package api
+package handler
 
 import (
 	"bytes"
@@ -54,7 +54,7 @@ func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	NewServer(nil, dbDir).RegisterRoutes(mux)
+	New(nil, dbDir).RegisterRoutes(mux)
 
 	code, env := doJSON(t, mux, http.MethodPost, "/api/datasets", map[string]any{
 		"root_dir":        src,

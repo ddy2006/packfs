@@ -4,7 +4,7 @@
 
 ## 1. PostgreSQL
 
-现状（2026-12）：核心链路已切到两层存储，`logical_path`、`t_shard_replica` 和增量导入已落地；WebUI 已使用新端点，旧 API 已删除。
+现状（2026-12）：核心链路已切到两层存储，`logical_path`、`t_shard_replica` 和增量导入已落地；WebUI 已拆为独立 `packfs-webui` 并使用新端点，旧 API 已删除。
 
 仍需补：
 
@@ -16,7 +16,7 @@
 
 ## 2. 测试缺口
 
-- `internal/api`：已有 dataset 无 PG 冒烟测试、arcset + PG 全流程 httptest 测试。
+- `cmd/webui/handler`：已有 dataset 无 PG 冒烟测试、arcset + PG 全流程 httptest 测试。
 - `internal/arcset`：PG Store 生命周期测试（create/append/idempotency/shards/replicas）。
 - `internal/dataset` / `datasetops`：DatasetStore 生命周期、create plan/import-shard/mark-built。
 - `internal/arcsetops`：create/expand/ParseBytes；append/import-shard/import-data 由 metadata 测试覆盖。
@@ -34,7 +34,7 @@
 - `docs/design/shard-location.md`、`commands-db.md`、`storage-architecture.md`、`arcset-lifecycle.md`、`downstream-handoff.md`、`packaging.md` 已按数据面/元数据面目标更新。
 - 根 `README.md` 快速开始已改为新命令。
 - `examples/astro/` 脚本和 `MANUAL.md` 已按新 CLI 改造并验收；旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除。
-- 旧 API、`makeec`、`recoverec.Run` 已删除；`docs/design/api-webui.md` 和 `webui/README.md` 已更新到新 WebUI。
+- 旧 API、`makeec`、`recoverec.Run` 已删除；`docs/design/api-webui.md` 和 `cmd/webui/README.md` 已更新到新 WebUI；WebUI 已拆为独立 `packfs-webui`。
 
 仍待同步：
 

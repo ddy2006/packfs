@@ -1,4 +1,4 @@
-package api
+package handler
 
 import (
 	"context"
@@ -298,7 +298,7 @@ func newDatasetShardResponse(sh *shard.Shard, infos []shard.UnpackInfo) datasetS
 	}
 }
 
-// openDatasetByUID resolves a dataset under the serve --db-dir and opens its
+// openDatasetByUID resolves a dataset under the WebUI --db-dir and opens its
 // SQLite read-only. Callers must close the returned *sql.DB.
 func (s *Server) openDatasetByUID(ctx context.Context, uid string) (*datasetops.Info, *sql.DB, error) {
 	info, err := datasetops.LoadInfoByUID(ctx, s.DBDir, uid)

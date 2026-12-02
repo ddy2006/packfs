@@ -13,8 +13,7 @@ cmd/cli/
 ├── dataset/dataset.go    # dataset 元数据面命令
 ├── arcset/arcset.go      # arcset 元数据面命令
 ├── shard/shard.go        # shard 数据面命令
-├── fs/fs.go              # mount、umount、list、fsck
-└── webui/serve.go        # packfs serve
+└── fs/fs.go              # mount、umount、list、fsck
 ```
 
 ```
@@ -168,12 +167,4 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 - dataset 挂载不依赖 PostgreSQL；arcset 挂载需要 PG。
 - ISO 现有代码保留，但不支持 FUSE 挂载。
 
-## serve
-
-```sh
-packfs serve --addr=:8080 --db-dir=/data/packfs/datasets
-```
-
-- WebUI 与 REST API 编译在二进制内。
-- dataset 端点扫描 `--db-dir` 下的独立 SQLite；缺省 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。
-- arcset 端点使用 `PACKFS_PG_URL`；未配置时 dataset 功能仍可用，arcset 返回 503。
+WebUI 已拆为独立二进制 `packfs-webui`，不在 CLI 命令树内；启动方式见 `cmd/webui/README.md`。

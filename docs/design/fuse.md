@@ -44,7 +44,7 @@
 | F10 | P1 | `fs umount` 不先确认挂载点是否属于 packfs | `cmd/cli/fs/fs.go` |
 | F11 | P1 | 挂载记录进程崩溃后留 stale 记录，`mount_point` 唯一约束阻塞重挂 | 当前只在正常退出时删除记录 |
 | F12 | P1 | `fs fsck` 未实现 | `cmd/cli/fs/fs.go` |
-| F13 | P1 | API / WebUI 缺 fsck，挂载记录语义不完整 | `internal/api/fs.go`、`webui/` |
+| F13 | P1 | API / WebUI 缺 fsck，挂载记录语义不完整 | `cmd/webui/handler/fs.go`、`cmd/webui/frontend/` |
 | F14 | P2 | shard 级压缩每次读取都完整解压整个 shard | `internal/fuse/fuse.go` |
 | F15 | P2 | Linux 只查找 `fusermount`，没有兼容 `fusermount3` | `cmd/cli/fs/fs.go` |
 
@@ -94,7 +94,7 @@ dataset SQLite      shard 文件
 | `internal/arcset` | PG Store：arcset、relation、shard |
 | `internal/dataset` / `internal/db` | 打开 dataset SQLite，读取 file/segment/shard |
 | `cmd/cli/fs` | cobra 参数、信号处理、输出；业务调用 `fsops` / `fsck` |
-| `internal/api` | 本地挂载列表、fsck；不托管长时间阻塞的 mount |
+| `cmd/webui/handler` | 本地挂载列表、fsck；不托管长时间阻塞的 mount |
 
 ## 4. 挂载对象与命令
 
@@ -308,7 +308,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 
 - 不提供 HTTP mount / umount：挂载阻塞、需要本机 FUSE 权限和进程托管。
 - 不提供 `DELETE /api/fs/mounts`；挂载记录已废弃，卸载只通过 CLI 的 `fs umount`。
-- WebUI 与 serve 在同一节点时，挂载列表来自该节点 OS；跨节点不可见。
+- 挂载列表来自 WebUI 服务所在节点的 OS；跨节点不可见；容器内只显示容器命名空间。
 
 ### 9.2 WebUI
 

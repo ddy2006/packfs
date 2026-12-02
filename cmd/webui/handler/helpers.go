@@ -1,4 +1,4 @@
-package api
+package handler
 
 func metaString(m map[string]any, key string) string {
 	if m == nil {
@@ -21,8 +21,4 @@ func metaInt64(m map[string]any, key string) int64 {
 		return int64(v)
 	}
 	return 0
-}
-
-func metaInt(m map[string]any, key string) int {
-	return int(metaInt64(m, key))
 }

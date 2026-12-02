@@ -1,21 +1,34 @@
 # API / WebUI
 
-> 状态（2026-12）：WebUI 已切换到新 API；旧端点、`internal/makeec`、`recoverec.Run` 已删除。API 只做元数据写入、只读查询和有限本地校验；数据面命令仍由 CLI/worker 执行。命令语义见 [commands-db.md](commands-db.md)。
+> 状态（2026-12）：WebUI 已拆为独立二进制 `packfs-webui`，不再是 `packfs` CLI 的子命令。旧端点、`internal/makeec`、`recoverec.Run` 已删除。API 只做元数据写入、只读查询和有限本地校验；数据面命令仍由 CLI/worker 执行。命令语义见 [commands-db.md](commands-db.md)。
+
+## 0. 启动与部署
+
+```sh
+go build -o packfs-webui ./cmd/webui
+PACKFS_PG_URL='postgres://...' ./packfs-webui \
+  --addr=127.0.0.1:8080 --db-dir=/data/packfs/datasets
+```
+
+- `--addr` 缺省为 `$PACKFS_WEBUI_ADDR`，未设置时 `127.0.0.1:8080`。
+- `--db-dir` 缺省为 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。
+- Docker 镜像与 compose 见 `build/webui/`、`build/compose.yaml`；容器内外必须用相同绝对路径挂载 dataset/shard 目录。
+- 容器内的 `/api/fs/mounts` 只反映容器挂载命名空间，不反映宿主机 FUSE 挂载。
 
 ## 1. 职责边界
 
 - **API 负责**：dataset/arcset 元数据导入、副本登记、mark-built、validate、export，以及只读列表/详情/布局/fsck。
 - **API 不负责**：`shard pack/unpack/ec/pad/recover/copy`、FUSE 挂载/卸载。WebUI 只展示可复制的 CLI 命令。
-- `mark-built`、`validate`、`fsck` 会读取本地 shard 文件；`serve` 必须能访问这些路径，否则返回错误。
+- `mark-built`、`validate`、`fsck` 会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
 - 所有写端点幂等；重复导入不产生重复行。
 
 ## 2. 约定
 
-- `serve` 只持有一个 `--db-dir`；dataset 一律用 UID 定位，请求不接受客户端 `dataset_db` / `db_dir`。
+- `packfs-webui` 只持有一个 `--db-dir`；dataset 一律用 UID 定位，请求不接受客户端 `dataset_db` / `db_dir`。
 - `metadata_dir`、`root_dir` 是服务端本地路径，不做浏览器上传。
 - 列表分页：`limit` 缺省 200，最大 1000；返回 `{items,total,limit,offset}`。不传 `limit`/`offset` 时，部分旧路径仍返回数组，供旧调用方过渡使用。
 - 响应：`{ok:true,data}` / `{ok:false,code,error}`；PG 未配置返回 503 + `PG_UNAVAILABLE`。
-- 同一 dataset/arcset 的写操作由 serve 进程内串行化；跨进程并发由数据库约束和幂等兜底。
+- 同一 dataset/arcset 的写操作由 `packfs-webui` 进程内串行化；跨进程并发由数据库约束和幂等兜底。
 - 长操作首版同步执行；暂不提供任务队列。
 
 ## 3. API
@@ -73,7 +86,7 @@
 - Dataset 详情抽屉：Overview / Files / Shards；支持 import-shard、add-replica、mark-built；每个 shard 展示 pack/unpack CLI 命令。
 - Arcset 详情抽屉：Overview / Datasets / Shards / EC Layout；支持 append、import-data、import-shard、import-ec、import-recovered、副本、validate、expand、export。
 - EC Layout 只读展示 DATA/EC/PAD；编码与恢复命令由用户复制到 CLI。
-- Filesystem 展示挂载列表和 fsck；挂载/卸载只展示 CLI 命令。
+- Filesystem 展示挂载列表和 fsck；挂载/卸载只展示 CLI 命令。挂载列表是 `packfs-webui` 进程所在环境的本地视图；容器内只显示容器命名空间，宿主 FUSE 挂载需在宿主机用 CLI 查看。
 - 不展示介质/磁带状态，也不展示无法验证的数据面进度。
 - 页面风格和紧凑表格参考 `go-scalebox/cmd/webui`。
 
