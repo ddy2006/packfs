@@ -23,7 +23,7 @@
 
 - `dataset_uid`：本地生成 UUID；写入 dataset SQLite 的 `t_dataset.uid`，PG 的 `t_dataset_ref.uid` 与之对应。
 - dataset SQLite：默认当前目录的 `./dataset.db`；`--dataset-db` 可覆盖。
-- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/dataset.db`；`shard/`、`logs/`、`tmp/` 是 dataset 目录下的相对目录。
+- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/dataset.db`；`shard/`、`logs/`、`tmp/` 是 dataset 目录下的相对目录。当前实现仍以显式 `--dataset-db`/`--shard-root` 为主，固定目录为目标能力。
 - `dataset_key`：缺省 `ds<UID 去连字符后的前 8 位>`；显式 `--dataset-key` 优先；冲突直接报错。
 - SQLite 内的 `t_dataset.id`、`t_shard.id` 只在本地有效，不用于跨库引用。
 - PG 的 DATA shard 逻辑键：`(arcset, dataset_ref, dataset_seq)`；`dataset_seq` 来自 dataset SQLite。

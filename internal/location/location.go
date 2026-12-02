@@ -91,6 +91,7 @@ func ResolveDataset(ctx context.Context, dsDBPath string, filter Filter, pool *p
 		shardRoot = filepath.Join(filepath.Dir(dsDBPath), "shard")
 	}
 
+	localIPs := localNodeIPs()
 	var out []ShardPath
 	for _, sh := range shards {
 		if filter.DatasetSeq != nil && sh.Seq != *filter.DatasetSeq {
@@ -105,18 +106,21 @@ func ResolveDataset(ctx context.Context, dsDBPath string, filter Filter, pool *p
 			FileSize: sh.FileSize, SHA256: sh.Checksum,
 		}
 		seen := map[string]bool{}
-		addDatasetReplica(ctx, &sp, shardStore, sh, shardRoot, seen)
+		addDatasetReplica(ctx, &sp, shardStore, sh, shardRoot, localIPs, seen)
 
 		if !sp.Available() && pool != nil {
-			_ = resolveDatasetPGFallback(ctx, pool, &sp, sh.Seq)
+			_ = resolveDatasetPGFallback(ctx, pool, &sp, sh.Seq, shardRoot, localIPs, seen)
 		}
+		sort.SliceStable(sp.Replicas, func(i, j int) bool {
+			return sp.Replicas[i].Priority < sp.Replicas[j].Priority
+		})
 		out = append(out, sp)
 	}
 	return out, nil
 }
 
 func addDatasetReplica(ctx context.Context, sp *ShardPath, store *shard.DatasetStore,
-	sh *shard.Shard, shardRoot string, seen map[string]bool) {
+	sh *shard.Shard, shardRoot string, localIPs map[string]bool, seen map[string]bool) {
 	// Local shard/ directory takes precedence.
 	addDatasetPath(sp, "global", "", shardRoot, sh.FilePath, "online", 0, sh.FileSize, seen)
 
@@ -133,8 +137,44 @@ func addDatasetReplica(ctx context.Context, sp *ShardPath, store *shard.DatasetS
 		if rel == "" {
 			rel = sp.LogicalPath
 		}
-		addDatasetPath(sp, r.Kind, r.NodeIP, root, rel, r.State, r.Priority, sh.FileSize, seen)
+		appendDatasetReplica(sp, r.Kind, r.NodeIP, root, rel, r.State, r.Priority,
+			sh.FileSize, localIPs, seen)
 	}
+}
+
+// appendDatasetReplica adds one physical replica. Only global and local node
+// replicas are readable by packfs; object/offline replicas and node replicas
+// on other nodes are reported as NEED_STAGE.
+func appendDatasetReplica(sp *ShardPath, kind, nodeIP, root, rel, state string, priority int,
+	expectedSize int64, localIPs map[string]bool, seen map[string]bool) {
+	key := kind + "|" + nodeIP + "|" + root + "|" + rel
+	switch kind {
+	case "node":
+		if nodeIP != "" && !localIPs[nodeIP] {
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			sp.Replicas = append(sp.Replicas, ReplicaPath{
+				Kind: kind, NodeIP: nodeIP, Root: root, RelPath: rel,
+				State: state, Priority: priority,
+				Reason: "NEED_STAGE: shard is on another node",
+			})
+			return
+		}
+	case "object", "offline":
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		sp.Replicas = append(sp.Replicas, ReplicaPath{
+			Kind: kind, Root: root, RelPath: rel,
+			State: state, Priority: priority,
+			Reason: "NEED_STAGE: " + kind + " replica is managed downstream",
+		})
+		return
+	}
+	addDatasetPath(sp, kind, nodeIP, root, rel, state, priority, expectedSize, seen)
 }
 
 func addDatasetPath(sp *ShardPath, kind, nodeIP, root, rel, state string, priority int,
@@ -150,14 +190,11 @@ func addDatasetPath(sp *ShardPath, kind, nodeIP, root, rel, state string, priori
 	sp.Replicas = append(sp.Replicas, r)
 }
 
-func resolveDatasetPGFallback(ctx context.Context, pool *pgxpool.Pool, sp *ShardPath, seq int) error {
+func resolveDatasetPGFallback(ctx context.Context, pool *pgxpool.Pool, sp *ShardPath,
+	seq int, shardRoot string, localIPs map[string]bool, seen map[string]bool) error {
 	store := arcset.NewPGStore(pool)
 	rel, ref, err := store.FindRelationByDatasetUID(ctx, sp.DatasetUID)
 	if err != nil || rel == nil {
-		return err
-	}
-	a, err := store.FindByID(ctx, rel.ArcsetID)
-	if err != nil {
 		return err
 	}
 	rows, err := store.ListShards(ctx, rel.ArcsetID)
@@ -175,23 +212,21 @@ func resolveDatasetPGFallback(ctx context.Context, pool *pgxpool.Pool, sp *Shard
 		if err != nil {
 			return err
 		}
-		defaultRoot := arcsetRoot(a)
 		for _, r := range replicas {
 			root := r.Root
 			if root == "" {
-				root = defaultRoot
+				root = shardRoot
 			}
 			relPath := r.RelPath
 			if relPath == "" {
 				relPath = row.FilePath
 			}
-			rp := ReplicaPath{Kind: r.Kind, Root: root, RelPath: relPath,
-				State: r.State, Priority: r.Priority, Path: filepath.Join(root, relPath)}
+			nodeIP := ""
 			if r.NodeIP != nil {
-				rp.NodeIP = *r.NodeIP
+				nodeIP = *r.NodeIP
 			}
-			markAvailable(&rp, row.FileSize)
-			sp.Replicas = append(sp.Replicas, rp)
+			appendDatasetReplica(sp, r.Kind, nodeIP, root, relPath, r.State,
+				r.Priority, row.FileSize, localIPs, seen)
 		}
 	}
 	return nil

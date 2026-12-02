@@ -1,6 +1,6 @@
 # packfs shard 目录、位置模型与表结构（讨论稿）
 
-> 状态：已实现（核心），旧命令已移除；`examples/astro` 已迁移并验收，WebUI 已切换到元数据面 API。
+> 状态：部分实现（核心）；旧命令已移除，`examples/astro` 已迁移并验收，WebUI 已切换到元数据面 API。固定目录、`$STORE_ROOT`/`arcset_key` 与 `default_root`/`node_root` 仍为目标能力。
 > 范围：目录规范、shard 逻辑模型、物理副本、定位规则、packfs-cli 结果元数据。
 > 不在本文展开：GC、容量口径、EC 调度细节。
 >
@@ -33,6 +33,7 @@ $STORE_ROOT/
 - 不再有 `def/`；分组计划直接写入 `t_shard` + `t_segment`。
 - 不再有 `arcsets/<arcset_key>/datasets/`，也不再有 `media/`。
 - `dataset_key` 默认 `ds<uid 前 8 位>`；`arcset_key` 固定为 `arcset_<id>`，不使用可变的 arcset 名称。
+- 当前实现仍以显式 `--dataset-db` / `--shard-root` / `--target-root` 路径为主，不会自动创建 `$STORE_ROOT/datasets/<dataset_key>/` 或 `$STORE_ROOT/arcsets/<arcset_key>/`；固定目录为目标模型。
 - `dataset.db` 只由控制面写：`dataset create`、`dataset import-shard`、`dataset mark-built` 等命令；串行脚本直接调用，分布式流水线由 router 调用。构建节点只读，不直接写库。
 
 ## 2. 规范路径与 partition
@@ -294,7 +295,7 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 4. dataset 如果未注册 arcset（可移植或独立 dataset），本地和 SQLite 副本都不可用就直接报错，不回退。
 5. PG 回退只用于读取，不修改 dataset SQLite 的副本记录。
 
-> `shard path`、`shard copy`、`shard verify` 以及 `shard unpack --dataset-seq` 已按上述规则解析副本；`shard unpack` 全量模式、`fs mount` 和 `fsck --dataset-db` 当前只实现第 1 步（`shard_root + logical_path`），第 2–5 步为目标能力。
+> `shard path` 在 dataset 作用域支持本地/SQLite 副本及 PG 回退；`shard copy`、`shard verify` 和 `shard unpack --dataset-seq` 当前只使用本地 `shard/` 与 SQLite 副本，未接入 PG 回退。`shard unpack` 全量模式、`fs mount` 和 `fsck --dataset-db` 当前只实现第 1 步（`shard_root + logical_path`），其余为目标能力。
 
 ### 4.2 arcset 级
 
@@ -302,19 +303,19 @@ arcset 模式只以 PG 为准，不读取 dataset SQLite 的副本快照。
 
 1. 从 PG 取 `t_shard` 和 `t_shard_replica`。
 2. 按 `priority` 依次解析副本：
-   - `global`：`<root or default_root>/<rel_path 或 logical_path>`
+   - `global`：`<root or default_root/current_path>/<rel_path 或 logical_path>`
    - `node`：当前节点 == `node_ip` 时用 `<root>/<rel_path 或 logical_path>`；否则 NEED_STAGE
    - `object`：当前 packfs 不读取，NEED_STAGE；由下游项目按 pool + key 取回。
    - `offline`：当前 packfs 不读取，NEED_STAGE；由下游项目按介质编号取回。
 3. 校验 size / sha256；失败时尝试下一副本，全部失败则报错。
 4. 没有可访问副本 → NEED_STAGE。
 
-默认根（由 dataset/arcset metadata 提供）：
+默认根：
 
-- dataset metadata：`default_root`（全局默认根）、`node_root`（节点默认根）。
-- arcset metadata：`default_root`、`node_root`。
-- `global` 的 `root` 为空时：DATA 仍属于 dataset 时用 dataset 的 `default_root`；EC/PAD 或已复制到 arcset 目录的 shard 用 arcset 的 `default_root`。
-- `node` 的 `root` 为空时：DATA 用 dataset 的 `node_root`；EC/PAD 用 arcset 的 `node_root`。
+- 目标模型：dataset metadata 提供 `default_root`（全局默认根）和 `node_root`（节点默认根）；arcset metadata 同。
+- 当前实现：dataset 使用 metadata `shard_root`，未设置时为 `<dataset_dir>/shard/`；arcset 使用 `default_root`（若已写入），否则回退 `current_path`；`node_root` 尚未写入。
+- `global` 的 `root` 为空时：DATA 仍属于 dataset 时用 dataset 的 `shard_root`；EC/PAD 或已复制到 arcset 目录的 shard 用 arcset 的 `default_root`/`current_path`。
+- `node` 的 `root` 为空时：当前同样回退上述根；`node_root` 写入后切换为节点默认根。
 - `object`/`offline` 只存元数据，当前 packfs 不读取；root 按下游约定填写。
 
 ### 4.3 约定
@@ -339,7 +340,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 `shards.tsv` 字段：
 
-`dataset_uid`、`dataset_key`、`dataset_seq`、`type=DATA`、`logical_path`、`file_size`、`sha256`、`segments`
+`dataset_uid`、`dataset_key`（当前可为空）、`dataset_seq`、`type=DATA`、`logical_path`、`file_size`、`sha256`、`segments`
 
 `replicas.tsv` 字段：
 
@@ -347,7 +348,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 默认 location：
 
-- dataset 的 `shard/` 下：`kind=global`，`root` 为空，`rel_path=<shard_name>`
+- dataset 的 `shard/` 下：`kind=global`，`root` 为实际输出根（当前写绝对路径；为空时按 dataset `shard_root` 解析），`rel_path=<shard_name>`
 - 节点本地：`kind=node`，`node_ip` 由路由模块提供，`root` 为节点绝对路径，`rel_path=<shard_name>`
 - 对象存储：`kind=object`，`root` 为池名，`rel_path` 为对象 key；仅元数据，当前 packfs 不读取
 - 离线介质：`kind=offline`，`root` 为介质编号，`rel_path` 为介质内路径；仅元数据，当前 packfs 不读取
@@ -364,7 +365,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 默认 location：
 
-- arcset 目录：`kind=global`，`root` 为空，`rel_path=<partition>/<logical_name>`
+- arcset 目录：`kind=global`，`root` 为实际输出根（当前写绝对路径；为空时按 arcset `default_root`/`current_path` 解析），`rel_path=<partition>/<logical_name>`
 - 节点本地：`kind=node`，`node_ip`，`root` 为节点绝对路径，`rel_path=<partition>/<logical_name>`
 
 ### 5.3 DATA 进入 arcset（`arcset import-shard` / `import-data`）

@@ -167,7 +167,7 @@ arcset:          defined ──> building ──> completed
 
 **流程**：
 ```
-1. arcset create --ec=8+4          # 不启用 EC：--ec=8
+1. arcset create --target-root=DIR --ec=8+4   # 不启用 EC：--ec=8
 2. dataset create（计划）；arcset append（注册，不冻结）
 3. shard pack + dataset import-shard；全部 packed 后 dataset mark-built
 4. arcset import-shard / import-data（写 PG placement，不移动文件）
@@ -212,7 +212,7 @@ packfs arcset import-shard --id=1 --metadata-dir=...
 ```
 浏览器 ── HTTP ──> packfs-webui
                     ├─ /api/*  → REST handler (cmd/webui/handler/)
-                    └─ /*      → 内嵌静态文件 (//go:embed frontend)
+                    └─ /*      → 内嵌静态文件 (//go:embed all:frontend)
 ```
 
 ### REST API

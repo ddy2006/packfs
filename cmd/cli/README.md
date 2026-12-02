@@ -29,7 +29,7 @@ internal/<domain>/  →  领域模型 + Store 接口 + 业务逻辑
 - 数据面命令只读写 shard 文件，不写 SQLite/PG；元数据面命令只写 SQLite/PG，不搬运大文件。
 - `--dataset-db` 未指定时使用当前目录的 `./dataset.db`。
 - 数据面命令必须有元数据源：dataset 作用域用 `--dataset-db`，arcset 作用域用 `--arcset-id`。
-- 元数据存在但数据文件缺失时，`shard path` / `shard verify` 可返回 `available=false`；`shard pack/ec/copy` 报 `NEED_STAGE` 或数据不可用。
+- 元数据存在但数据文件缺失时，`shard path` 返回 `available=false`，`shard verify` 报告 `missing_shard`；`shard pack/ec/copy` 报 `NEED_STAGE` 或数据不可用。
 - 同一 arcset 的控制面写操作由 router 串行调用；packfs 不内置 arcset 锁。
 
 ## 数据面：shard
@@ -76,6 +76,7 @@ packfs shard verify (--dataset-db=./dataset.db | --arcset-id=1) \
 packfs dataset create --root-dir=/data/source [--dataset-db=./dataset.db] \
   [--name=astro] [--shard-root=/data/shards] \
   [--format=bin] [--compress=zstd] [--shard-max-bytes=1073741824] \
+  [--group-regex=...] [--group-index=1] [--group-size=N] \
   [--shard-sort-regex=...] [--shard-sort-index=...]
 
 # 导入 shard pack 的 shards.tsv + replicas.tsv
@@ -96,7 +97,7 @@ packfs dataset list [--dataset-dir=DIR] [--name=astro] [--status=built]
 
 | 子命令 | 主要参数 |
 |--------|----------|
-| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--shard-sort-regex`、`--shard-sort-index` |
+| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--group-regex`、`--group-index`、`--group-size`、`--shard-sort-regex`、`--shard-sort-index` |
 | `import-shard` | `--dataset-db`、`--metadata-dir` |
 | `add-replica` / `remove-replica` | `--dataset-db`、`--metadata-dir` / `--dataset-seq`、`--kind`、`--node`、`--root` |
 | `mark-built` | `--dataset-db` |

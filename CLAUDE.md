@@ -167,7 +167,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 
 ## 分组计划
 
-不再使用 `.def` 文件。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。
+不再使用旧 shard 分组 `.def` 文件；`examples/astro/dataset.def` 仅为仿真/脚本配置。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。
 
 - 自定义分组通过 `dataset create` 参数或一次性导入结果实现；最终落在三张表。
 - `dataset import-shard` 写 packed 状态和 `t_shard_replica`；`dataset mark-built` 冻结 SQLite。

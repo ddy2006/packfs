@@ -27,7 +27,7 @@ packfs 不实现介质/磁带管理命令、不维护 `T_tape`/`R_shard_tape`、
 
 ### dataset 阶段
 
-data shard 文件名不受限制：标准序号（`0000.tar`）或用户脚本自定义文件名均可，不带 partition 前缀。
+data shard 当前使用标准序号（如 `0000.tar`），不带 partition 前缀；用户自定义文件名仍是目标能力，尚未实现。
 
 ### arcset 阶段
 
@@ -134,6 +134,7 @@ data shard 文件名不受限制：标准序号（`0000.tar`）或用户脚本�
 ```
 
 - 数据 shard 保留 `name`、`dataset_uid`、`dataset_key`；`original_name` 不再单独持久化，需要原名时从 `name` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
+- 示例中的 `sqlite_path` 是固定目录目标；当前 `dataset create --dataset-db` 仍可指定任意路径。
 - EC/PAD 的 `seq` 必须与同条带的数据 shard 顺序一致；数据 shard 的全局顺序由 `seq` 表达。
 - `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 等于 `data_capacity`，`parity_degraded` 恒为 false。
 - `partitions` 记录每个分区的 `partition_capacity` / `used_capacity` / `available_capacity`；`used_capacity` 按已写入 shard 的实际压缩后大小累计，PAD 不计入。

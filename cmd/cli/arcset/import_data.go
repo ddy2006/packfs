@@ -56,7 +56,6 @@ func importShardCmd() *cobra.Command {
 	cmd.Flags().Int64("id", 0, "arcset ID")
 	cmd.Flags().String("dataset-uid", "", "dataset UID")
 	cmd.Flags().Int("dataset-seq", -1, "dataset-local shard seq")
-	cmd.Flags().String("dataset-db", "", "optional dataset SQLite path for verification")
 	cmd.Flags().String("metadata-dir", "", "optional shard pack metadata directory")
 	return cmd
 }
@@ -89,6 +88,5 @@ func importDataCmd() *cobra.Command {
 	}
 	cmd.Flags().Int64("id", 0, "arcset ID")
 	cmd.Flags().String("dataset-uid", "", "only import one dataset by uid")
-	cmd.Flags().String("dataset-db", "", "optional dataset SQLite path for verification")
 	return cmd
 }

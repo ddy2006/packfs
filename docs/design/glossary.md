@@ -32,8 +32,8 @@
 | **file** | dataset 中的原始文件 | — |
 | **segment** | file 在 shard 内的一个字节区间，记录 offset/size/csize | — |
 | **dataset_key** | dataset 在 arcset 内的唯一短标识，用于数据 shard 文件名前缀；缺省 `ds<UID 去连字符后的前 8 位>`（如 `ds3f2a1c9b`），可显式指定；冲突直接报错 | — |
-| **shard_sort_regex** | dataset 属性：从 shard 文件名提取排序字段的正则（捕获组）；只决定 dataset 内逻辑顺序，不决定 arcset 物理位置；不使用 `group_regex` 别名 | — |
-| **shard_sort_index** | dataset 属性：逗号分隔的捕获组编号，决定排序优先级；不使用 `group_index` 别名 | — |
+| **shard_sort_regex** | dataset 属性：从 shard 文件名提取排序字段的正则（捕获组）；只决定 dataset 内逻辑顺序，不决定 arcset 物理位置；不使用 `group_regex` 别名（`--group-*` 是文件分组参数） | — |
+| **shard_sort_index** | dataset 属性：逗号分隔的捕获组编号，决定排序优先级；不使用 `group_index` 别名（`--group-*` 是文件分组参数） | — |
 | **partition_capacity** | 单个 partition 的容量 | 单盘磁带容量 |
 | **used_capacity** | partition 已写入 shard 的实际大小（压缩后），由 `SUM(t_shard.file_size)` 计算 | — |
 | **available_capacity** | partition 剩余容量 = `partition_capacity - used_capacity`；随压缩后 shard 大小变化 | — |

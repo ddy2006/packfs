@@ -280,6 +280,10 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 		if err != nil {
 			return nil, err
 		}
+		if sh.Checksum != "" && rec.SHA256 != "" && sh.Checksum != rec.SHA256 {
+			return nil, fmt.Errorf("shard dataset_seq=%d checksum mismatch: sqlite=%s metadata=%s",
+				rec.DatasetSeq, sh.Checksum, rec.SHA256)
+		}
 		if err := shardStore.MarkPacked(ctx, sh.ID, rec.FileSize, rec.SHA256); err != nil {
 			return nil, err
 		}

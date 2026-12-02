@@ -31,7 +31,7 @@ func TestDatasetReplicaEndpoints(t *testing.T) {
 	_, env := doJSON(t, mux, http.MethodPost, "/api/datasets", map[string]any{
 		"root_dir":        src,
 		"name":            "replica-ds",
-		"target_root":     shardDir,
+		"shard_root":      shardDir,
 		"format":          "bin",
 		"shard_max_bytes": 4096,
 	})

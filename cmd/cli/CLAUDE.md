@@ -48,7 +48,7 @@ func subCmd1() *cobra.Command {
 
 ## 分组计划
 
-不再使用 `.def`。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。自定义分组通过 `dataset create` 参数或一次性导入结果实现。
+不再使用旧 shard 分组 `.def`；`examples/astro/dataset.def` 仅为仿真/脚本配置。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。自定义分组通过 `dataset create` 的 `--group-*` 参数或一次性导入结果实现。
 
 ## 命令参考
 

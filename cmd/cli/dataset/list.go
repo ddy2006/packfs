@@ -18,11 +18,6 @@ func listCmd() *cobra.Command {
 		Short: "List datasets in a dataset directory",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dbDir, _ := cmd.Flags().GetString("dataset-dir")
-			if !cmd.Flags().Changed("dataset-dir") {
-				if v, _ := cmd.Flags().GetString("db-dir"); v != "" {
-					dbDir = v
-				}
-			}
 			if dbDir == "" {
 				dbDir = "."
 			}
@@ -58,7 +53,6 @@ func listCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("dataset-dir", ".", "directory containing dataset SQLite files")
-	cmd.Flags().String("db-dir", "", "deprecated alias for --dataset-dir")
 	cmd.Flags().String("name", "", "filter by dataset name (substring match)")
 	cmd.Flags().String("status", "", "filter by status: building / built")
 	return cmd

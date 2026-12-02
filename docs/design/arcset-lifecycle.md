@@ -8,12 +8,14 @@
 ## 1. 定义与容量
 
 ```sh
-packfs arcset create --name=arc1 --ec=8+4 --groups=2 --layout=raid3 \
+packfs arcset create --name=arc1 --target-root=/data/arcsets/arc1 \
+                     --ec=8+4 --groups=2 --layout=raid3 \
                      --partition-width=2 --seq-width=3 \
                      --partition-capacity=18TB --shard-max-bytes=...
 
 # 无 EC：只指定 k
-packfs arcset create --name=arc2 --ec=8 --partition-capacity=18TB ...
+packfs arcset create --name=arc2 --target-root=/data/arcsets/arc2 \
+                     --ec=8 --partition-capacity=18TB ...
 ```
 
 - `ec=k[+m]`：k 个数据分片 + m 个校验分片；不写 `+m` 表示 `m=0`（无 EC）。
@@ -37,10 +39,7 @@ packfs arcset create --name=arc2 --ec=8 --partition-capacity=18TB ...
 
 ### dataset 阶段（无分区前缀）
 
-data shard 文件名不受限制：
-
-- 内置模式：`0000.tar`、`0001.tar` 等标准序号名；
-- 脚本模式：用户自定义文件名，只要是单文件名（不含路径分隔符）即可。
+当前实现使用标准序号名（如 `0000.tar`、`0001.tar`），不带分区前缀。用户自定义文件名仍是目标能力，尚未实现。
 
 dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` / `iso`。bin 支持大文件跨 shard；tar/iso 不拆分文件，单文件超过 `shard_max_bytes` 时整体入一个 shard 并告警。`iso` 现有代码保留，但不纳入 FUSE 新功能。
 
@@ -59,6 +58,7 @@ dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` 
 └── arcset.json          # export 产物，按需生成
 ```
 
+- 当前 `arcset create --target-root` 直接指定 `<arcset_dir>`；`$STORE_ROOT/arcsets/<arcset_key>` 自动命名仍是目标能力。
 - **partition 目录**：`partition-width` 位零填充数字，默认 2 位（`00..99`），最大 3 位（`000..999`）。`partition = group_no × (k+m) + pos`，全局从 0 开始。
 - **文件名**：
   - 数据：`<seq>D-<dataset_key>-<dataset 原 shard 文件名>`
@@ -139,7 +139,7 @@ shard_sort_index: 1,2
 - 比较规则：两侧都是数字时按数值，否则按字符串；全部相等时以 `t_shard.seq` 或原文件名兜底。
 - 未设置时，按 `t_shard.seq` 或 `logical_path` 兜底。
 - 正则不匹配、捕获组不存在、`shard_sort_index` 为空 → append 时报错。
-- 不保留 `group_regex` / `group_index` 别名，统一使用 `shard_sort_*`，避免与“分区组”混淆。
+- `shard_sort_*` 不使用 `group_regex` / `group_index` 别名，避免与“分区组”混淆；`dataset create --group-regex/--group-index/--group-size` 是文件分组参数，不属于排序别名。
 
 ### 4.1 排序的作用边界
 

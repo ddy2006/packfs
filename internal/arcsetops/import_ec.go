@@ -19,8 +19,7 @@ func ImportEC(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metadataD
 		return 0, nil
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
-	if err != nil {
+	if _, err := store.FindByID(ctx, arcsetID); err != nil {
 		return 0, fmt.Errorf("find arcset: %w", err)
 	}
 	existing, err := store.ListShards(ctx, arcsetID)
@@ -121,7 +120,6 @@ func ImportEC(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metadataD
 			return imported, err
 		}
 	}
-	_ = a
 	return imported, nil
 }
 

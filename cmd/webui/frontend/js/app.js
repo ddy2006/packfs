@@ -375,7 +375,7 @@
     root.innerHTML = '<div class="loading">Loading...</div>';
     await loadCoreData();
     if (!state.online) {
-      root.innerHTML = pageHead('Dashboard', 'packfs metadata console') + alertBlock('error', 'API 离线。请启动 packfs serve。');
+      root.innerHTML = pageHead('Dashboard', 'packfs metadata console') + alertBlock('error', 'API 离线。请启动 packfs-webui。');
       return;
     }
     const datasets = state.datasets;
@@ -773,7 +773,7 @@
     root.innerHTML = pageHead('Arcsets', `${rows.length} 个 arcset · PostgreSQL`,
       `<button class="btn" id="as-refresh-page"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>
        <button class="btn btn-primary" id="as-new"><svg class="icon icon-sm"><use href="#i-plus"></use></svg> New Arcset</button>`)
-      + (state.pgAvailable ? '' : alertBlock('warn', state.arcsetError || 'PostgreSQL 未连接。设置 PACKFS_PG_URL 后重启 serve。'))
+      + (state.pgAvailable ? '' : alertBlock('warn', state.arcsetError || 'PostgreSQL 未连接。设置 PACKFS_PG_URL 后重启 packfs-webui。'))
       + card('Arcsets', 'EC 容器；append 与 import-* 只写元数据。', arcsetTable(rows), '');
     $('#as-refresh-page').addEventListener('click', () => renderArcsetsPage());
     $('#as-new').addEventListener('click', openCreateArcset);
@@ -1248,7 +1248,7 @@
     const dsOptions = state.datasets.map(d => `<option value="${esc(d.uid)}">${esc(d.name)} (${esc(shortId(d.uid))})</option>`).join('');
     const asOptions = state.arcsets.map(a => `<option value="${a.id}">#${a.id} ${esc(a.name)}</option>`).join('');
     root.innerHTML = pageHead('Filesystem', '只读挂载列表与 fsck；挂载/卸载由 CLI 执行')
-      + card('Mounts', '来自 serve 所在节点的 OS 挂载表', mounts.length ? `<div class="table-wrap"><table class="compact-table">
+      + card('Mounts', '来自 packfs-webui 所在节点的 OS 挂载表', mounts.length ? `<div class="table-wrap"><table class="compact-table">
         <thead><tr><th>Mount point</th><th>Type</th><th>Target</th><th>FSType</th></tr></thead>
         <tbody>${mounts.map(m => `<tr><td class="mono">${esc(m.mount_point)}</td><td>${esc(m.type)}</td><td class="mono">${esc(m.target)}</td><td>${esc(m.fstype || '-')}</td></tr>`).join('')}</tbody></table></div>` : emptyBlock('没有 packfs 挂载', '🗂️'), '<button class="btn btn-sm" id="fs-refresh">Refresh</button>')
       + card('fsck', '只读检查 dataset 或 arcset。', `

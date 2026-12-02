@@ -92,7 +92,6 @@ func verifyCmd() *cobra.Command {
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID (use PG instead of dataset SQLite)")
 	cmd.Flags().Int("dataset-seq", -1, "dataset-local shard seq")
 	cmd.Flags().Bool("checksum", false, "recompute SHA-256")
-	cmd.Flags().Bool("ec", false, "also verify EC stripes (reserved)")
 	cmd.Flags().Bool("json", true, "output JSON")
 	return cmd
 }

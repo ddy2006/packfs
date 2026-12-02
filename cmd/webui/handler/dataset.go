@@ -44,7 +44,6 @@ type createDatasetRequest struct {
 	RootDir        string `json:"root_dir"`
 	Name           string `json:"name"`
 	ShardRoot      string `json:"shard_root"`
-	TargetRoot     string `json:"target_root"` // legacy alias for shard_root
 	Format         string `json:"format"`
 	Compress       string `json:"compress"`
 	ShardMaxBytes  int64  `json:"shard_max_bytes"`
@@ -79,15 +78,11 @@ func (s *Server) createDataset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "root_dir is required")
 		return
 	}
-	targetRoot := req.ShardRoot
-	if targetRoot == "" {
-		targetRoot = req.TargetRoot
-	}
 	result, err := datasetops.Create(r.Context(), datasetops.CreateOptions{
 		RootDir:        req.RootDir,
 		Name:           req.Name,
 		DBDir:          s.DBDir,
-		TargetRoot:     targetRoot,
+		TargetRoot:     req.ShardRoot,
 		Format:         req.Format,
 		Compress:       req.Compress,
 		ShardMaxBytes:  req.ShardMaxBytes,

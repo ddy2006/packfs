@@ -59,7 +59,7 @@ func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 	code, env := doJSON(t, mux, http.MethodPost, "/api/datasets", map[string]any{
 		"root_dir":        src,
 		"name":            "test-ds",
-		"target_root":     shardDir,
+		"shard_root":      shardDir,
 		"format":          "bin",
 		"shard_max_bytes": 4096,
 	})

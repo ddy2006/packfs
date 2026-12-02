@@ -49,8 +49,8 @@
 ## 5. shard verify 批量化
 
 - `shard verify` 支持 dataset 作用域和 arcset 作用域；替代旧 `shard validate`。
-- dataset 作用域校验 DATA shard 存在、大小、SHA-256。
-- arcset 作用域校验条带完整、padded_size、EC；输出汇总报告。
+- 当前实现检查逻辑 shard 是否有可用副本；`--checksum` 时重算 DATA shard SHA-256。
+- 条带完整性、padded_size 和 EC 校验当前由 `arcset validate` 执行；`shard verify` 暂不提供 EC 校验参数。
 - `arcset validate` 负责把校验结果写入 health/status。
 
 ## 待决问题

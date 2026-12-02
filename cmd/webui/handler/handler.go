@@ -132,7 +132,7 @@ func writePage(w http.ResponseWriter, items any, total, limit, offset int) {
 }
 
 // wantsPage reports whether the caller asked for the paginated response.
-// Legacy callers that omit limit/offset still receive the old array shape.
+// Callers that omit limit/offset receive the array shape.
 func wantsPage(r *http.Request) bool {
 	q := r.URL.Query()
 	return q.Has("limit") || q.Has("offset")

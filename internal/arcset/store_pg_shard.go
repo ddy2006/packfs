@@ -22,14 +22,12 @@ type ShardRow struct {
 	Pos        *int
 	Partition  *int
 	// FilePath is the canonical logical path (t_shard.logical_path).
-	FilePath string
-	// OriginalName is no longer persisted; kept for downstream export code.
-	OriginalName *string
-	FileSize     int64
-	Type         string
-	Metadata     map[string]any
-	SHA256       *string
-	LastCheck    *time.Time
+	FilePath  string
+	FileSize  int64
+	Type      string
+	Metadata  map[string]any
+	SHA256    *string
+	LastCheck *time.Time
 }
 
 const shardSelect = `SELECT id, arcset, dataset_ref, dataset_key, seq, stripe_seq,

@@ -26,8 +26,8 @@
 | `shard ec` | arcset | `--arcset-id` | 按 stripe 生成 EC |
 | `shard pad` | arcset | `--arcset-id` | 为最后的不满 stripe 生成 0 字节 PAD |
 | `shard recover` | arcset | `--arcset-id` | 按 stripe 重建缺失 DATA/EC shard |
-| `shard verify` | 两者 | `--dataset-db` 或 `--arcset-id` 二选一 | 校验 shard/条带，输出报告 |
-| `shard path` | 两者 | `--dataset-db` 或 `--arcset-id` 二选一 | 查询副本绝对路径/URI、大小、checksum、可用性 |
+| `shard verify` | 两者 | `--dataset-db` 或 `--arcset-id` 二选一 | 检查副本可用性，可选 SHA-256 校验 |
+| `shard path` | 两者 | `--dataset-db` 或 `--arcset-id` 二选一 | 查询副本绝对路径、大小、checksum、可用性；URI 未实现 |
 | `shard copy` | 两者 | `--dataset-db` 或 `--arcset-id` 二选一 | 在 POSIX 可见目录间复制/迁移 shard |
 
 ### dataset 元数据面：`packfs dataset`
@@ -68,11 +68,11 @@ packfs shard pack [--dataset-db=./dataset.db] --dataset-seq=N \
   [--output-dir=DIR] [--metadata-out=DIR]
 ```
 
-- 读取 `t_shard(state=planned)` 和 `t_segment`；生成一个 DATA shard。
+- 读取 `t_shard`（planned/packed/failed 均可重跑）和 `t_segment`；生成一个 DATA shard。
 - 默认输出 `<dataset_dir>/shard/<shard_name>`；`--output-dir` 覆盖。
 - 输出 `shards.tsv` + `replicas.tsv` 到 `--metadata-out`；不写 SQLite。
-- 源文件缺失、segment 越界、checksum 失败时直接报错。
-- 可重复执行；已存在且 checksum 一致时复用输出。
+- 源文件缺失、segment 越界时直接报错。
+- 可重复执行；当前每次都重新生成并覆盖输出。已 packed 记录的 checksum 不一致时由 `dataset import-shard` 拒绝；首次入库的最终 checksum 校验由 `dataset mark-built` 执行。
 
 ### 2.2 `shard unpack`
 
@@ -120,12 +120,12 @@ packfs shard recover --arcset-id=ID [--group=G] [--stripe-seq=S] \
 
 ```sh
 packfs shard verify (--dataset-db=./dataset.db | --arcset-id=ID) \
-  [--dataset-seq=N] [--group=G] [--stripe-seq=S] [--checksum] [--ec] [--json]
+  [--dataset-seq=N] [--checksum] [--json]
 ```
 
-- dataset 作用域：校验 DATA shard 存在、大小、SHA-256。
-- arcset 作用域：校验条带完整、padded_size、EC；可校验 DATA/EC/PAD。
-- 只读；不更新 health；需要更新时由 `arcset validate` 执行。
+- dataset/arcset 作用域：检查逻辑 shard 是否有可用副本；`--checksum` 时重算 DATA shard SHA-256。
+- 当前不提供 `--group`/`--stripe-seq`/EC 校验参数，也不做条带完整性、padded_size 或 EC 校验；这些由 `arcset validate` 执行。
+- 只读；不更新 health。
 
 ### 2.7 `shard path`
 
@@ -135,7 +135,7 @@ packfs shard path (--dataset-db=./dataset.db | --arcset-id=ID) \
   [--json|--tsv] [--require-available]
 ```
 
-- 只读；返回逻辑 shard、大小、sha256、所有副本的 `kind`/`node_ip`/`root`/`rel_path`/绝对路径或 URI/`state`/`priority`/`available`。
+- 只读；返回逻辑 shard、大小、sha256、所有副本的 `kind`/`node_ip`/`root`/`rel_path`/绝对路径（URI 未实现）/`state`/`priority`/`available`。
 - 没有数据文件也可以查询；默认仍返回记录，`available=false`。`--require-available` 时无可用副本直接失败。
 - 供外部程序做 copy、取回、介质写入；外部复制后由 `add-replica` 登记。
 
@@ -161,6 +161,7 @@ packfs shard copy (--dataset-db=./dataset.db | --arcset-id=ID) \
 packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
   [--name=NAME] [--shard-root=DIR] \
   [--format=bin] [--compress=...] [--shard-max-bytes=N] \
+  [--group-regex=...] [--group-index=N] [--group-size=N] \
   [--shard-sort-regex=...] [--shard-sort-index=...]
 ```
 
@@ -169,7 +170,7 @@ packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
 - 扫描 `--root-dir`，写 `t_file`、`t_shard(state=planned)`、`t_segment`；`status=building`。
 - 不生成 shard 文件；不访问 PG。
 - 默认 shard 输出目录为 `<dataset_dir>/shard/`；`--shard-root` 覆盖。
-- `shard_sort_regex` / `shard_sort_index` 写入 dataset metadata。
+- `--group-regex` / `--group-index` / `--group-size` 按文件名分组；`shard_sort_regex` / `shard_sort_index` 写入 dataset metadata，用于 arcset 导入排序。
 - 输出 `dataset_uid`、`sqlite_path`、`shard_count`。
 
 ### 3.2 `dataset import-shard`
@@ -180,13 +181,13 @@ packfs dataset import-shard [--dataset-db=./dataset.db] --metadata-dir=DIR
 
 - 读取 `shard pack` 的 `shards.tsv` + `replicas.tsv`。
 - 更新 `t_shard.state=packed`、`file_size`、`sha256`；插入 `t_shard_replica`。
-- 按 `(dataset, seq)` 幂等 upsert；checksum 不一致时拒绝。
+- 按 `(dataset, seq)` 幂等 upsert；已有 packed 记录与 TSV checksum 不一致时拒绝，首次入库的 checksum 由 `dataset mark-built` 最终校验。
 - 只写 dataset SQLite，不写 PG。
 
 ### 3.3 `dataset add-replica` / `remove-replica`
 
 ```sh
-packfs dataset add-replica [--dataset-db=./dataset.db] --dataset-seq=N --metadata-dir=DIR
+packfs dataset add-replica [--dataset-db=./dataset.db] --metadata-dir=DIR
 packfs dataset remove-replica [--dataset-db=./dataset.db] --dataset-seq=N --kind=... [--node=...] [--root=...]
 ```
 
@@ -227,6 +228,7 @@ packfs arcset create --name=NAME --target-root=DIR \
 - 参数与容量模型见 [arcset-lifecycle.md](arcset-lifecycle.md) §1。
 - `partition_count = group_count × (k+m)`，必须 ≤ `10^partition_width - 1`。
 - 写 PG `t_arcset`，`status=defined`。
+- 当前 `--target-root` 直接指定 arcset 工作目录并写入 `current_path`；`$STORE_ROOT/arcsets/<arcset_key>` 固定目录仍是目标能力。
 
 ### 4.2 `arcset append`
 
@@ -244,7 +246,7 @@ packfs arcset append --id=ID [--dataset-db=./dataset.db] [--dataset-key=KEY]
 
 ```sh
 packfs arcset import-shard --id=ID --dataset-uid=UID --dataset-seq=N \
-  [--dataset-db=./dataset.db] [--metadata-dir=DIR]
+  [--metadata-dir=DIR]
 ```
 
 - 逐 shard 登记 arcset DATA placement 和副本；不移动文件。
@@ -256,7 +258,7 @@ packfs arcset import-shard --id=ID --dataset-uid=UID --dataset-seq=N \
 ### 4.4 `arcset import-data`
 
 ```sh
-packfs arcset import-data --id=ID [--dataset-uid=UID] [--dataset-db=./dataset.db]
+packfs arcset import-data --id=ID [--dataset-uid=UID]
 ```
 
 - 批量对账/补漏：按顺序扫描数据集已 packed shard，补写缺失的 DATA placement。
@@ -270,7 +272,7 @@ packfs arcset import-ec --id=ID --metadata-dir=DIR
 ```
 
 - 消费 `shard ec` / `shard pad` 的 `shards.tsv` + `replicas.tsv`。
-- 校验大小、checksum 后写/替换 PG `t_shard(EC/PAD)` 和副本。
+- 登记大小、checksum 和副本元数据；文件存在性与内容校验由 `arcset validate` 执行。
 - 不生成 shard 文件；不改变 `status`；`validate` 通过后置 `completed`。
 
 ### 4.6 `arcset add-replica` / `remove-replica`

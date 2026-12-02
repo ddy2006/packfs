@@ -84,7 +84,6 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 	for _, sh := range shards {
 		item := shardManifest{
 			Name:         sh.FilePath,
-			OriginalName: derefString(sh.OriginalName),
 			DatasetKey:   derefString(sh.DatasetKey),
 			Type:         sh.Type,
 			Partition:    derefInt(sh.Partition),
@@ -243,7 +242,6 @@ type datasetManifest struct {
 
 type shardManifest struct {
 	Name         string `json:"name"`
-	OriginalName string `json:"original_name,omitempty"`
 	DatasetUID   string `json:"dataset_uid,omitempty"`
 	DatasetKey   string `json:"dataset_key,omitempty"`
 	Type         string `json:"type"`

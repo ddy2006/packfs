@@ -524,21 +524,20 @@ func (s *Server) exportArcset(w http.ResponseWriter, r *http.Request) {
 }
 
 type arcsetShardResponse struct {
-	ID           int64          `json:"id"`
-	DatasetRef   *int64         `json:"dataset_ref"`
-	DatasetKey   *string        `json:"dataset_key"`
-	Seq          *int           `json:"seq"`
-	GroupNo      *int           `json:"group_no"`
-	StripeSeq    *int           `json:"stripe_seq"`
-	Pos          *int           `json:"pos"`
-	Partition    *int           `json:"partition"`
-	FilePath     string         `json:"file_path"`
-	OriginalName *string        `json:"original_name"`
-	FileSize     int64          `json:"file_size"`
-	Type         string         `json:"type"`
-	Metadata     map[string]any `json:"metadata"`
-	SHA256       *string        `json:"sha256"`
-	LastCheck    *time.Time     `json:"last_check"`
+	ID         int64          `json:"id"`
+	DatasetRef *int64         `json:"dataset_ref"`
+	DatasetKey *string        `json:"dataset_key"`
+	Seq        *int           `json:"seq"`
+	GroupNo    *int           `json:"group_no"`
+	StripeSeq  *int           `json:"stripe_seq"`
+	Pos        *int           `json:"pos"`
+	Partition  *int           `json:"partition"`
+	FilePath   string         `json:"file_path"`
+	FileSize   int64          `json:"file_size"`
+	Type       string         `json:"type"`
+	Metadata   map[string]any `json:"metadata"`
+	SHA256     *string        `json:"sha256"`
+	LastCheck  *time.Time     `json:"last_check"`
 }
 
 type arcsetShardDetailResponse struct {
@@ -550,7 +549,7 @@ func newArcsetShardResponse(sh *arcset.ShardRow) arcsetShardResponse {
 	return arcsetShardResponse{
 		ID: sh.ID, DatasetRef: sh.DatasetRef, DatasetKey: sh.DatasetKey,
 		Seq: sh.Seq, GroupNo: sh.GroupNo, StripeSeq: sh.StripeSeq, Pos: sh.Pos,
-		Partition: sh.Partition, FilePath: sh.FilePath, OriginalName: sh.OriginalName,
+		Partition: sh.Partition, FilePath: sh.FilePath,
 		FileSize: sh.FileSize, Type: sh.Type, Metadata: sh.Metadata,
 		SHA256: sh.SHA256, LastCheck: sh.LastCheck,
 	}

@@ -16,11 +16,11 @@
 - `dataset create` 只扫描并写计划，不生成 shard 文件。
 - `shard pack` 按 `--dataset-seq` 生成单个 shard；输出 shard 文件和 `--metadata-out` 元数据。
 - `dataset import-shard` 把 packed 状态和副本写回 dataset SQLite。
-- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/{dataset.db,shard/,logs/,tmp/}`。
+- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/{dataset.db,shard/,logs/,tmp/}`；当前实现仍以显式 `--dataset-db`/`--shard-root` 为主，固定目录为目标能力。
 
 ## 3. 分组计划
 
-不再生成 `.def` 文件。分组结果直接落在 `t_shard` + `t_segment`：
+不再生成旧 shard 分组 `.def` 文件。分组结果直接落在 `t_shard` + `t_segment`：
 
 - `dataset create` 扫描 `t_file`，按内置规则或导入的分组结果写 `t_shard(state=planned)` + `t_segment`。
 - `shard_sort_regex` / `shard_sort_index` 决定 dataset 内逻辑顺序；未配置时按 `t_shard.seq` / 文件名。
@@ -55,7 +55,7 @@
 
 `m=0` 时不存在 EC/PAD，最后一条带可不足 k，不补 PAD。
 
-- dataset 阶段：DATA shard 文件名不受限制（标准序号或用户自定义），不带分区前缀。
+- dataset 阶段：DATA shard 默认使用标准序号（如 `0000.tar`），不带分区前缀；用户自定义文件名尚未实现。
 - arcset 阶段：partition 目录（默认 2 位、最大 3 位）+ 文件名 seq 前缀：`<partition>/<seq>D-<dataset_key>-<原名>`、`<partition>/<seq>E.<ext>`、`<partition>/<seq>P.<ext>`。`seq` 固定宽度，默认 3，最大 5。
 - PAD 由 `shard pad` 生成 0 字节文件；`arcset import-ec` 登记元数据。
 - PAD 只占条带位置，不消耗 `used_capacity`；新增 dataset 时优先复用 PAD 位置，并重算受影响 stripe 的 EC。

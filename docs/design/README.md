@@ -8,14 +8,13 @@
 - **packfs**：文件 → dataset SQLite → shard → EC → arcset（completed）+ arcset.json。只做数据处理与命名，不碰下游介质硬件。
 - **下游存储系统**：arcset 注册 → 分区/介质分配 → 写入/取回 → 校验/故障恢复。
 - **解耦接口**：shard 文件命名 + `arcset.json`。命名决定 shard 属于哪个分区（介质）；packfs 不感知 barcode、槽位、驱动器。
-- packfs 的 `T_tape`、`R_shard_tape`、`arcset.taped` 属于历史遗留，标记废弃，后续迁移删除。
 
 ## 文档索引
 
 | 文档 | 内容 | 优先级 | 状态 |
 |------|------|--------|------|
 | [storage-architecture.md](storage-architecture.md) | 两层数据库：dataset SQLite + 全局 PostgreSQL | P0 | 已确认 |
-| [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 已实现（核心） |
+| [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 部分实现（核心）；固定目录/默认根为目标 |
 | [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认 |
 | [glossary.md](glossary.md) | 分区/分区组/条带等术语统一 | P0 | 已确认 |
 | [arcset-lifecycle.md](arcset-lifecycle.md) | arcset 定义、容量模型、构建/校验/恢复状态机、命名 | P0 | 已实现（核心） |
@@ -37,7 +36,7 @@
 | 命令语义、状态矩阵 | [commands-db.md](commands-db.md) | |
 | arcset 生命周期、容量、EC/PAD、状态机 | [arcset-lifecycle.md](arcset-lifecycle.md) | |
 | 命名契约、`arcset.json` | [downstream-handoff.md](downstream-handoff.md) | |
-| 打包格式、分组、并行 | [packaging.md](packaging.md) | `.def` 已移除，分组计划落在 `t_shard`/`t_segment` |
+| 打包格式、分组、并行 | [packaging.md](packaging.md) | 旧 shard 分组 `.def` 已移除，分组计划落在 `t_shard`/`t_segment`；`examples/astro/dataset.def` 仅为仿真配置 |
 | 总览 | [../design.md](../design.md) | 只保留概要，细节链接到专题 |
 | 术语 | [glossary.md](glossary.md) | |
 
@@ -54,6 +53,7 @@
 
 尚未完成：
 
+- 固定目录模型尚未落地：`$STORE_ROOT/datasets/<dataset_key>/`、`$STORE_ROOT/arcsets/<arcset_key>/`、`arcset_key`、`default_root`/`node_root` 仍是目标能力。
 - dataset 的 FUSE 挂载和 `fsck --dataset-db` 仍只读 `shard_root`，尚未接入 `t_shard_replica` 与 PG 回退。
 - macOS + osxfuse 环境未能完成真实挂载；Linux 已验收。
 - 尚无 100GB 级内存基准、PG schema 迁移测试和 WebUI 浏览器自动化。

@@ -20,15 +20,15 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - **API 负责**：dataset/arcset 元数据导入、副本登记、mark-built、validate、export，以及只读列表/详情/布局/fsck。
 - **API 不负责**：`shard pack/unpack/ec/pad/recover/copy`、FUSE 挂载/卸载。WebUI 只展示可复制的 CLI 命令。
 - `mark-built`、`validate`、`fsck` 会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
-- 所有写端点幂等；重复导入不产生重复行。
+- 导入、append、validate 等重复调用不产生重复行；`POST /api/datasets` 和 `POST /api/arcsets` 是创建操作，不是幂等。
 
 ## 2. 约定
 
 - `packfs-webui` 只持有一个 `--db-dir`；dataset 一律用 UID 定位，请求不接受客户端 `dataset_db` / `db_dir`。
 - `metadata_dir`、`root_dir` 是服务端本地路径，不做浏览器上传。
-- 列表分页：`limit` 缺省 200，最大 1000；返回 `{items,total,limit,offset}`。不传 `limit`/`offset` 时，部分旧路径仍返回数组，供旧调用方过渡使用。
+- 列表分页：文件、shard、segment 和 arcset shard 列表在传 `limit`/`offset` 时返回 `{items,total,limit,offset}`，`limit` 缺省 200、最大 1000；文件/shard 列表在完全不传分页与过滤参数时兼容返回数组，segment 与带过滤参数的查询始终返回分页结构。`/api/datasets`、`/api/arcsets` 顶层摘要列表始终返回数组。
 - 响应：`{ok:true,data}` / `{ok:false,code,error}`；PG 未配置返回 503 + `PG_UNAVAILABLE`。
-- 同一 dataset/arcset 的写操作由 `packfs-webui` 进程内串行化；跨进程并发由数据库约束和幂等兜底。
+- 当前未实现进程内串行化；同一 dataset/arcset 的写操作需由外部 router 串行，或依赖数据库约束与幂等兜底。
 - 长操作首版同步执行；暂不提供任务队列。
 
 ## 3. API

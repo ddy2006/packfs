@@ -135,7 +135,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 - 索引根目录为 `<dataset_key>/`，文件路径为 `/<dataset_key>/<file_path>`。
 - 不要求 arcset `status=completed`；DB 有记录即可列目录，物理 shard 缺失时读取返回 `ENOENT`。
 - EC/PAD 不进入文件索引。
-- arcset 当前目录由 `$STORE_ROOT/arcsets/<arcset_key>` 或 PG 记录解析，必须是绝对路径。
+- arcset 当前目录由 PG `current_path`（或 metadata `default_root`）解析，必须是绝对路径；`$STORE_ROOT/arcsets/<arcset_key>` 自动命名仍是目标能力。
 
 ### 4.3 挂载点与只读性
 
