@@ -135,18 +135,6 @@ func TestPGStoreLifecycle(t *testing.T) {
 		t.Fatalf("set parity degraded: %v", err)
 	}
 
-	mount, err := store.AddMount(ctx, "/mnt/packfs-test", "dataset", &uid, nil)
-	if err != nil {
-		t.Fatalf("add mount: %v", err)
-	}
-	mounts, err := store.ListMounts(ctx)
-	if err != nil || len(mounts) != 1 || mounts[0].ID != mount.ID {
-		t.Fatalf("list mounts: %+v err=%v", mounts, err)
-	}
-	if err := store.DeleteMount(ctx, "/mnt/packfs-test"); err != nil {
-		t.Fatalf("delete mount: %v", err)
-	}
-
 	if err := store.SetBuildPhase(ctx, int64(a.ID), "ec"); err != nil {
 		t.Fatalf("set build phase: %v", err)
 	}

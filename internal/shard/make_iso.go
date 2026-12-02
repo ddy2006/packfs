@@ -2,19 +2,16 @@ package shard
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/kaichao/gopkg/errors"
 	"github.com/kdomanski/iso9660"
-	"github.com/sirupsen/logrus"
 )
 
-func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult, error) {
+func makeIso(cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult, error) {
 	isSegmentCompress, isShardCompress, isXZ := parseCompressMode(cfg.Compress)
 
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
@@ -36,13 +33,7 @@ func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 			srcPath = filepath.Join(cfg.SourceRoot, seg.Path)
 		}
 
-		fileID, dbSize := resolveSegmentMeta(ctx, db, seg, cfg.DatasetID)
-		if info, err := os.Stat(srcPath); err == nil {
-			if dbSize > 0 && info.Size() != dbSize {
-				logrus.Warnf("%s: size changed since dataset creation (db=%d, disk=%d)",
-					seg.Path, dbSize, info.Size())
-			}
-		}
+		fileID, dbSize := seg.FileID, seg.FileSize
 		if err := validateSegmentForFormat(cfg.Format, seg, dbSize); err != nil {
 			return nil, errors.WrapE(err, "validate segment", "path", seg.Path)
 		}
@@ -115,29 +106,6 @@ func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 
 	shardChecksum := fmt.Sprintf("%x", shardHash.Sum(nil))
 	infos := makeSegmentInfos(segInfos)
-
-	if store != nil {
-		relPath := filepath.Base(outputPath)
-		var shardID int
-		if err := writeShardRecord(ctx, store, &shardID, cfg, relPath, shardFileSize, shardChecksum); err != nil {
-			return nil, err
-		}
-
-		var segments []*Segment
-		for _, si := range segInfos {
-			segments = append(segments, &Segment{
-				Size:       si.size,
-				Csize:      si.csize,
-				Shard:      shardID,
-				File:       si.fileID,
-				FileOffset: si.fileOffset,
-				FileSize:   si.fileSize,
-			})
-		}
-		if err := store.ReplaceSegments(ctx, shardID, segments); err != nil {
-			return nil, err
-		}
-	}
 
 	fmt.Fprintf(os.Stderr, "created shard %s (%d bytes, sha256=%s, %d segments)\n", outputPath, shardFileSize, shardChecksum, len(segInfos))
 	return &MakeResult{Path: outputPath, Size: shardFileSize, Checksum: shardChecksum,

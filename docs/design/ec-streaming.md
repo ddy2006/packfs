@@ -87,7 +87,7 @@
 ## 8. 代码改造范围
 
 - `internal/ec/stream.go`：流式 API；旧 `internal/ec/encode.go` / `decode.go` 保留兼容测试。
-- 调用方：`internal/ecbuild`、`internal/recoverec.RunData`、`internal/validate`、`internal/fsck` 使用流式 API；旧 `internal/makeec`、`internal/recoverec.Run`、`internal/shard/make_ec.go` 随旧 API 清理。
+- 调用方：`internal/ecbuild`、`internal/recoverec.RunData`、`internal/validate`、`internal/fsck` 使用流式 API；旧 `internal/makeec`、`internal/recoverec.Run` 随旧 API 清理。
 - 测试：用 2–4GiB 稀疏/生成文件做内存上限测试；用小文件做正确性测试；100GB 场景用 mock/chunk 计数验证不整文件读取。
 
 ## 9. 待确认

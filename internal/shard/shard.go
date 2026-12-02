@@ -36,6 +36,16 @@ type Replica struct {
 	LastCheck time.Time
 }
 
+// SegmentDef describes one segment to pack. Path is relative to SourceRoot
+// unless absolute; Offset/Size select a byte range of the source file.
+type SegmentDef struct {
+	Path     string
+	Offset   int64
+	Size     int64
+	FileID   int
+	FileSize int64
+}
+
 // UnpackInfo is a segment position + original file path, used for unpacking.
 type UnpackInfo struct {
 	FilePath   string

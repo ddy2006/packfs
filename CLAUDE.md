@@ -66,7 +66,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 - 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
 - arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
-- 旧 `SQLITE_DB` / `~/data/packfs.db` 已无生产调用，相关代码待删除；新代码不要依赖它。
+- 旧 `SQLITE_DB` / `~/data/packfs.db` 路径已删除；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
 `dataset create` 用 `BatchAddFileRecords`（多值 INSERT，199 行/批），10 万文件 ~11s。`PACKFS_BATCH_INSERT` 可调批大小。

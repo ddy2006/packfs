@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
+	"strconv"
 
 	"github.com/kaichao/gopkg/errors"
 	"github.com/sirupsen/logrus"
 )
 
-// DatasetStore implements Store against one per-dataset SQLite file.
+// DatasetStore operates on one per-dataset SQLite file.
 type DatasetStore struct {
 	DB *sql.DB
 }
@@ -248,4 +250,16 @@ func nullText(s string) any {
 		return nil
 	}
 	return s
+}
+
+func batchSizeFromEnv(key string, def int) int {
+	s := os.Getenv(key)
+	if s == "" {
+		return def
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
 }

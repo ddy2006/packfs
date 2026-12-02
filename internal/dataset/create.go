@@ -19,13 +19,9 @@ type CreateOptions struct {
 	Status string
 }
 
-// CreateFromDir recursively scans a directory and creates a dataset with file records.
-func CreateFromDir(ctx context.Context, store Store, dirPath, dsName string) (*Dataset, error) {
-	return CreateFromDirWithOptions(ctx, store, dirPath, dsName, CreateOptions{})
-}
-
-// CreateFromDirWithOptions is CreateFromDir with an optional UID/status.
-func CreateFromDirWithOptions(ctx context.Context, store Store, dirPath, dsName string, opts CreateOptions) (*Dataset, error) {
+// CreateFromDirWithOptions recursively scans a directory and creates a dataset
+// with file records. It only writes the plan; shard packing is a separate step.
+func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath, dsName string, opts CreateOptions) (*Dataset, error) {
 	absPath, err := filepath.Abs(dirPath)
 	if err != nil {
 		return nil, errors.WrapE(err, "resolve absolute path", "dir", dirPath)

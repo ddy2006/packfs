@@ -78,16 +78,17 @@ func PackOne(ctx context.Context, opts PackOneOptions) (*PackOneResult, error) {
 
 	defs := make([]SegmentDef, len(segs))
 	for i, s := range segs {
-		defs[i] = SegmentDef{Path: s.path, Offset: s.fileOffset, Size: s.size, FileID: s.fileID}
+		defs[i] = SegmentDef{
+			Path: s.path, Offset: s.fileOffset, Size: s.size,
+			FileID: s.fileID, FileSize: s.fileSize,
+		}
 	}
 	cfg := MakeConfig{
 		Format:     format,
 		Compress:   compress,
 		SourceRoot: ds.currentPath,
-		DatasetID:  ds.id,
-		Seq:        opts.Seq,
 	}
-	res, err := PackShardFile(ctx, cfg, defs, outputPath)
+	res, err := PackShardFile(cfg, defs, outputPath)
 	if err != nil {
 		return nil, err
 	}
@@ -178,11 +179,13 @@ type planSegment struct {
 	path       string
 	fileOffset int64
 	size       int64
+	fileSize   int64
 }
 
 func loadPlanSegments(ctx context.Context, db *sql.DB, shardID int) ([]planSegment, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT seg.file, f.file_path, COALESCE(seg.file_offset,0), COALESCE(seg.size,0)
+		`SELECT seg.file, f.file_path, COALESCE(seg.file_offset,0), COALESCE(seg.size,0),
+		        COALESCE(f.file_size,0)
 		 FROM t_segment seg
 		 JOIN t_file f ON f.id = seg.file
 		 WHERE seg.shard = ?
@@ -195,7 +198,7 @@ func loadPlanSegments(ctx context.Context, db *sql.DB, shardID int) ([]planSegme
 	var out []planSegment
 	for rows.Next() {
 		var s planSegment
-		if err := rows.Scan(&s.fileID, &s.path, &s.fileOffset, &s.size); err != nil {
+		if err := rows.Scan(&s.fileID, &s.path, &s.fileOffset, &s.size, &s.fileSize); err != nil {
 			return nil, errors.WrapE(err, "scan plan segment")
 		}
 		out = append(out, s)

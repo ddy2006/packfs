@@ -16,7 +16,7 @@ import (
 //
 //	cd examples/astro
 //	bash simulate.sh
-//	SQLITE_DB=./packfs.db bash pack-serial.sh
+//	bash pack-serial.sh
 //
 // Run:
 //

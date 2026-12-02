@@ -3,9 +3,7 @@ package builddata
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,10 +23,9 @@ type Options struct {
 	ArcsetID   int64
 	DatasetUID string
 	DatasetSeq *int // optional: only import one dataset-local shard
-	MoveFiles  bool // legacy: physically move shards into arcset layout
 }
 
-// BuildData moves sorted DATA shards into the target arcset layout.
+// BuildData records sorted DATA shard placement in the target arcset without moving files.
 func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, error) {
 	store := arcset.NewPGStore(pool)
 	a, err := store.FindByID(ctx, opts.ArcsetID)
@@ -46,7 +43,6 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	state.moveFiles = opts.MoveFiles
 	rows, err := store.ListShards(ctx, int64(a.ID))
 	if err != nil {
 		return 0, err
@@ -161,10 +157,6 @@ func buildDataset(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
 		}
 		replicaRoot := shardRoot
 		replicaRel := sh.FilePath
-		if state.moveFiles {
-			replicaRoot = a.CurrentPath
-			replicaRel = row.FilePath
-		}
 		if err := store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
 			ShardID: row.ID, Kind: "global", Root: replicaRoot,
 			RelPath: replicaRel, State: "online", Priority: 0,
@@ -200,7 +192,6 @@ type placementState struct {
 	dataRows       map[string]*arcset.ShardRow // datasetRef/seq
 	padRows        []*arcset.ShardRow
 	parityDegraded bool
-	moveFiles      bool
 }
 
 func newPlacementState(a *arcset.Arcset) (*placementState, error) {
@@ -353,14 +344,6 @@ func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
 	fileName := fmt.Sprintf("%0*dD-%s-%s", s.seqWidth, stripe, rel.DatasetKey, origName)
 	partitionDir := fmt.Sprintf("%0*d", s.partitionWidth, partition)
 	relPath := filepath.Join(partitionDir, fileName)
-	if s.moveFiles {
-		targetPath := filepath.Join(s.a.CurrentPath, relPath)
-		srcPath := filepath.Join(shardRoot, sh.FilePath)
-		if err := moveFile(srcPath, targetPath, sh.Checksum); err != nil {
-			return nil, false, fmt.Errorf("move shard %s: %w", sh.FilePath, err)
-		}
-	}
-
 	row.DatasetRef = int64Ptr(rel.DatasetRef)
 	row.DatasetKey = stringPtr(rel.DatasetKey)
 	row.Seq = intPtr(sh.Seq)
@@ -518,88 +501,6 @@ func parseSortIndexes(s string) ([]int, error) {
 		out = append(out, n)
 	}
 	return out, nil
-}
-
-func moveFile(src, dst, checksum string) error {
-	if _, err := os.Stat(dst); err == nil {
-		ok, err := fileMatches(dst, checksum)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("target exists with different checksum: %s", dst)
-		}
-		if _, err := os.Stat(src); err == nil {
-			if err := os.Remove(src); err != nil {
-				return fmt.Errorf("remove source after verified target: %w", err)
-			}
-		}
-		return nil
-	}
-
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return err
-	}
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	}
-
-	// Cross-device fallback: copy + verify + rename + remove source.
-	tmp := dst + ".tmp"
-	if err := copyFile(src, tmp); err != nil {
-		return err
-	}
-	ok, err := fileMatches(tmp, checksum)
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if !ok {
-		os.Remove(tmp)
-		return fmt.Errorf("copied shard checksum mismatch: %s", src)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Remove(src)
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
-}
-
-func fileMatches(path, checksum string) (bool, error) {
-	if checksum == "" {
-		return true, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, err
-	}
-	return fmt.Sprintf("%x", h.Sum(nil)) == checksum, nil
 }
 
 func parseEC(metadata map[string]any) (int, int, error) {
