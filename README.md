@@ -48,7 +48,7 @@ packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
 - dataset SQLite 缺省为当前目录 `./dataset.db`；`--dataset-db` 覆盖。
 - `PACKFS_TEST_PG_URL`：仅测试用；PG 集成测试在临时 schema 中运行，未设置时跳过。
 
-完整应用验收见 `examples/astro/MANUAL.md` 与 `examples/astro/README.md`；WebUI 通过 `packfs serve --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`，WebUI/API 仍待迁移到数据面/元数据面端点。
+完整应用验收见 `examples/astro/MANUAL.md` 与 `examples/astro/README.md`；WebUI 通过 `packfs serve --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`。WebUI 已切换到元数据面 API，数据面命令仍由 CLI/worker 执行。
 
 ## 打包格式
 

@@ -14,8 +14,6 @@ import (
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/ec"
 	exportpkg "github.com/ddy2006/packfs/internal/export"
-	"github.com/ddy2006/packfs/internal/makeec"
-	"github.com/ddy2006/packfs/internal/recoverec"
 	"github.com/ddy2006/packfs/internal/validate"
 )
 
@@ -177,6 +175,38 @@ func (s *Server) createArcset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) listArcsetDatasets(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	store := arcset.NewPGStore(s.Pool)
+	if _, err := store.FindByID(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "arcset not found")
+		return
+	}
+	relations, err := store.ListRelations(r.Context(), id)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	out := make([]relationResponse, 0, len(relations))
+	for _, rel := range relations {
+		out = append(out, relationResponse{
+			DatasetUID:  rel.UID,
+			DatasetKey:  rel.DatasetKey,
+			Name:        rel.Name,
+			SQLitePath:  rel.SQLitePath,
+			AppendOrder: rel.AppendOrder,
+		})
+	}
+	writeOK(w, out)
+}
+
 func (s *Server) getArcset(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
@@ -267,10 +297,6 @@ func (s *Server) appendDataset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type buildDataRequest struct {
-	DatasetUID string `json:"dataset_uid"`
-}
-
 func (s *Server) importArcsetShard(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
@@ -281,21 +307,11 @@ func (s *Server) importArcsetShard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DatasetUID  string `json:"dataset_uid"`
-		DatasetSeq  *int   `json:"dataset_seq"`
-		MetadataDir string `json:"metadata_dir"`
+		DatasetUID string `json:"dataset_uid"`
+		DatasetSeq *int   `json:"dataset_seq"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if req.MetadataDir != "" {
-		n, err := arcsetops.ImportRecoveredData(r.Context(), s.Pool, id, req.MetadataDir)
-		if err != nil {
-			writeOpError(w, err)
-			return
-		}
-		writeOK(w, map[string]any{"imported": n})
 		return
 	}
 	if req.DatasetUID == "" || req.DatasetSeq == nil {
@@ -363,7 +379,7 @@ func (s *Server) importArcsetEC(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"imported": n})
 }
 
-func (s *Server) buildData(w http.ResponseWriter, r *http.Request) {
+func (s *Server) importArcsetRecovered(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
 	}
@@ -372,65 +388,51 @@ func (s *Server) buildData(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var req buildDataRequest
+	var req struct {
+		MetadataDir string `json:"metadata_dir"`
+	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	n, err := builddata.BuildData(r.Context(), s.Pool, builddata.Options{
-		ArcsetID:   id,
-		DatasetUID: req.DatasetUID,
-	})
+	if req.MetadataDir == "" {
+		writeError(w, http.StatusBadRequest, "metadata_dir is required")
+		return
+	}
+	n, err := arcsetops.ImportRecoveredData(r.Context(), s.Pool, id, req.MetadataDir)
 	if err != nil {
 		writeOpError(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"built": n})
+	writeOK(w, map[string]any{"imported": n})
 }
 
-type makeECRequest struct {
-	ChunkSize int64 `json:"chunk_size"`
-	Parallel  int   `json:"parallel"`
-	Group     *int  `json:"group"`
-	Seq       *int  `json:"seq"`
-}
-
-func (s *Server) makeEC(w http.ResponseWriter, r *http.Request) {
+func (s *Server) addArcsetReplica(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
 	id, err := pathID64(r, "id")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.doMakeEC(w, r, id)
-}
-
-func (s *Server) doMakeEC(w http.ResponseWriter, r *http.Request, id int64) {
-	if !s.requirePG(w) {
-		return
+	var req struct {
+		MetadataDir string `json:"metadata_dir"`
 	}
-	var req makeECRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	if req.ChunkSize > int64(^uint(0)>>1) {
-		writeError(w, http.StatusBadRequest, "chunk_size is too large")
+	if req.MetadataDir == "" {
+		writeError(w, http.StatusBadRequest, "metadata_dir is required")
 		return
 	}
-	if req.Parallel <= 0 {
-		req.Parallel = 1
-	}
-	if err := makeec.Run(r.Context(), s.Pool, makeec.Options{
-		ArcsetID:  id,
-		ChunkSize: int(req.ChunkSize),
-		Parallel:  req.Parallel,
-		Group:     req.Group,
-		Stripe:    req.Seq,
-	}); err != nil {
+	n, err := arcsetops.AddReplica(r.Context(), s.Pool, id, req.MetadataDir)
+	if err != nil {
 		writeOpError(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"status": "completed"})
+	writeOK(w, map[string]any{"replicas": n})
 }
 
 type validateRequest struct {
@@ -492,53 +494,6 @@ func (s *Server) expandArcset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type recoverRequest struct {
-	ShardFile string `json:"shard_file"`
-	Target    string `json:"target"`
-	ChunkSize int64  `json:"chunk_size"`
-}
-
-func (s *Server) recoverEC(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID64(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.doRecoverEC(w, r, id)
-}
-
-func (s *Server) doRecoverEC(w http.ResponseWriter, r *http.Request, id int64) {
-	if !s.requirePG(w) {
-		return
-	}
-	var req recoverRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
-		return
-	}
-	if req.ShardFile == "" {
-		writeError(w, http.StatusBadRequest, "shard_file is required")
-		return
-	}
-	if req.Target == "" {
-		req.Target = "all"
-	}
-	if req.ChunkSize > int64(^uint(0)>>1) {
-		writeError(w, http.StatusBadRequest, "chunk_size is too large")
-		return
-	}
-	if err := recoverec.Run(r.Context(), s.Pool, recoverec.Options{
-		ArcsetID:  id,
-		ShardFile: req.ShardFile,
-		Target:    req.Target,
-		ChunkSize: int(req.ChunkSize),
-	}); err != nil {
-		writeOpError(w, err)
-		return
-	}
-	writeOK(w, map[string]any{"status": "recovered", "shard_file": req.ShardFile})
-}
-
 type exportRequest struct {
 	TargetRoot string `json:"target_root"`
 }
@@ -586,6 +541,21 @@ type arcsetShardResponse struct {
 	LastCheck    *time.Time     `json:"last_check"`
 }
 
+type arcsetShardDetailResponse struct {
+	arcsetShardResponse
+	Replicas []replicaResponse `json:"replicas"`
+}
+
+func newArcsetShardResponse(sh *arcset.ShardRow) arcsetShardResponse {
+	return arcsetShardResponse{
+		ID: sh.ID, DatasetRef: sh.DatasetRef, DatasetKey: sh.DatasetKey,
+		Seq: sh.Seq, GroupNo: sh.GroupNo, StripeSeq: sh.StripeSeq, Pos: sh.Pos,
+		Partition: sh.Partition, FilePath: sh.FilePath, OriginalName: sh.OriginalName,
+		FileSize: sh.FileSize, Type: sh.Type, Metadata: sh.Metadata,
+		SHA256: sh.SHA256, LastCheck: sh.LastCheck,
+	}
+}
+
 func (s *Server) listArcsetShards(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
@@ -593,6 +563,45 @@ func (s *Server) listArcsetShards(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID64(r, "id")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	if wantsPage(r) || q.Has("type") || q.Has("group") || q.Has("stripe_seq") || q.Has("pos") {
+		shardType := q.Get("type")
+		switch shardType {
+		case "", "DATA", "EC", "PAD":
+		default:
+			writeError(w, http.StatusBadRequest, "invalid type")
+			return
+		}
+		group, err := queryIntPtr(r, "group")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		stripeSeq, err := queryIntPtr(r, "stripe_seq")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		pos, err := queryIntPtr(r, "pos")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		limit, offset := queryPage(r)
+		rows, total, err := arcset.NewPGStore(s.Pool).ListShardsPage(r.Context(), id, arcset.ShardFilter{
+			Type: shardType, GroupNo: group, StripeSeq: stripeSeq, Pos: pos,
+		}, limit, offset)
+		if err != nil {
+			writeOpError(w, err)
+			return
+		}
+		out := make([]arcsetShardResponse, 0, len(rows))
+		for _, sh := range rows {
+			out = append(out, newArcsetShardResponse(sh))
+		}
+		writePage(w, out, total, limit, offset)
 		return
 	}
 	out, err := s.arcsetShardRows(r, id)
@@ -610,15 +619,100 @@ func (s *Server) arcsetShardRows(r *http.Request, id int64) ([]arcsetShardRespon
 	}
 	out := make([]arcsetShardResponse, len(rows))
 	for i, sh := range rows {
-		out[i] = arcsetShardResponse{
-			ID: sh.ID, DatasetRef: sh.DatasetRef, DatasetKey: sh.DatasetKey,
-			Seq: sh.Seq, GroupNo: sh.GroupNo, StripeSeq: sh.StripeSeq, Pos: sh.Pos,
-			Partition: sh.Partition, FilePath: sh.FilePath, OriginalName: sh.OriginalName,
-			FileSize: sh.FileSize, Type: sh.Type, Metadata: sh.Metadata,
-			SHA256: sh.SHA256, LastCheck: sh.LastCheck,
-		}
+		out[i] = newArcsetShardResponse(sh)
 	}
 	return out, nil
+}
+
+func (s *Server) getArcsetShard(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	shardID, err := pathID64(r, "shardID")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	store := arcset.NewPGStore(s.Pool)
+	sh, err := store.FindShardByID(r.Context(), id, shardID)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	if sh == nil {
+		writeError(w, http.StatusNotFound, "shard not found")
+		return
+	}
+	replicas, err := store.ListShardReplicas(r.Context(), shardID)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	out := arcsetShardDetailResponse{
+		arcsetShardResponse: newArcsetShardResponse(sh),
+		Replicas:            make([]replicaResponse, 0, len(replicas)),
+	}
+	for _, rep := range replicas {
+		out.Replicas = append(out.Replicas, newArcsetReplicaResponse(rep))
+	}
+	writeOK(w, out)
+}
+
+func (s *Server) deleteArcsetReplica(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	shardID, err := pathID64(r, "shardID")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	replicaID, err := pathID64(r, "replicaID")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	store := arcset.NewPGStore(s.Pool)
+	sh, err := store.FindShardByID(r.Context(), id, shardID)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	if sh == nil {
+		writeError(w, http.StatusNotFound, "shard not found")
+		return
+	}
+	replicas, err := store.ListShardReplicas(r.Context(), shardID)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	found := false
+	for _, rep := range replicas {
+		if rep.ID == replicaID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "replica not found")
+		return
+	}
+	if err := store.DeleteShardReplica(r.Context(), replicaID); err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"removed": 1})
 }
 
 type planData struct {
@@ -718,33 +812,6 @@ func (s *Server) doArcsetPlan(w http.ResponseWriter, r *http.Request, id int64) 
 		resp.Stripes = append(resp.Stripes, ps)
 	}
 	writeOK(w, resp)
-}
-
-func (s *Server) ecPlanAlias(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID64(r, "arcsetID")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.doArcsetPlan(w, r, id)
-}
-
-func (s *Server) ecEncodeAlias(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID64(r, "arcsetID")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.doMakeEC(w, r, id)
-}
-
-func (s *Server) ecRecoverAlias(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID64(r, "arcsetID")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.doRecoverEC(w, r, id)
 }
 
 func parseCapacity(raw json.RawMessage) (int64, error) {

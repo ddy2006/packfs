@@ -41,12 +41,12 @@
 
 ## 6. 分布式打包
 
-- packfs CLI 保持单机执行；分布式由 scalebox/router 调度。
+- packfs CLI 保持单机执行；分布式由外部调度器（如 scalebox）调度。
 - 数据面 worker 执行：`shard pack`、`shard ec`、`shard pad`、`shard recover`、`shard copy`。
 - 元数据面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset validate`、`arcset export`。
 - **控制面串行**：同一 arcset 的元数据写操作由 router 串行调用；packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
-- **路径可见性**：`--dataset-db` 和 `--arcset-id` 必须对执行节点可见；共享存储或本地副本由 scalebox 负责。
+- **路径可见性**：`--dataset-db` 和 `--arcset-id` 必须对执行节点可见；共享存储或本地副本由外部调度器负责。
 - **EC 流式**：大 shard 的编码/恢复/校验使用 [ec-streaming.md](ec-streaming.md) 的分块 API。
 - 不把 scalebox 依赖引入 packfs 核心包。
 - object/offline 和无共享挂载的远程节点：数据迁移由下游执行，packfs 只提供 `shard path` 和副本元数据。

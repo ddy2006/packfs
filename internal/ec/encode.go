@@ -248,7 +248,7 @@ func extractExt(filename string) string {
 
 // stripECPrefix removes a leading EC naming prefix (e.g. "1D1_") from a
 // filename. This makes PlanStripes idempotent across rebuild calls where
-// data shards have already been renamed by a previous make-ec run.
+// data shards have already been renamed by a previous EC run.
 func stripECPrefix(name string) string {
 	// Pattern: <digits>D<digits>_  or  <digits>E<digits>_
 	for i, c := range name {

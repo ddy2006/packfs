@@ -126,6 +126,101 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		}
 	}
 
+	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/datasets", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("arcset datasets: code=%d body=%+v", code, env)
+	}
+	var relations []map[string]any
+	if err := json.Unmarshal(env.Data, &relations); err != nil || len(relations) != 1 {
+		t.Fatalf("arcset datasets: %+v err=%v", relations, err)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/shards", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("arcset shards: code=%d body=%+v", code, env)
+	}
+	var arcShards []struct {
+		ID         int64   `json:"id"`
+		Type       string  `json:"type"`
+		Partition  *int    `json:"partition"`
+		StripeSeq  *int    `json:"stripe_seq"`
+		Pos        *int    `json:"pos"`
+		FilePath   string  `json:"file_path"`
+		FileSize   int64   `json:"file_size"`
+		LastCheck  any     `json:"last_check"`
+		DatasetKey *string `json:"dataset_key"`
+	}
+	if err := json.Unmarshal(env.Data, &arcShards); err != nil {
+		t.Fatal(err)
+	}
+	var dataShardID int64
+	for _, sh := range arcShards {
+		if sh.Type == "DATA" {
+			dataShardID = sh.ID
+			break
+		}
+	}
+	if dataShardID == 0 {
+		t.Fatalf("no DATA shard in %+v", arcShards)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet,
+		"/api/arcsets/"+itoa(arc.ID)+"/shards?type=DATA&limit=1&offset=0", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("paged arcset shards: code=%d body=%+v", code, env)
+	}
+	var arcShardPage struct {
+		Items  []map[string]any `json:"items"`
+		Total  int              `json:"total"`
+		Limit  int              `json:"limit"`
+		Offset int              `json:"offset"`
+	}
+	if err := json.Unmarshal(env.Data, &arcShardPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(arcShardPage.Items) != 1 || arcShardPage.Total != 2 ||
+		arcShardPage.Items[0]["type"] != "DATA" {
+		t.Fatalf("unexpected arcset shard page: %+v", arcShardPage)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet,
+		"/api/arcsets/"+itoa(arc.ID)+"/shards?type=BOGUS", nil)
+	if code != http.StatusBadRequest || env.OK || env.Code != errorCodeBadRequest {
+		t.Fatalf("invalid shard type: code=%d body=%+v", code, env)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/shards/"+itoa(dataShardID), nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("arcset shard detail: code=%d body=%+v", code, env)
+	}
+	var arcShardDetail struct {
+		ID         int64   `json:"id"`
+		Type       string  `json:"type"`
+		DatasetKey *string `json:"dataset_key"`
+		Seq        *int    `json:"seq"`
+		GroupNo    *int    `json:"group_no"`
+		Partition  *int    `json:"partition"`
+		StripeSeq  *int    `json:"stripe_seq"`
+		Pos        *int    `json:"pos"`
+		FilePath   string  `json:"file_path"`
+		FileSize   int64   `json:"file_size"`
+		SHA256     *string `json:"sha256"`
+		Replicas   []struct {
+			ID       int64  `json:"id"`
+			Kind     string `json:"kind"`
+			Root     string `json:"root"`
+			RelPath  string `json:"rel_path"`
+			State    string `json:"state"`
+			Priority int    `json:"priority"`
+		} `json:"replicas"`
+	}
+	if err := json.Unmarshal(env.Data, &arcShardDetail); err != nil {
+		t.Fatal(err)
+	}
+	if arcShardDetail.ID != dataShardID || len(arcShardDetail.Replicas) == 0 {
+		t.Fatalf("unexpected arcset shard detail: %+v", arcShardDetail)
+	}
+
 	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/plan", nil)
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("plan: code=%d body=%+v", code, env)
@@ -177,6 +272,60 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	}
 	if detail.Status != "completed" || detail.Health != "ok" || len(detail.Datasets) != 1 {
 		t.Fatalf("detail=%+v", detail)
+	}
+
+	if arcShardDetail.Seq == nil || arcShardDetail.GroupNo == nil ||
+		arcShardDetail.Partition == nil || arcShardDetail.StripeSeq == nil || arcShardDetail.Pos == nil {
+		t.Fatalf("DATA shard placement is incomplete: %+v", arcShardDetail)
+	}
+	recoveredDir := filepath.Join(tmp, "recovered-meta")
+	if err := shardmeta.WriteArcsetData(recoveredDir, shardmeta.ShardRecord{
+		DatasetUID:   ds.UID,
+		DatasetKey:   stringValue(arcShardDetail.DatasetKey),
+		DatasetSeq:   *arcShardDetail.Seq,
+		GroupNo:      *arcShardDetail.GroupNo,
+		StripeSeq:    *arcShardDetail.StripeSeq,
+		Partition:    *arcShardDetail.Partition,
+		Pos:          *arcShardDetail.Pos,
+		Type:         "DATA",
+		LogicalPath:  arcShardDetail.FilePath,
+		FileSize:     arcShardDetail.FileSize,
+		SHA256:       stringValue(arcShardDetail.SHA256),
+		PaddedSize:   arcShardDetail.FileSize,
+		OriginalSize: arcShardDetail.FileSize,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-recovered",
+		map[string]any{"metadata_dir": recoveredDir})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("import recovered: code=%d body=%+v", code, env)
+	}
+	rep := arcShardDetail.Replicas[0]
+	replicaMeta := filepath.Join(tmp, "arc-replica-meta")
+	if err := shardmeta.WriteArcsetReplicas(replicaMeta, []shardmeta.ReplicaRecord{{
+		ArcsetID:  arc.ID,
+		Partition: *arcShardDetail.Partition,
+		StripeSeq: *arcShardDetail.StripeSeq,
+		Pos:       *arcShardDetail.Pos,
+		Kind:      rep.Kind,
+		Root:      rep.Root,
+		RelPath:   rep.RelPath,
+		State:     rep.State,
+		Priority:  rep.Priority,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, env = doJSON(t, mux, http.MethodDelete,
+		"/api/arcsets/"+itoa(arc.ID)+"/shards/"+itoa(dataShardID)+"/replicas/"+itoa(rep.ID), nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("delete arcset replica: code=%d body=%+v", code, env)
+	}
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/add-replica",
+		map[string]any{"metadata_dir": replicaMeta})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("add arcset replica: code=%d body=%+v", code, env)
 	}
 }
 

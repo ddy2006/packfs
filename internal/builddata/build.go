@@ -323,7 +323,7 @@ func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
 	}
 
 	// Filling a PAD or an empty position in an existing stripe invalidates
-	// that stripe's EC shards; make-ec must recompute them.
+	// that stripe's EC shards; shard ec must recompute them.
 	if usePad || stripe < s.nextSeq[group] {
 		for key, old := range s.rows {
 			if old.Type != "EC" || key.group != group || key.stripe != stripe {

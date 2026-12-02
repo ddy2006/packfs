@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/kaichao/gopkg/errors"
@@ -97,7 +98,41 @@ func (s *DatasetStore) FindByDataset(ctx context.Context, datasetID int) ([]*Sha
 		return nil, errors.WrapE(err, "find dataset shards", "dataset_id", datasetID)
 	}
 	defer rows.Close()
+	return scanShardRows(rows)
+}
 
+// ListShardsPage returns one page of dataset shards and the total count.
+func (s *DatasetStore) ListShardsPage(ctx context.Context, datasetID int, state string, limit, offset int) ([]*Shard, int, error) {
+	where := "dataset = ?"
+	args := []any{datasetID}
+	if state != "" {
+		where += " AND state = ?"
+		args = append(args, state)
+	}
+	var total int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM t_shard WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, errors.WrapE(err, "count dataset shards", "dataset_id", datasetID)
+	}
+	pageArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
+		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''),
+		        COALESCE(last_check,''), dataset
+		 FROM t_shard WHERE `+where+`
+		 ORDER BY seq, logical_path LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return nil, 0, errors.WrapE(err, "list dataset shards page", "dataset_id", datasetID)
+	}
+	defer rows.Close()
+	shards, err := scanShardRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return shards, total, nil
+}
+
+func scanShardRows(rows *sql.Rows) ([]*Shard, error) {
 	var shards []*Shard
 	for rows.Next() {
 		sh := &Shard{}
@@ -119,6 +154,64 @@ func (s *DatasetStore) FindByDataset(ctx context.Context, datasetID int) ([]*Sha
 		shards = append(shards, sh)
 	}
 	return shards, rows.Err()
+}
+
+// CountSegmentsByShards returns segment counts keyed by shard id.
+func (s *DatasetStore) CountSegmentsByShards(ctx context.Context, shardIDs []int) (map[int]int, error) {
+	out := make(map[int]int, len(shardIDs))
+	if len(shardIDs) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(shardIDs))
+	args := make([]any, len(shardIDs))
+	for i, id := range shardIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT shard, COUNT(*) FROM t_segment
+		 WHERE shard IN (`+strings.Join(placeholders, ",")+`) GROUP BY shard`, args...)
+	if err != nil {
+		return nil, errors.WrapE(err, "count shard segments")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var shardID, count int
+		if err := rows.Scan(&shardID, &count); err != nil {
+			return nil, errors.WrapE(err, "scan shard segment count")
+		}
+		out[shardID] = count
+	}
+	return out, rows.Err()
+}
+
+// CountReplicasByShards returns replica counts keyed by shard id.
+func (s *DatasetStore) CountReplicasByShards(ctx context.Context, shardIDs []int) (map[int]int, error) {
+	out := make(map[int]int, len(shardIDs))
+	if len(shardIDs) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(shardIDs))
+	args := make([]any, len(shardIDs))
+	for i, id := range shardIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT shard, COUNT(*) FROM t_shard_replica
+		 WHERE shard IN (`+strings.Join(placeholders, ",")+`) GROUP BY shard`, args...)
+	if err != nil {
+		return nil, errors.WrapE(err, "count shard replicas")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var shardID, count int
+		if err := rows.Scan(&shardID, &count); err != nil {
+			return nil, errors.WrapE(err, "scan shard replica count")
+		}
+		out[shardID] = count
+	}
+	return out, rows.Err()
 }
 
 // FindBySeq returns one shard by dataset-local seq.

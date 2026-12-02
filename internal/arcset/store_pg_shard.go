@@ -62,7 +62,60 @@ func (s *PGStore) ListShards(ctx context.Context, arcsetID int64) ([]*ShardRow, 
 		return nil, fmt.Errorf("list shards: %w", err)
 	}
 	defer rows.Close()
+	return scanShardRows(rows)
+}
 
+// ShardFilter narrows an arcset shard query.
+type ShardFilter struct {
+	Type      string
+	GroupNo   *int
+	StripeSeq *int
+	Pos       *int
+}
+
+// ListShardsPage returns one filtered page of arcset shards and the total
+// count. The filter is applied before pagination.
+func (s *PGStore) ListShardsPage(ctx context.Context, arcsetID int64, filter ShardFilter, limit, offset int) ([]*ShardRow, int, error) {
+	where := "arcset = $1"
+	args := []any{arcsetID}
+	add := func(column string, v any) {
+		args = append(args, v)
+		where += fmt.Sprintf(" AND %s = $%d", column, len(args))
+	}
+	if filter.Type != "" {
+		add("type", filter.Type)
+	}
+	if filter.GroupNo != nil {
+		add("group_no", *filter.GroupNo)
+	}
+	if filter.StripeSeq != nil {
+		add("stripe_seq", *filter.StripeSeq)
+	}
+	if filter.Pos != nil {
+		add("pos", *filter.Pos)
+	}
+
+	var total int
+	if err := s.Pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM t_shard WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count shards: %w", err)
+	}
+	pageArgs := append(append([]any{}, args...), limit, offset)
+	query := shardSelect + ` WHERE ` + where +
+		fmt.Sprintf(` ORDER BY id LIMIT $%d OFFSET $%d`, len(pageArgs)-1, len(pageArgs))
+	rows, err := s.Pool.Query(ctx, query, pageArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list shards page: %w", err)
+	}
+	defer rows.Close()
+	out, err := scanShardRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+func scanShardRows(rows pgx.Rows) ([]*ShardRow, error) {
 	var out []*ShardRow
 	for rows.Next() {
 		sh, err := scanShard(rows)
@@ -179,6 +232,11 @@ func (s *PGStore) CompleteBuild(ctx context.Context, arcsetID int64) error {
 
 func (s *PGStore) FindShardByPath(ctx context.Context, arcsetID int64, filePath string) (*ShardRow, error) {
 	return scanShard(s.Pool.QueryRow(ctx, shardSelect+` WHERE arcset=$1 AND logical_path=$2`, arcsetID, filePath))
+}
+
+// FindShardByID returns one shard scoped to an arcset.
+func (s *PGStore) FindShardByID(ctx context.Context, arcsetID, shardID int64) (*ShardRow, error) {
+	return scanShard(s.Pool.QueryRow(ctx, shardSelect+` WHERE arcset=$1 AND id=$2`, arcsetID, shardID))
 }
 
 // FindDataShard returns the DATA shard for one dataset-local seq.

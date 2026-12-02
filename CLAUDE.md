@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI/API 仍待迁移。
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API、`makeec`、`recoverec.Run` 已删除。
 
 ## 构建与测试
 
@@ -25,7 +25,7 @@ packfs serve --addr=:8080 --db-dir=/data/packfs/datasets  # 启动管理面板
 # 浏览器打开 http://localhost:8080
 ```
 
-- REST API 在 `internal/api/`（`handler.go` 路由/helpers，`dataset.go`、`arcset.go`、`shard.go`、`fs.go` 等端点）；dataset 端点读 `--db-dir` 下的 SQLite，arcset 端点读 PG。
+- REST API 在 `internal/api/`（`handler.go` 路由/helpers，`dataset.go`、`arcset.go`、`replica.go`、`fs.go` 等端点）；dataset 端点读 `--db-dir` 下的 SQLite，arcset 端点读 PG。
 - PostgreSQL 通过 `PACKFS_PG_URL` 配置；未配置时 dataset 功能可用，arcset 端点返回 503。
 - 前端在 `webui/`，编译时通过 `embed.go` 的 `//go:embed all:webui` 嵌入。
 - `cmd/cli/webui/serve.go`：serve 命令 + 路由注册；`--db-dir` 缺省 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。

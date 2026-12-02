@@ -70,7 +70,7 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 
 	n, err := builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: arcID})
 	if err != nil {
-		t.Fatalf("build-data: %v", err)
+		t.Fatalf("BuildData: %v", err)
 	}
 	if n != 10 {
 		t.Fatalf("built=%d, want 10", n)
@@ -83,14 +83,14 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 
 	n, err = builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: arcID})
 	if err != nil {
-		t.Fatalf("second build-data: %v", err)
+		t.Fatalf("second BuildData: %v", err)
 	}
 	if n != 0 {
-		t.Fatalf("second build-data built=%d, want 0", n)
+		t.Fatalf("second BuildData built=%d, want 0", n)
 	}
 	rows, _ = store.ListShards(ctx, arcID)
 	if len(rows) != 10 {
-		t.Fatalf("second build-data changed rows=%d", len(rows))
+		t.Fatalf("second BuildData changed rows=%d", len(rows))
 	}
 
 	// Simulate a crash after the PG row committed: delete one DATA row; the
@@ -112,7 +112,7 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 	}
 	n, err = builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: arcID})
 	if err != nil {
-		t.Fatalf("retry build-data: %v", err)
+		t.Fatalf("retry BuildData: %v", err)
 	}
 	if n != 1 {
 		t.Fatalf("retry built=%d, want 1", n)

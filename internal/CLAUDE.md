@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `internal/`.
 
-> **2026-12 设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。核心链路已切换；旧全局 SQLite Store 与 `.def` 解析器已删除；`makeec` 和 `recoverec.Run` 仅剩旧 API 路径，待第 3 批清理。
+> **2026-12 设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。核心链路已切换；旧全局 SQLite Store、`.def` 解析器、`makeec` 和 `recoverec.Run` 已删除；WebUI 已切换新端点。
 
 ## 领域模型
 
@@ -19,8 +19,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `arcsetops` | PG + dataset SQLite | CLI/API 共享的 create、append、expand |
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
 | `builddata` | dataset SQLite + PG | 排序 shard、placement、PAD 复用；目标为只写元数据，不移动文件 |
-| `makeec` | PG + 文件 | 旧 API 的 EC/PAD 生成路径；已由 `shard ec`/`shard pad` + `arcset import-ec` 替代，待删除 |
-| `recoverec` | PG + 文件 | 流式恢复 DATA/EC |
+| `recoverec` | PG + 文件 | 流式恢复 DATA/EC；旧 `Run` 已删除，保留 `RunData` |
 | `validate` | PG + 文件 | data/ec/all 校验 |
 | `export` | PG | 生成 arcset.json |
 | `fuse` | dataset SQLite + PG + 文件 | 只读 FUSE 索引、目录树、segment 读取 |

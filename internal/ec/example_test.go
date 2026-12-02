@@ -18,7 +18,7 @@ func TestECWorkflow(t *testing.T) {
 	dir := t.TempDir()
 
 	// ========================================================================
-	// Step 0: 准备 6 个 data 文件（模拟 gen-def + shard make 的输出）
+	// Step 0: 准备 6 个 data 文件（模拟 dataset create + shard pack 的输出）
 	// ========================================================================
 	dataFiles := writeDataFiles(t, dir, []string{
 		"0000.bin", "0001.bin", "0002.bin",
@@ -147,7 +147,7 @@ func TestECWorkflow_Recover(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 模拟 gen-def 产生的 data 文件数不能被 k 整除的场景（自动补齐空 shard）
+// 模拟 data 文件数不能被 k 整除的场景（自动补齐空 shard）
 // ---------------------------------------------------------------------------
 
 func TestECWorkflow_Padding(t *testing.T) {

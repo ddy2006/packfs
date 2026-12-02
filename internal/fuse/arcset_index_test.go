@@ -60,7 +60,7 @@ func TestBuildArcsetIndex(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 	if _, err := builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: arcID}); err != nil {
-		t.Fatalf("build-data: %v", err)
+		t.Fatalf("BuildData: %v", err)
 	}
 
 	idx, err := BuildArcsetIndex(ctx, pool, ArcsetMountOptions{ArcsetID: arcID})

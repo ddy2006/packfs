@@ -22,8 +22,8 @@
 | [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 已实现（核心） |
 | [downstream-handoff.md](downstream-handoff.md) | 命名契约、manifest、分区映射 | P0 | 讨论中 |
 | [fuse.md](fuse.md) | mount/unmount/fsck、arcset 挂载、OS 挂载表 | P0 | 已实现（Linux 实测通过） |
-| [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | 部分实现；WebUI 仍用旧端点 |
-| [packaging.md](packaging.md) | 压缩校验、输出目录、分组计划、并行、ISO、scalebox | P1 | 已实现（核心）；scalebox 未迁移 |
+| [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | API 新端点已实现；WebUI 已切换；旧端点已删除 |
+| [packaging.md](packaging.md) | 压缩校验、输出目录、分组计划、并行、ISO、分布式约定 | P1 | 已实现（核心）；旧 scalebox 示例已删除 |
 | [platform.md](platform.md) | PostgreSQL、测试、文档同步、补全 | P1 | 部分实现 |
 
 ## 文档权威来源
@@ -50,11 +50,10 @@
 - 数据面：`shard pack/unpack/ec/pad/recover/copy/verify/path`；EC/PAD/recover 只输出文件和 TSV。
 - FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表；Linux FUSE3 实测通过。
 - `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 通过全流程验收。
+- WebUI 已切换到新 API（分页、shard 详情、副本、import-recovered）；旧 API、`makeec`、`recoverec.Run`、旧 astro 示例已删除。
 
 尚未完成：
 
-- WebUI/API 仍对应旧命令（`build-data`、`make-ec`、`recover`、`make-shards`），尚未迁移到数据面/元数据面端点。
-- `examples/astro/scalebox/` 仍按旧 `.def`/`shard make` 流程，未迁移。
 - dataset 的 FUSE 挂载和 `fsck --dataset-db` 仍只读 `shard_root`，尚未接入 `t_shard_replica` 与 PG 回退。
 - macOS + osxfuse 环境未能完成真实挂载；Linux 已验收。
 - 尚无 100GB 级内存基准、PG schema 迁移测试和 WebUI 浏览器自动化。

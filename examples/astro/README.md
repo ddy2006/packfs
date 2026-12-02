@@ -85,7 +85,8 @@ packfs fs umount --mount-point=/tmp/packfs-mnt
 | `full-pipeline.sh` | dataset + arcset + EC + recover 全流程 |
 | `MANUAL.md` | 纯手工 CLI 操作步骤（推荐按此验收） |
 | `unpack.sh` | 解包辅助（转发 `shard unpack`） |
-| `scalebox/` | 旧分布式示例，仍用 `.def`/`shard make`，暂不维护 |
+
+旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除；分布式调度由外部流水线直接调用 `shard pack/ec/pad/recover/copy`。
 
 `full-pipeline.sh` 实际执行：
 

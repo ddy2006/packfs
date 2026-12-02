@@ -41,42 +41,35 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/datasets/{uid}", s.getDataset)
 	mux.HandleFunc("GET /api/datasets/{uid}/files", s.listDatasetFiles)
 	mux.HandleFunc("GET /api/datasets/{uid}/shards", s.listDatasetShards)
+	mux.HandleFunc("GET /api/datasets/{uid}/shards/{seq}", s.getDatasetShard)
+	mux.HandleFunc("GET /api/datasets/{uid}/shards/{seq}/segments", s.listDatasetShardSegments)
 	mux.HandleFunc("POST /api/datasets/{uid}/mark-built", s.markDatasetBuilt)
 	mux.HandleFunc("POST /api/datasets/{uid}/import-shard", s.importDatasetShard)
-	mux.HandleFunc("POST /api/datasets/{uid}/make-shards", s.makeDatasetShards)
-	mux.HandleFunc("POST /api/datasets/{uid}/unpack", s.unpackDataset)
-
-	// Shards
-	mux.HandleFunc("GET /api/shards", s.listShards)
+	mux.HandleFunc("POST /api/datasets/{uid}/add-replica", s.addDatasetReplica)
+	mux.HandleFunc("DELETE /api/datasets/{uid}/shards/{seq}/replicas/{replicaID}", s.deleteDatasetReplica)
 
 	// Arcsets
 	mux.HandleFunc("GET /api/arcsets", s.listArcsets)
 	mux.HandleFunc("POST /api/arcsets", s.createArcset)
 	mux.HandleFunc("GET /api/arcsets/{id}", s.getArcset)
+	mux.HandleFunc("GET /api/arcsets/{id}/datasets", s.listArcsetDatasets)
 	mux.HandleFunc("POST /api/arcsets/{id}/append", s.appendDataset)
 	mux.HandleFunc("POST /api/arcsets/{id}/import-shard", s.importArcsetShard)
 	mux.HandleFunc("POST /api/arcsets/{id}/import-data", s.importArcsetData)
 	mux.HandleFunc("POST /api/arcsets/{id}/import-ec", s.importArcsetEC)
-	mux.HandleFunc("POST /api/arcsets/{id}/build-data", s.buildData)
-	mux.HandleFunc("POST /api/arcsets/{id}/make-ec", s.makeEC)
+	mux.HandleFunc("POST /api/arcsets/{id}/import-recovered", s.importArcsetRecovered)
+	mux.HandleFunc("POST /api/arcsets/{id}/add-replica", s.addArcsetReplica)
+	mux.HandleFunc("DELETE /api/arcsets/{id}/shards/{shardID}/replicas/{replicaID}", s.deleteArcsetReplica)
 	mux.HandleFunc("POST /api/arcsets/{id}/validate", s.validateArcset)
 	mux.HandleFunc("POST /api/arcsets/{id}/expand", s.expandArcset)
-	mux.HandleFunc("POST /api/arcsets/{id}/recover", s.recoverEC)
 	mux.HandleFunc("POST /api/arcsets/{id}/export", s.exportArcset)
 	mux.HandleFunc("GET /api/arcsets/{id}/shards", s.listArcsetShards)
+	mux.HandleFunc("GET /api/arcsets/{id}/shards/{shardID}", s.getArcsetShard)
 	mux.HandleFunc("GET /api/arcsets/{id}/plan", s.arcsetPlan)
-
-	// WebUI compatibility aliases for EC operations.
-	mux.HandleFunc("GET /api/ec/plan/{arcsetID}", s.ecPlanAlias)
-	mux.HandleFunc("POST /api/ec/encode/{arcsetID}", s.ecEncodeAlias)
-	mux.HandleFunc("POST /api/ec/recover/{arcsetID}", s.ecRecoverAlias)
 
 	// FUSE mounts and integrity checks
 	mux.HandleFunc("GET /api/fs/mounts", s.listMounts)
 	mux.HandleFunc("POST /api/fs/fsck", s.fsck)
-
-	// Simulation
-	mux.HandleFunc("POST /api/simulate", s.simulateData)
 }
 
 // ====== Helpers ======
@@ -91,18 +84,63 @@ func writeOK(w http.ResponseWriter, data any) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
 }
 
+const (
+	errorCodeBadRequest  = "BAD_REQUEST"
+	errorCodeNotFound    = "NOT_FOUND"
+	errorCodeConflict    = "CONFLICT"
+	errorCodeUnavailable = "PG_UNAVAILABLE"
+	errorCodeInternal    = "INTERNAL"
+)
+
+func defaultErrorCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return errorCodeBadRequest
+	case http.StatusNotFound:
+		return errorCodeNotFound
+	case http.StatusConflict:
+		return errorCodeConflict
+	case http.StatusServiceUnavailable:
+		return errorCodeUnavailable
+	default:
+		return errorCodeInternal
+	}
+}
+
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
+	writeErrorCode(w, status, defaultErrorCode(status), msg)
+}
+
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": msg})
 }
 
 func writeOpError(w http.ResponseWriter, err error) {
 	logrus.Errorf("api error: %+v", err)
-	writeError(w, http.StatusInternalServerError, err.Error())
+	writeErrorCode(w, http.StatusInternalServerError, errorCodeInternal, err.Error())
+}
+
+type pageResponse struct {
+	Items  any `json:"items"`
+	Total  int `json:"total"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func writePage(w http.ResponseWriter, items any, total, limit, offset int) {
+	writeOK(w, pageResponse{Items: items, Total: total, Limit: limit, Offset: offset})
+}
+
+// wantsPage reports whether the caller asked for the paginated response.
+// Legacy callers that omit limit/offset still receive the old array shape.
+func wantsPage(r *http.Request) bool {
+	q := r.URL.Query()
+	return q.Has("limit") || q.Has("offset")
 }
 
 func (s *Server) requirePG(w http.ResponseWriter) bool {
 	if s.Pool == nil {
-		writeError(w, http.StatusServiceUnavailable,
+		writeErrorCode(w, http.StatusServiceUnavailable, errorCodeUnavailable,
 			"PostgreSQL is not configured; set PACKFS_PG_URL")
 		return false
 	}
@@ -119,6 +157,54 @@ func pathID64(r *http.Request, name string) (int64, error) {
 		return 0, fmt.Errorf("invalid %s", name)
 	}
 	return id, nil
+}
+
+// pathIntAllowZero parses a non-negative integer path parameter. Dataset-local
+// shard sequences start at zero, so pathID64 cannot be used for them.
+func pathIntAllowZero(r *http.Request, name string) (int, error) {
+	s := r.PathValue(name)
+	if s == "" {
+		return 0, fmt.Errorf("missing path parameter: %s", name)
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("invalid %s", name)
+	}
+	return v, nil
+}
+
+// queryPage returns limit/offset for endpoints that accept pagination. The
+// default page size is intentionally small because dataset file and segment
+// lists can be very large.
+func queryPage(r *http.Request) (limit, offset int) {
+	limit = 200
+	if s := r.URL.Query().Get("limit"); s != "" {
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if s := r.URL.Query().Get("offset"); s != "" {
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			offset = v
+		}
+	}
+	return limit, offset
+}
+
+// queryIntPtr parses an optional non-negative integer query parameter.
+func queryIntPtr(r *http.Request, name string) (*int, error) {
+	s := r.URL.Query().Get(name)
+	if s == "" {
+		return nil, nil
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 {
+		return nil, fmt.Errorf("invalid %s", name)
+	}
+	return &v, nil
 }
 
 func decodeJSON(r *http.Request, v any) error {

@@ -251,7 +251,7 @@ POST   /api/fs/fsck                          → dataset / arcset 只读完整�
 
 ### 与 CLI 的关系
 
-WebUI 和 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑。目标是 WebUI 只调用元数据面操作，`shard pack`/`shard ec`/`shard copy` 等数据面命令由流水线 worker 执行；当前 WebUI 仍调用旧 API，迁移完成前不要按此描述验收。挂载/卸载仍由 CLI 触发。
+WebUI 和 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑。WebUI 只调用元数据面操作，`shard pack`/`shard ec`/`shard copy` 等数据面命令由流水线 worker 执行；界面只展示可复制的 CLI 命令。旧 API 仍保留，待清理。挂载/卸载仍由 CLI 触发。
 
 ## 幂等性
 

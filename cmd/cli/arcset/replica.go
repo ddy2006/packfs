@@ -6,8 +6,8 @@ import (
 	"os"
 
 	"github.com/ddy2006/packfs/internal/arcset"
+	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/db"
-	"github.com/ddy2006/packfs/internal/shardmeta"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -25,38 +25,15 @@ func addReplicaCmd() *cobra.Command {
 			if metadataDir == "" {
 				return errors.NewUsage("--metadata-dir is required")
 			}
-			replicas, err := shardmeta.ReadArcsetReplicas(metadataDir)
-			if err != nil {
-				return err
-			}
 			ctx := context.Background()
 			pool, err := db.OpenPostgres(ctx)
 			if err != nil {
 				return errors.WrapE(err, "open postgres")
 			}
 			defer pool.Close()
-			store := arcset.NewPGStore(pool)
-			n := 0
-			for _, rec := range replicas {
-				sh, err := store.FindShardByPlacement(ctx, id, rec.Partition, rec.StripeSeq, rec.Pos)
-				if err != nil {
-					return err
-				}
-				if sh == nil {
-					return errors.NewUsage("shard not found at placement")
-				}
-				var node *string
-				if rec.NodeIP != "" {
-					v := rec.NodeIP
-					node = &v
-				}
-				if err := store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
-					ShardID: sh.ID, Kind: rec.Kind, NodeIP: node, Root: rec.Root,
-					RelPath: rec.RelPath, State: rec.State, Priority: rec.Priority,
-				}); err != nil {
-					return err
-				}
-				n++
+			n, err := arcsetops.AddReplica(ctx, pool, id, metadataDir)
+			if err != nil {
+				return err
 			}
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{"replicas": n})
 		},

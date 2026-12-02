@@ -23,11 +23,10 @@ Reed-Solomon 纠删码的流式编码、恢复和校验。k 为数据块数，m 
 - `internal/ecbuild`：`shard ec` / `shard pad` 数据面，输出文件和 TSV。
 - `internal/recoverec.RunData`：`shard recover` 数据面。
 - `internal/validate`、`internal/fsck`：条带校验。
-- `internal/makeec`、`internal/recoverec.Run`：旧 API 路径，待随 WebUI/API 迁移删除。
 
 ## 旧 API
 
-`EncodeStripe` / `ReconstructStripe` / `VerifyStripe` 和 `PlanStripes` 属于旧实现，仅供测试兼容和 `examples/astro/ec_app` 使用；新代码不要调用。
+`EncodeStripe` / `ReconstructStripe` / `VerifyStripe` 和 `PlanStripes` 属于旧实现，仅供测试兼容；新代码不要调用。
 
 ## 命名与布局
 

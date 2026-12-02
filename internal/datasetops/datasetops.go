@@ -33,7 +33,6 @@ type CreateOptions struct {
 	GroupRegex     string
 	GroupIndex     int
 	GroupSize      int
-	GenOnly        bool // deprecated: create always writes a plan only
 }
 
 // CreateResult is the outcome of dataset creation.

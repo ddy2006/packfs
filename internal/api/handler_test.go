@@ -16,6 +16,7 @@ import (
 type apiEnvelope struct {
 	OK    bool            `json:"ok"`
 	Data  json.RawMessage `json:"data"`
+	Code  string          `json:"code"`
 	Error string          `json:"error"`
 }
 
@@ -108,8 +109,90 @@ func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 		t.Fatalf("shards=%d, want %d", len(shards), created.ShardCount)
 	}
 
+	code, env = doJSON(t, mux, http.MethodGet, "/api/datasets/"+created.UID+"/files?limit=1&offset=0", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("paged files: code=%d body=%+v", code, env)
+	}
+	var filePage struct {
+		Items  []any `json:"items"`
+		Total  int   `json:"total"`
+		Limit  int   `json:"limit"`
+		Offset int   `json:"offset"`
+	}
+	if err := json.Unmarshal(env.Data, &filePage); err != nil {
+		t.Fatal(err)
+	}
+	if len(filePage.Items) != 1 || filePage.Total != 2 || filePage.Limit != 1 {
+		t.Fatalf("unexpected file page: %+v", filePage)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet,
+		"/api/datasets/"+created.UID+"/shards?state=packed&limit=1&offset=0", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("paged shards: code=%d body=%+v", code, env)
+	}
+	var shardPage struct {
+		Items []struct {
+			State        string `json:"state"`
+			SegmentCount int    `json:"segment_count"`
+			ReplicaCount int    `json:"replica_count"`
+		} `json:"items"`
+		Total  int `json:"total"`
+		Limit  int `json:"limit"`
+		Offset int `json:"offset"`
+	}
+	if err := json.Unmarshal(env.Data, &shardPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(shardPage.Items) != 1 || shardPage.Total != created.ShardCount ||
+		shardPage.Items[0].State != "packed" || shardPage.Items[0].SegmentCount == 0 {
+		t.Fatalf("unexpected shard page: %+v", shardPage)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet, "/api/datasets/"+created.UID+"/shards/0", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("shard detail: code=%d body=%+v", code, env)
+	}
+	var shardDetail struct {
+		Seq          int `json:"seq"`
+		SegmentCount int `json:"segment_count"`
+		Replicas     []struct {
+			ID   int64  `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"replicas"`
+	}
+	if err := json.Unmarshal(env.Data, &shardDetail); err != nil {
+		t.Fatal(err)
+	}
+	if shardDetail.Seq != 0 || shardDetail.SegmentCount == 0 || len(shardDetail.Replicas) == 0 {
+		t.Fatalf("unexpected shard detail: %+v", shardDetail)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet, "/api/datasets/"+created.UID+"/shards/0/segments?limit=1&offset=0", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("shard segments: code=%d body=%+v", code, env)
+	}
+	var segmentPage struct {
+		Items  []any `json:"items"`
+		Total  int   `json:"total"`
+		Limit  int   `json:"limit"`
+		Offset int   `json:"offset"`
+	}
+	if err := json.Unmarshal(env.Data, &segmentPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(segmentPage.Items) != 1 || segmentPage.Total != shardDetail.SegmentCount ||
+		segmentPage.Limit != 1 || segmentPage.Offset != 0 {
+		t.Fatalf("unexpected segment page: %+v (segments=%d)", segmentPage, shardDetail.SegmentCount)
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet, "/api/datasets/"+created.UID+"/shards/99", nil)
+	if code != http.StatusNotFound || env.OK {
+		t.Fatalf("missing shard: code=%d body=%+v", code, env)
+	}
+
 	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets", nil)
-	if code != http.StatusServiceUnavailable || env.OK {
+	if code != http.StatusServiceUnavailable || env.OK || env.Code != errorCodeUnavailable {
 		t.Fatalf("arcsets without PG: code=%d body=%+v", code, env)
 	}
 

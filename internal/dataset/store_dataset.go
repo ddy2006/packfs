@@ -159,7 +159,32 @@ func (s *DatasetStore) ListFiles(ctx context.Context, datasetID int) ([]*File, e
 		return nil, errors.WrapE(err, "list files", "dataset_id", datasetID)
 	}
 	defer rows.Close()
+	return scanFileRows(rows)
+}
 
+// ListFilesPage returns one page of files and the total row count.
+func (s *DatasetStore) ListFilesPage(ctx context.Context, datasetID, limit, offset int) ([]*File, int, error) {
+	var total int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM t_file WHERE dataset = ?`, datasetID).Scan(&total); err != nil {
+		return nil, 0, errors.WrapE(err, "count files", "dataset_id", datasetID)
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT file_path, file_size, metadata, sha256, dataset
+		 FROM t_file WHERE dataset = ? ORDER BY file_path LIMIT ? OFFSET ?`,
+		datasetID, limit, offset)
+	if err != nil {
+		return nil, 0, errors.WrapE(err, "list files page", "dataset_id", datasetID)
+	}
+	defer rows.Close()
+	files, err := scanFileRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return files, total, nil
+}
+
+func scanFileRows(rows *sql.Rows) ([]*File, error) {
 	var files []*File
 	for rows.Next() {
 		f := &File{}
