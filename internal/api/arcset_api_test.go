@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -9,7 +10,11 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/ddy2006/packfs/internal/dataset"
+	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/ecbuild"
 	"github.com/ddy2006/packfs/internal/pgtest"
+	"github.com/ddy2006/packfs/internal/shardmeta"
 )
 
 func TestArcsetEndpointsWithPostgres(t *testing.T) {
@@ -47,6 +52,9 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if err := json.Unmarshal(env.Data, &ds); err != nil || ds.UID == "" {
 		t.Fatalf("create dataset: %+v err=%v", env, err)
 	}
+	if _, _, err := datasetops.BuildAll(context.Background(), dataset.DBPath(dbDir, ds.UID)); err != nil {
+		t.Fatalf("build dataset: %v", err)
+	}
 
 	_, env = doJSON(t, mux, http.MethodPost, "/api/arcsets", map[string]any{
 		"name":               "api-pg-arc",
@@ -69,10 +77,7 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		code int
 	}{
 		{"/api/arcsets/" + itoa(arc.ID) + "/append", map[string]any{"dataset_uid": ds.UID}, http.StatusOK},
-		{"/api/arcsets/" + itoa(arc.ID) + "/build-data", map[string]any{}, http.StatusOK},
-		{"/api/arcsets/" + itoa(arc.ID) + "/make-ec", map[string]any{"parallel": 2}, http.StatusOK},
-		{"/api/arcsets/" + itoa(arc.ID) + "/validate", map[string]any{"stage": "all"}, http.StatusOK},
-		{"/api/arcsets/" + itoa(arc.ID) + "/export", map[string]any{}, http.StatusOK},
+		{"/api/arcsets/" + itoa(arc.ID) + "/import-data", map[string]any{}, http.StatusOK},
 	}
 	for _, tc := range cases {
 		code, env := doJSON(t, mux, http.MethodPost, tc.path, tc.body)
@@ -81,7 +86,47 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		}
 	}
 
-	code, env := doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/plan", nil)
+	// Data plane: PAD then EC; metadata plane: API import-ec.
+	padRes, err := ecbuild.Pad(context.Background(), pool, ecbuild.Options{ArcsetID: arc.ID})
+	if err != nil {
+		t.Fatalf("pad: %v", err)
+	}
+	padDir := filepath.Join(tmp, "padmeta")
+	if err := shardmeta.WriteArcset(padDir, padRes.Shards, padRes.Replicas); err != nil {
+		t.Fatal(err)
+	}
+	code, env := doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-ec",
+		map[string]any{"metadata_dir": padDir})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("import pad: code=%d body=%+v", code, env)
+	}
+	ecRes, err := ecbuild.EC(context.Background(), pool, ecbuild.Options{ArcsetID: arc.ID})
+	if err != nil {
+		t.Fatalf("ec: %v", err)
+	}
+	ecDir := filepath.Join(tmp, "ecmeta")
+	if err := shardmeta.WriteArcset(ecDir, ecRes.Shards, ecRes.Replicas); err != nil {
+		t.Fatal(err)
+	}
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-ec",
+		map[string]any{"metadata_dir": ecDir})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("import ec: code=%d body=%+v", code, env)
+	}
+	for _, tc := range []struct {
+		path string
+		body any
+	}{
+		{"/api/arcsets/" + itoa(arc.ID) + "/validate", map[string]any{"stage": "all"}},
+		{"/api/arcsets/" + itoa(arc.ID) + "/export", map[string]any{}},
+	} {
+		code, env := doJSON(t, mux, http.MethodPost, tc.path, tc.body)
+		if code != http.StatusOK || !env.OK {
+			t.Fatalf("%s: code=%d body=%+v", tc.path, code, env)
+		}
+	}
+
+	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/plan", nil)
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("plan: code=%d body=%+v", code, env)
 	}

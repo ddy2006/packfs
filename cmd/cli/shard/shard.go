@@ -12,8 +12,13 @@ func Command() *cobra.Command {
 		Short: "Manage shards",
 	}
 
-	cmd.AddCommand(makeCmd())
+	cmd.AddCommand(packCmd())
 	cmd.AddCommand(unpackCmd())
-	cmd.AddCommand(validateCmd())
+	cmd.AddCommand(ecCmd())
+	cmd.AddCommand(padCmd())
+	cmd.AddCommand(recoverCmd())
+	cmd.AddCommand(verifyCmd())
+	cmd.AddCommand(pathCmd())
+	cmd.AddCommand(copyCmd())
 	return cmd
 }

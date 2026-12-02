@@ -27,7 +27,7 @@ func buildTestIndex(t *testing.T) *Index {
 	if err := os.WriteFile(filepath.Join(src, "sub", "b.txt"), []byte("fuse test"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+	result, err := datasetops.CreateBuilt(context.Background(), datasetops.CreateOptions{
 		RootDir:       src,
 		DBDir:         filepath.Join(tmp, "db"),
 		TargetRoot:    shardDir,

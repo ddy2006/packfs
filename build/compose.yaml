@@ -1,0 +1,24 @@
+services:
+  postgres:
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile
+    image: packfs/database:local
+    container_name: packfs-pg
+    environment:
+      POSTGRES_DB: packfs
+      POSTGRES_USER: packfs
+      POSTGRES_PASSWORD: changeme
+    ports:
+      - "${PACKFS_PG_PORT:-5432}:5432"
+    volumes:
+      - packfs-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U packfs -d packfs"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  packfs-pgdata:

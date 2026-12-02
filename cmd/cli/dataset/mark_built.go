@@ -18,7 +18,7 @@ func markBuiltCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dbPath, _ := cmd.Flags().GetString("dataset-db")
 			if dbPath == "" {
-				return errors.NewUsage("--dataset-db is required")
+				dbPath = "./dataset.db"
 			}
 			absPath, err := filepath.Abs(dbPath)
 			if err != nil {

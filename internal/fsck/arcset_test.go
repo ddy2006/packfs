@@ -27,7 +27,7 @@ func TestCheckArcsetHealthy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "b.txt"), []byte("second file"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	ds, err := datasetops.Create(ctx, datasetops.CreateOptions{
+	ds, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "fsck-arcset-ds",
 		DBDir:         filepath.Join(tmp, "db"),

@@ -31,13 +31,16 @@ func TestCreateBuildScanMarkBuilt(t *testing.T) {
 		TargetRoot:    shardDir,
 		Format:        "bin",
 		ShardMaxBytes: 10,
-		GenOnly:       true,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if result.Dataset.Status != "building" || result.ShardCount != 0 {
-		t.Fatalf("gen-only result: status=%s shards=%d", result.Dataset.Status, result.ShardCount)
+	if result.Dataset.Status != "building" || result.ShardCount != 3 {
+		t.Fatalf("plan result: status=%s shards=%d", result.Dataset.Status, result.ShardCount)
+	}
+	shards, err := datasetops.ListShards(context.Background(), result.SQLitePath, "planned")
+	if err != nil || len(shards) != 3 {
+		t.Fatalf("planned shards: len=%d err=%v", len(shards), err)
 	}
 
 	infos, err := datasetops.Scan(context.Background(), dbDir)
@@ -59,23 +62,14 @@ func TestCreateBuildScanMarkBuilt(t *testing.T) {
 	if count != 3 || ds.Status != "built" {
 		t.Fatalf("build result: count=%d status=%s", count, ds.Status)
 	}
-	shards, err := os.ReadDir(shardDir)
-	if err != nil || len(shards) != 3 {
-		t.Fatalf("shard files: %d err=%v", len(shards), err)
+	files, err := os.ReadDir(shardDir)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("shard files: %d err=%v", len(files), err)
 	}
 
-	ds, count, err = datasetops.MarkBuilt(context.Background(), result.SQLitePath)
-	if err != nil || count != 3 || ds.Status != "built" {
-		t.Fatalf("mark built: count=%d status=%s err=%v", count, ds.Status, err)
-	}
-
-	// Corrupt a shard and verify MarkBuilt rejects it.
-	shardFile := filepath.Join(shardDir, shards[0].Name())
-	if err := os.WriteFile(shardFile, []byte("corrupt"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := datasetops.MarkBuilt(context.Background(), result.SQLitePath); err == nil {
-		t.Fatal("expected checksum failure")
+	ds, _, err = datasetops.MarkBuilt(context.Background(), result.SQLitePath)
+	if err != nil || ds.Status != "built" {
+		t.Fatalf("mark built idempotent: status=%s err=%v", ds.Status, err)
 	}
 }
 

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `cmd/cli/`.
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令将移除。目标命令见 `docs/design/commands-db.md`。本文当前仍描述已实现代码；实现切换时同步更新。
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令见 `docs/design/commands-db.md`。`examples/astro` 与 WebUI 待迁移。
 
 ## 架构
 

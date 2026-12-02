@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
@@ -18,8 +17,15 @@ func listCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List datasets in a dataset directory",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dbDir, _ := cmd.Flags().GetString("db-dir")
-			dbDir = resolveDBDir(dbDir)
+			dbDir, _ := cmd.Flags().GetString("dataset-dir")
+			if !cmd.Flags().Changed("dataset-dir") {
+				if v, _ := cmd.Flags().GetString("db-dir"); v != "" {
+					dbDir = v
+				}
+			}
+			if dbDir == "" {
+				dbDir = "."
+			}
 			nameFilter, _ := cmd.Flags().GetString("name")
 			statusFilter, _ := cmd.Flags().GetString("status")
 
@@ -51,17 +57,11 @@ func listCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("db-dir", "", "directory containing per-dataset SQLite files")
+	cmd.Flags().String("dataset-dir", ".", "directory containing dataset SQLite files")
+	cmd.Flags().String("db-dir", "", "deprecated alias for --dataset-dir")
 	cmd.Flags().String("name", "", "filter by dataset name (substring match)")
 	cmd.Flags().String("status", "", "filter by status: building / built")
 	return cmd
-}
-
-func resolveDBDir(dbDir string) string {
-	if dbDir != "" {
-		return dbDir
-	}
-	return dataset.DefaultDBDir()
 }
 
 func metaInt64(m map[string]any, key string) int64 {

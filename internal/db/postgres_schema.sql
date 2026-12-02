@@ -52,36 +52,60 @@ CREATE TABLE IF NOT EXISTS t_shard (
   arcset BIGINT NOT NULL REFERENCES t_arcset(id) ON DELETE CASCADE,
   dataset_ref BIGINT REFERENCES t_dataset_ref(id) ON DELETE CASCADE,
   dataset_key TEXT,
-  seq INTEGER,
-  stripe_seq INTEGER,
-  group_no INTEGER,
-  pos INTEGER,
-  partition INTEGER,
-  file_path TEXT NOT NULL,
-  original_name TEXT,
-  file_size BIGINT NOT NULL DEFAULT 0,
+  seq INTEGER,                 -- DATA 的 dataset 内序号；EC/PAD 为空
   type TEXT NOT NULL CHECK (type IN ('DATA','EC','PAD')),
-  metadata JSONB,
+  logical_path TEXT NOT NULL,  -- 规范相对路径 <partition>/<logical_name>
+  file_size BIGINT NOT NULL DEFAULT 0,
   sha256 TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}',
+  partition INTEGER,
+  group_no INTEGER,
+  stripe_seq INTEGER,
+  pos INTEGER,
   last_check TIMESTAMPTZ,
   CHECK (
-    (type = 'DATA' AND dataset_ref IS NOT NULL) OR
-    (type IN ('EC','PAD') AND dataset_ref IS NULL)
+    (type = 'DATA' AND dataset_ref IS NOT NULL
+       AND dataset_key IS NOT NULL AND seq IS NOT NULL) OR
+    (type IN ('EC','PAD') AND dataset_ref IS NULL
+       AND dataset_key IS NULL AND seq IS NULL)
   )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_arcset_path
-  ON t_shard(arcset, file_path);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_logical
+  ON t_shard(arcset, logical_path);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_data_seq
+  ON t_shard(arcset, dataset_ref, seq) WHERE type = 'DATA';
 CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_stripe_pos
   ON t_shard(arcset, group_no, stripe_seq, pos);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_partition_seq
   ON t_shard(arcset, partition, stripe_seq);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_data_seq
-  ON t_shard(arcset, dataset_ref, seq) WHERE type = 'DATA';
 CREATE INDEX IF NOT EXISTS idx_t_shard_arcset ON t_shard(arcset);
 CREATE INDEX IF NOT EXISTS idx_t_shard_dataset_ref ON t_shard(dataset_ref);
 CREATE INDEX IF NOT EXISTS idx_t_shard_partition ON t_shard(arcset, partition);
 
+CREATE TABLE IF NOT EXISTS t_shard_replica (
+  id BIGSERIAL PRIMARY KEY,
+  shard BIGINT NOT NULL REFERENCES t_shard(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('global','node','object','offline')),
+  node_ip TEXT,                  -- node 类型使用
+  root TEXT NOT NULL DEFAULT '', -- global 目录 / node 绝对路径 / 对象存储池名 / 离线介质编号
+  rel_path TEXT NOT NULL DEFAULT '', -- 空=与 logical_path 相同；非空=相对根的物理路径 / 对象 key
+  state TEXT NOT NULL DEFAULT 'online'
+    CHECK (state IN ('online','offline','staging')),
+  priority INTEGER NOT NULL DEFAULT 0,  -- 数值小优先
+  metadata JSONB NOT NULL DEFAULT '{}',
+  last_check TIMESTAMPTZ,
+  CHECK (kind <> 'node' OR node_ip IS NOT NULL)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_replica_key
+  ON t_shard_replica(shard, kind, COALESCE(node_ip, ''), root, rel_path);
+CREATE INDEX IF NOT EXISTS ix_t_shard_replica_shard
+  ON t_shard_replica(shard, priority);
+CREATE INDEX IF NOT EXISTS ix_t_shard_replica_kind_root
+  ON t_shard_replica(kind, root);
+
+-- Deprecated: mounts are tracked by the local OS mount table, not PG.
 CREATE TABLE IF NOT EXISTS t_fs_mount (
   id BIGSERIAL PRIMARY KEY,
   mount_point TEXT NOT NULL UNIQUE,

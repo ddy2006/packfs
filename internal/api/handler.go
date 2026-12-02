@@ -42,6 +42,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/datasets/{uid}/files", s.listDatasetFiles)
 	mux.HandleFunc("GET /api/datasets/{uid}/shards", s.listDatasetShards)
 	mux.HandleFunc("POST /api/datasets/{uid}/mark-built", s.markDatasetBuilt)
+	mux.HandleFunc("POST /api/datasets/{uid}/import-shard", s.importDatasetShard)
 	mux.HandleFunc("POST /api/datasets/{uid}/make-shards", s.makeDatasetShards)
 	mux.HandleFunc("POST /api/datasets/{uid}/unpack", s.unpackDataset)
 
@@ -53,6 +54,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/arcsets", s.createArcset)
 	mux.HandleFunc("GET /api/arcsets/{id}", s.getArcset)
 	mux.HandleFunc("POST /api/arcsets/{id}/append", s.appendDataset)
+	mux.HandleFunc("POST /api/arcsets/{id}/import-shard", s.importArcsetShard)
+	mux.HandleFunc("POST /api/arcsets/{id}/import-data", s.importArcsetData)
+	mux.HandleFunc("POST /api/arcsets/{id}/import-ec", s.importArcsetEC)
 	mux.HandleFunc("POST /api/arcsets/{id}/build-data", s.buildData)
 	mux.HandleFunc("POST /api/arcsets/{id}/make-ec", s.makeEC)
 	mux.HandleFunc("POST /api/arcsets/{id}/validate", s.validateArcset)

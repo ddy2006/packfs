@@ -1,6 +1,6 @@
 # 命令与 DB 字段（目标设计）
 
-> 2026-12 新设计：数据面与元数据面分离。当前代码尚未切换，实现进度见 [../todo.md](../todo.md)。
+> 2026-12 新设计：数据面与元数据面分离。核心命令已切换，实现进度见 [../todo.md](../todo.md)。
 > 目录、规范路径、副本与定位见 [shard-location.md](shard-location.md)；arcset 生命周期、容量与 EC 状态机见 [arcset-lifecycle.md](arcset-lifecycle.md)；DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准。
 > 旧命令不保留，不考虑兼容性。
 

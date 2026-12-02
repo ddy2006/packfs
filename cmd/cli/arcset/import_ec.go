@@ -5,40 +5,39 @@ import (
 	"encoding/json"
 	"os"
 
-	"github.com/ddy2006/packfs/internal/builddata"
+	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
 
-func buildDataCmd() *cobra.Command {
+func importECCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "build-data",
-		Short: "Place sorted DATA shards into arcset partitions",
+		Use:   "import-ec",
+		Short: "Import EC/PAD metadata into an arcset",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, _ := cmd.Flags().GetInt64("id")
 			if id <= 0 {
 				return errors.NewUsage("--id is required")
 			}
-			datasetUID, _ := cmd.Flags().GetString("dataset-uid")
+			metadataDir, _ := cmd.Flags().GetString("metadata-dir")
+			if metadataDir == "" {
+				return errors.NewUsage("--metadata-dir is required")
+			}
 			ctx := context.Background()
 			pool, err := db.OpenPostgres(ctx)
 			if err != nil {
 				return errors.WrapE(err, "open postgres")
 			}
 			defer pool.Close()
-
-			n, err := builddata.BuildData(ctx, pool, builddata.Options{
-				ArcsetID:   id,
-				DatasetUID: datasetUID,
-			})
+			n, err := arcsetops.ImportEC(ctx, pool, id, metadataDir)
 			if err != nil {
-				return errors.WrapE(err, "build-data")
+				return err
 			}
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{"built": n})
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"imported": n})
 		},
 	}
 	cmd.Flags().Int64("id", 0, "arcset ID")
-	cmd.Flags().String("dataset-uid", "", "only build one dataset by uid")
+	cmd.Flags().String("metadata-dir", "", "directory containing shards.tsv and replicas.tsv")
 	return cmd
 }

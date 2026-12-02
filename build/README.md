@@ -12,4 +12,19 @@
 - `t_shard.logical_path` 是规范相对路径；`t_shard_replica` 记录物理副本。
 - 无跨库外键；逻辑键为 `dataset_uid` + `dataset_seq`。
 - `postgres/Dockerfile` 直接初始化 `postgres/arcset_schema.sql`。
+- `compose.yaml` 构建并启动 PostgreSQL 容器（镜像 `packfs/database:local`）：
+
+```sh
+docker compose -f build/compose.yaml up -d --build
+docker compose -f build/compose.yaml ps
+export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:5432/packfs?sslmode=disable'
+```
+
+数据卷为 `build_packfs-pgdata`；首次启动时执行 `arcset_schema.sql`。修改 schema 后需重建卷：
+
+```sh
+docker compose -f build/compose.yaml down -v
+docker compose -f build/compose.yaml up -d --build
+```
+
 - 旧单库 schema 已移除，构建和运行只使用上述两层 schema。

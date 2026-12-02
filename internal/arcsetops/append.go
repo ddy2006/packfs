@@ -5,7 +5,6 @@ package arcsetops
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/arcset"
@@ -28,7 +27,8 @@ type AppendResult struct {
 	DatasetKey string
 }
 
-// Append registers a dataset SQLite in PG and freezes the SQLite file.
+// Append registers a dataset plan in PG. It may run while the dataset is
+// still building and never freezes the dataset SQLite.
 func Append(ctx context.Context, pool *pgxpool.Pool, opts AppendOptions) (*AppendResult, error) {
 	if opts.DatasetDB == "" {
 		return nil, fmt.Errorf("dataset db is required")
@@ -45,15 +45,8 @@ func Append(ctx context.Context, pool *pgxpool.Pool, opts AppendOptions) (*Appen
 		return nil, fmt.Errorf("dataset sqlite contains no dataset")
 	}
 	ds := infos[0].Dataset
-	if ds.Status != "built" {
-		return nil, fmt.Errorf("dataset is not built (status=%s)", ds.Status)
-	}
 	if infos[0].ShardCount == 0 {
-		return nil, fmt.Errorf("dataset has no DATA shards")
-	}
-	if expected := metaInt64(ds.Metadata, "shard_count"); expected > 0 && int64(infos[0].ShardCount) < expected {
-		return nil, fmt.Errorf("dataset shard_count is incomplete (expected=%d actual=%d)",
-			expected, infos[0].ShardCount)
+		return nil, fmt.Errorf("dataset has no shard plan")
 	}
 
 	key := opts.DatasetKey
@@ -79,11 +72,6 @@ func Append(ctx context.Context, pool *pgxpool.Pool, opts AppendOptions) (*Appen
 	})
 	if err != nil {
 		return nil, fmt.Errorf("append dataset: %w", err)
-	}
-
-	// Freeze after PG registration; a retry will find the relation and repeat.
-	if err := os.Chmod(absPath, 0o444); err != nil {
-		return nil, fmt.Errorf("freeze dataset sqlite %s: %w", absPath, err)
 	}
 	return &AppendResult{Relation: rel, Dataset: ds, DatasetKey: rel.DatasetKey}, nil
 }

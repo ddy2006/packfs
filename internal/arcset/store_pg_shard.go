@@ -12,16 +12,18 @@ import (
 
 // ShardRow is one row of the global t_shard table.
 type ShardRow struct {
-	ID           int64
-	ArcsetID     int64
-	DatasetRef   *int64
-	DatasetKey   *string
-	Seq          *int
-	StripeSeq    *int
-	GroupNo      *int
-	Pos          *int
-	Partition    *int
-	FilePath     string
+	ID         int64
+	ArcsetID   int64
+	DatasetRef *int64
+	DatasetKey *string
+	Seq        *int
+	StripeSeq  *int
+	GroupNo    *int
+	Pos        *int
+	Partition  *int
+	// FilePath is the canonical logical path (t_shard.logical_path).
+	FilePath string
+	// OriginalName is no longer persisted; kept for downstream export code.
 	OriginalName *string
 	FileSize     int64
 	Type         string
@@ -31,7 +33,7 @@ type ShardRow struct {
 }
 
 const shardSelect = `SELECT id, arcset, dataset_ref, dataset_key, seq, stripe_seq,
-	group_no, pos, partition, file_path, original_name, file_size, type,
+	group_no, pos, partition, logical_path, file_size, type,
 	COALESCE(metadata,'{}'::jsonb), sha256, last_check
 	FROM t_shard`
 
@@ -40,7 +42,7 @@ func scanShard(row pgx.Row) (*ShardRow, error) {
 	var metadata []byte
 	err := row.Scan(&sh.ID, &sh.ArcsetID, &sh.DatasetRef, &sh.DatasetKey, &sh.Seq,
 		&sh.StripeSeq, &sh.GroupNo, &sh.Pos, &sh.Partition, &sh.FilePath,
-		&sh.OriginalName, &sh.FileSize, &sh.Type, &metadata, &sh.SHA256, &sh.LastCheck)
+		&sh.FileSize, &sh.Type, &metadata, &sh.SHA256, &sh.LastCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -78,11 +80,11 @@ func (s *PGStore) InsertShard(ctx context.Context, sh *ShardRow) error {
 	err := s.Pool.QueryRow(ctx,
 		`INSERT INTO t_shard
 		   (arcset, dataset_ref, dataset_key, seq, stripe_seq, group_no, pos,
-		    partition, file_path, original_name, file_size, type, metadata, sha256, last_check)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
+		    partition, logical_path, file_size, type, metadata, sha256, last_check)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14)
 		 RETURNING id`,
 		sh.ArcsetID, sh.DatasetRef, sh.DatasetKey, sh.Seq, sh.StripeSeq, sh.GroupNo,
-		sh.Pos, sh.Partition, sh.FilePath, sh.OriginalName, sh.FileSize, sh.Type,
+		sh.Pos, sh.Partition, sh.FilePath, sh.FileSize, sh.Type,
 		string(metadata), sh.SHA256, sh.LastCheck).Scan(&id)
 	if err != nil {
 		return fmt.Errorf("insert shard %s: %w", sh.FilePath, err)
@@ -95,11 +97,11 @@ func (s *PGStore) UpdateShardData(ctx context.Context, sh *ShardRow) error {
 	metadata, _ := json.Marshal(sh.Metadata)
 	_, err := s.Pool.Exec(ctx,
 		`UPDATE t_shard SET dataset_ref=$2, dataset_key=$3, seq=$4, stripe_seq=$5,
-		 group_no=$6, pos=$7, partition=$8, file_path=$9, original_name=$10,
-		 file_size=$11, type=$12, metadata=$13::jsonb, sha256=$14
+		 group_no=$6, pos=$7, partition=$8, logical_path=$9,
+		 file_size=$10, type=$11, metadata=$12::jsonb, sha256=$13
 		 WHERE id=$1`,
 		sh.ID, sh.DatasetRef, sh.DatasetKey, sh.Seq, sh.StripeSeq, sh.GroupNo,
-		sh.Pos, sh.Partition, sh.FilePath, sh.OriginalName, sh.FileSize, sh.Type,
+		sh.Pos, sh.Partition, sh.FilePath, sh.FileSize, sh.Type,
 		string(metadata), sh.SHA256)
 	if err != nil {
 		return fmt.Errorf("update shard %s: %w", sh.FilePath, err)
@@ -176,7 +178,21 @@ func (s *PGStore) CompleteBuild(ctx context.Context, arcsetID int64) error {
 }
 
 func (s *PGStore) FindShardByPath(ctx context.Context, arcsetID int64, filePath string) (*ShardRow, error) {
-	return scanShard(s.Pool.QueryRow(ctx, shardSelect+` WHERE arcset=$1 AND file_path=$2`, arcsetID, filePath))
+	return scanShard(s.Pool.QueryRow(ctx, shardSelect+` WHERE arcset=$1 AND logical_path=$2`, arcsetID, filePath))
+}
+
+// FindDataShard returns the DATA shard for one dataset-local seq.
+func (s *PGStore) FindDataShard(ctx context.Context, arcsetID, datasetRef int64, seq int) (*ShardRow, error) {
+	return scanShard(s.Pool.QueryRow(ctx,
+		shardSelect+` WHERE arcset=$1 AND dataset_ref=$2 AND seq=$3 AND type='DATA'`,
+		arcsetID, datasetRef, seq))
+}
+
+// FindShardByPlacement returns the shard at a partition/stripe/pos coordinate.
+func (s *PGStore) FindShardByPlacement(ctx context.Context, arcsetID int64, partition, stripeSeq, pos int) (*ShardRow, error) {
+	return scanShard(s.Pool.QueryRow(ctx,
+		shardSelect+` WHERE arcset=$1 AND partition=$2 AND stripe_seq=$3 AND pos=$4`,
+		arcsetID, partition, stripeSeq, pos))
 }
 
 func (s *PGStore) SetHealth(ctx context.Context, arcsetID int64, health string) error {

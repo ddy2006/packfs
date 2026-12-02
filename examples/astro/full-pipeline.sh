@@ -1,9 +1,10 @@
 #!/bin/bash
-# astro 全流程验收（新 CLI）
+# astro 全流程验收（数据面/元数据面拆分）
 #
-#   simulate -> dataset create -> gen-def -> shard make -> dataset mark-built
-#   -> dataset unpack -> [arcset create -> append -> build-data -> make-ec
-#   -> validate -> export -> recover]
+#   simulate -> dataset create -> shard pack/import -> mark-built
+#   -> shard unpack -> arcset create/append/import-data
+#   -> shard pad/import-ec -> shard ec/import-ec -> validate/export
+#   -> shard recover/import-shard -> validate
 #
 # Usage:
 #   bash full-pipeline.sh
@@ -44,23 +45,25 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEF_FILE="${DEF_FILE:-$SCRIPT_DIR/dataset.def}"
 DATA_ROOT="${DATA_ROOT:-$(pwd)/data}"
 DAT_DIR="$DATA_ROOT/dat"
-DEF_DIR="$DATA_ROOT/def"
 SHARD_DIR="$DATA_ROOT/shard"
 DB_DIR="$DATA_ROOT/db"
+META_DIR="$DATA_ROOT/meta"
 UNPACK_DIR="$DATA_ROOT/unpack"
 ARC_DIR="$DATA_ROOT/arcset"
+DS_DB="$DB_DIR/dataset.db"
 SHARD_MAX_BYTES="${SHARD_MAX_BYTES:-10485760}"
 PARTITION_CAPACITY="${PARTITION_CAPACITY:-10GB}"
 
 DS_NAME=$(awk '/^  name:/{print $2}' "$DEF_FILE")
 FORMAT=$(awk '/^  format:/{print $2}' "$DEF_FILE")
 COMPRESS=$(awk '/^  compress:/{print $2}' "$DEF_FILE")
+GROUP_SIZE=$(awk '/^  group_size:/{print $2}' "$DEF_FILE")
 [ -z "$FORMAT" ] && FORMAT=tar
-[ -z "$COMPRESS" ] && COMPRESS=""
+[ -z "$GROUP_SIZE" ] && GROUP_SIZE=40
 
 do_clean() {
-  rm -rf "$DATA_ROOT" "$DB_DIR"
-  echo "cleaned: $DATA_ROOT, $DB_DIR"
+  rm -rf "$DATA_ROOT"
+  echo "cleaned: $DATA_ROOT"
 }
 
 if [ -n "$CLEAN_ONLY" ]; then
@@ -74,7 +77,7 @@ if [ -n "$WITH_EC" ] && [ -z "$PACKFS_PG_URL" ]; then
 fi
 
 do_clean
-mkdir -p "$DAT_DIR" "$DEF_DIR" "$SHARD_DIR" "$DB_DIR" "$UNPACK_DIR"
+mkdir -p "$DAT_DIR" "$SHARD_DIR" "$DB_DIR" "$META_DIR" "$UNPACK_DIR"
 [ -n "$WITH_EC" ] && mkdir -p "$ARC_DIR"
 
 START_TOTAL=$(date +%s)
@@ -84,35 +87,32 @@ if [ -z "$SKIP_SIMULATE" ]; then
   DATA_ROOT="$DATA_ROOT" bash "$SCRIPT_DIR/simulate.sh" "$DEF_FILE"
 fi
 
-echo ">>> dataset create"
+echo ">>> dataset create (plan only)"
 DS_JSON=$("$PACKFS" dataset create \
   --root-dir="$DAT_DIR" --name="$DS_NAME" \
-  --db-dir="$DB_DIR" --target-root="$SHARD_DIR" \
+  --dataset-db="$DS_DB" --shard-root="$SHARD_DIR" \
   --format="$FORMAT" --compress="$COMPRESS" \
-  --shard-max-bytes="$SHARD_MAX_BYTES" --gen-only)
+  --shard-max-bytes="$SHARD_MAX_BYTES" \
+  --group-regex='ch([0-9]+)' --group-index=1 --group-size="$GROUP_SIZE")
 DS_UID=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["dataset_uid"])')
-DS_DB=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sqlite_path"])')
-echo "  uid=$DS_UID db=$DS_DB"
+SHARD_COUNT=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["shard_count"])')
+echo "  uid=$DS_UID shards=$SHARD_COUNT"
 
-echo ">>> gen-def"
-SHARD_COUNT=$(bash "$SCRIPT_DIR/gen-def.sh" --dataset-db="$DS_DB" --target-root="$DEF_DIR")
-echo "  shards=$SHARD_COUNT"
-
-echo ">>> shard make"
-i=0
-for def in "$DEF_DIR"/*.def; do
-  [ -f "$def" ] || continue
-  i=$((i + 1))
-  "$PACKFS" shard make --def-file="$def" --output-dir="$SHARD_DIR" >/dev/null
+echo ">>> shard pack + dataset import-shard"
+for seq in $(seq 0 $((SHARD_COUNT - 1))); do
+  META="$META_DIR/$seq"
+  "$PACKFS" shard pack --dataset-db="$DS_DB" --dataset-seq="$seq" \
+    --metadata-out="$META" >/dev/null
+  "$PACKFS" dataset import-shard --dataset-db="$DS_DB" \
+    --metadata-dir="$META" >/dev/null
 done
-echo "  built=$i"
+echo "  packed=$SHARD_COUNT"
 
 echo ">>> dataset mark-built"
 "$PACKFS" dataset mark-built --dataset-db="$DS_DB"
 
-echo ">>> dataset unpack (before arcset move)"
-"$PACKFS" dataset unpack --dataset-db="$DS_DB" \
-  --source-root="$SHARD_DIR" --target-root="$UNPACK_DIR"
+echo ">>> shard unpack (before arcset import)"
+"$PACKFS" shard unpack --dataset-db="$DS_DB" --target-root="$UNPACK_DIR"
 
 orig_count=$(find "$DAT_DIR/$DS_NAME" -type f | wc -l | tr -d ' ')
 unpack_count=$(find "$UNPACK_DIR" -type f | wc -l | tr -d ' ')
@@ -132,14 +132,19 @@ if [ -n "$WITH_EC" ]; then
   AS_ID=$(printf '%s' "$AS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["arcset_id"])')
   echo "  arcset_id=$AS_ID"
 
-  echo ">>> arcset append"
+  echo ">>> arcset append + import-data"
   "$PACKFS" arcset append --id="$AS_ID" --dataset-db="$DS_DB"
+  "$PACKFS" arcset import-data --id="$AS_ID"
 
-  echo ">>> arcset build-data"
-  "$PACKFS" arcset build-data --id="$AS_ID"
+  echo ">>> shard pad + arcset import-ec"
+  PAD_META="$META_DIR/pad"
+  "$PACKFS" shard pad --arcset-id="$AS_ID" --metadata-out="$PAD_META"
+  "$PACKFS" arcset import-ec --id="$AS_ID" --metadata-dir="$PAD_META"
 
-  echo ">>> arcset make-ec"
-  "$PACKFS" arcset make-ec --id="$AS_ID"
+  echo ">>> shard ec + arcset import-ec"
+  EC_META="$META_DIR/ec"
+  "$PACKFS" shard ec --arcset-id="$AS_ID" --metadata-out="$EC_META"
+  "$PACKFS" arcset import-ec --id="$AS_ID" --metadata-dir="$EC_META"
 
   echo ">>> arcset validate"
   "$PACKFS" arcset validate --id="$AS_ID" --stage=all
@@ -159,8 +164,29 @@ PY
 )
   LOST_PATH=$(printf '%s' "$LOST" | awk '{print $1}')
   LOST_SUM=$(printf '%s' "$LOST" | awk '{print $2}')
-  rm -f "$ARC_DIR/$LOST_PATH"
-  "$PACKFS" arcset recover --id="$AS_ID" --shard-file="$LOST_PATH" --target=all
+  LOST_FILE=$("$PACKFS" shard path --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+want=sys.argv[1]
+for sh in json.load(sys.stdin):
+    if sh["logical_path"] != want:
+        continue
+    for r in sh["replicas"]:
+        if r.get("available"):
+            print(r["path"])
+            break
+    break
+' "$LOST_PATH")
+  if [ -z "$LOST_FILE" ]; then
+    echo "ERROR: no available replica for $LOST_PATH" >&2
+    exit 1
+  fi
+  rm -f "$LOST_FILE"
+
+  RECOVER_META="$META_DIR/recover"
+  "$PACKFS" shard recover --arcset-id="$AS_ID" --shard-file="$LOST_PATH" \
+    --target=all --metadata-out="$RECOVER_META"
+  "$PACKFS" arcset import-shard --id="$AS_ID" --metadata-dir="$RECOVER_META"
+
   NEW_SUM=$(shasum -a 256 "$ARC_DIR/$LOST_PATH" | awk '{print $1}')
   if [ "$LOST_SUM" != "$NEW_SUM" ]; then
     echo "ERROR: recovered checksum mismatch" >&2

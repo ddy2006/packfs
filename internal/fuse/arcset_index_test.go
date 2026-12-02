@@ -29,7 +29,7 @@ func TestBuildArcsetIndex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "b.txt"), []byte("bravo"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	dsResult, err := datasetops.Create(ctx, datasetops.CreateOptions{
+	dsResult, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "fuse-ds",
 		DBDir:         filepath.Join(tmp, "db"),

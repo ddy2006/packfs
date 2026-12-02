@@ -5,12 +5,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/ec"
+	"github.com/ddy2006/packfs/internal/location"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -49,8 +49,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 		return err
 	}
 
+	paths, err := loadPaths(ctx, pool, opts.ArcsetID)
+	if err != nil {
+		return err
+	}
 	if opts.Stage == "data" || opts.Stage == "all" {
-		if err := validateData(a, rows); err != nil {
+		if err := validateData(rows, paths); err != nil {
 			return err
 		}
 		if opts.Stage == "data" {
@@ -63,7 +67,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 		}
 	}
 	if meta.m > 0 && (opts.Stage == "ec" || opts.Stage == "all") {
-		if err := validateEC(a, meta, rows); err != nil {
+		if err := validateEC(meta, rows, paths); err != nil {
 			return err
 		}
 	}
@@ -76,12 +80,15 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 	return store.SetHealth(ctx, opts.ArcsetID, "ok")
 }
 
-func validateData(a *arcset.Arcset, rows []*arcset.ShardRow) error {
+func validateData(rows []*arcset.ShardRow, paths map[string]string) error {
 	for _, row := range rows {
 		if row.Type != "DATA" {
 			continue
 		}
-		path := filepath.Join(a.CurrentPath, row.FilePath)
+		path := paths[dataKey(row)]
+		if path == "" {
+			return fmt.Errorf("NEED_STAGE: DATA shard %s has no available replica", row.FilePath)
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			return fmt.Errorf("DATA shard %s: %w", row.FilePath, err)
@@ -125,7 +132,7 @@ type stripeKey struct {
 	stripe int
 }
 
-func validateEC(a *arcset.Arcset, meta stripeMeta, rows []*arcset.ShardRow) error {
+func validateEC(meta stripeMeta, rows []*arcset.ShardRow, paths map[string]string) error {
 	stripes := map[stripeKey]map[int]*arcset.ShardRow{}
 	for _, row := range rows {
 		if row.GroupNo == nil || row.StripeSeq == nil || row.Pos == nil {
@@ -162,11 +169,12 @@ func validateEC(a *arcset.Arcset, meta stripeMeta, rows []*arcset.ShardRow) erro
 			} else if row.Type == "PAD" {
 				typ = 'P'
 			}
-			files[pos] = ec.StreamFile{
-				Path: filepath.Join(a.CurrentPath, row.FilePath),
-				Size: row.FileSize,
-				Type: typ,
+			path := paths[placementKey(key.group, key.stripe, pos)]
+			if path == "" {
+				return fmt.Errorf("NEED_STAGE: shard %s at group=%d seq=%d pos=%d has no available replica",
+					row.FilePath, key.group, key.stripe, pos)
 			}
+			files[pos] = ec.StreamFile{Path: path, Size: row.FileSize, Type: typ}
 		}
 		ok, err := ec.VerifyStripeStreaming(files, meta.k, meta.m, padded, ec.DefaultChunkSize)
 		if err != nil {
@@ -181,6 +189,50 @@ func validateEC(a *arcset.Arcset, meta stripeMeta, rows []*arcset.ShardRow) erro
 
 type stripeMeta struct {
 	k, m int
+}
+
+func loadPaths(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (map[string]string, error) {
+	resolved, err := location.ResolveArcset(ctx, pool, arcsetID, location.Filter{})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, sh := range resolved {
+		path := firstAvailable(sh)
+		if path == "" {
+			continue
+		}
+		if sh.Type == "DATA" {
+			out[fmt.Sprintf("d:%d/%d", sh.DatasetRef, sh.DatasetSeq)] = path
+		}
+		out[placementKey(sh.GroupNo, sh.StripeSeq, sh.Pos)] = path
+	}
+	return out, nil
+}
+
+func dataKey(row *arcset.ShardRow) string {
+	var ref int64
+	var seq int
+	if row.DatasetRef != nil {
+		ref = *row.DatasetRef
+	}
+	if row.Seq != nil {
+		seq = *row.Seq
+	}
+	return fmt.Sprintf("d:%d/%d", ref, seq)
+}
+
+func placementKey(group, stripe, pos int) string {
+	return fmt.Sprintf("p:%d/%d/%d", group, stripe, pos)
+}
+
+func firstAvailable(sh location.ShardPath) string {
+	for _, r := range sh.Replicas {
+		if r.Available {
+			return r.Path
+		}
+	}
+	return ""
 }
 
 func parseMeta(m map[string]any) (stripeMeta, error) {

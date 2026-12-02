@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令将移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。本文当前仍描述已实现代码；实现切换时同步更新。
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 与 WebUI 仍待迁移。
 
 ## 构建与测试
 

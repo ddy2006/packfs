@@ -2,12 +2,15 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ddy2006/packfs/internal/datasetops"
 )
 
 type apiEnvelope struct {
@@ -71,11 +74,14 @@ func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 	if err := json.Unmarshal(env.Data, &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.UID == "" || created.Status != "built" || created.ShardCount == 0 {
-		t.Fatalf("unexpected dataset: %+v", created)
+	if created.UID == "" || created.Status != "building" || created.ShardCount == 0 {
+		t.Fatalf("unexpected dataset plan: %+v", created)
 	}
 	if _, err := os.Stat(created.SQLitePath); err != nil {
 		t.Fatalf("dataset sqlite missing: %v", err)
+	}
+	if _, _, err := datasetops.BuildAll(context.Background(), created.SQLitePath); err != nil {
+		t.Fatalf("build dataset: %v", err)
 	}
 
 	code, env = doJSON(t, mux, http.MethodGet, "/api/datasets", nil)

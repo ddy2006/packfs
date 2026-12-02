@@ -26,7 +26,7 @@ func TestReadTarAndSplitBin(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(src, "a.txt"), data, 0644); err != nil {
 			t.Fatal(err)
 		}
-		result, err := datasetops.Create(ctx, datasetops.CreateOptions{
+		result, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 			RootDir:       src,
 			Name:          "tar-read",
 			DBDir:         filepath.Join(tmp, "db"),
@@ -69,7 +69,7 @@ func TestReadTarAndSplitBin(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(src, "large.bin"), data, 0644); err != nil {
 			t.Fatal(err)
 		}
-		result, err := datasetops.Create(ctx, datasetops.CreateOptions{
+		result, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 			RootDir:       src,
 			Name:          "split-read",
 			DBDir:         filepath.Join(tmp, "db"),
@@ -110,7 +110,7 @@ func TestOpenChecksWriteAndMissingShard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("fuse open"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := datasetops.Create(ctx, datasetops.CreateOptions{
+	result, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "open-check",
 		DBDir:         filepath.Join(tmp, "db"),

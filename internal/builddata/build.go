@@ -20,10 +20,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Options selects the arcset and optionally one dataset.
+// Options selects the arcset and optionally one dataset/shard.
 type Options struct {
 	ArcsetID   int64
 	DatasetUID string
+	DatasetSeq *int // optional: only import one dataset-local shard
+	MoveFiles  bool // legacy: physically move shards into arcset layout
 }
 
 // BuildData moves sorted DATA shards into the target arcset layout.
@@ -44,6 +46,7 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 	if err != nil {
 		return 0, err
 	}
+	state.moveFiles = opts.MoveFiles
 	rows, err := store.ListShards(ctx, int64(a.ID))
 	if err != nil {
 		return 0, err
@@ -60,7 +63,7 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 		if opts.DatasetUID != "" && rel.UID != opts.DatasetUID {
 			continue
 		}
-		n, err := buildDataset(ctx, store, a, rel, state)
+		n, err := buildDataset(ctx, store, a, rel, state, opts.DatasetSeq)
 		if err != nil {
 			return built, err
 		}
@@ -78,7 +81,7 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 }
 
 func buildDataset(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
-	rel arcset.RelationDatasetRow, state *placementState) (int, error) {
+	rel arcset.RelationDatasetRow, state *placementState, onlySeq *int) (int, error) {
 
 	dsDB, err := db.OpenDatasetSQLite(rel.SQLitePath, true)
 	if err != nil {
@@ -113,11 +116,29 @@ func buildDataset(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
 	}
 
 	placed := 0
+	foundSeq := false
 	for _, sh := range sorted {
+		if onlySeq != nil && sh.Seq != *onlySeq {
+			continue
+		}
+		foundSeq = true
+		if sh.State != "packed" {
+			if onlySeq != nil {
+				return placed, fmt.Errorf("dataset %s seq %d is %s, want packed",
+					rel.UID, sh.Seq, sh.State)
+			}
+			continue
+		}
 		if state.hasData(rel.DatasetRef, sh.Seq) {
 			continue
 		}
-		row, invalidatedEC, err := state.place(sh, rel, ds, shardRoot)
+		if onlySeq != nil {
+			if expected := state.countData(rel.DatasetRef); sh.Seq != expected {
+				return placed, fmt.Errorf("dataset %s expects seq %d, got %d (busy)",
+					rel.UID, expected, sh.Seq)
+			}
+		}
+		row, invalidatedEC, err := state.place(sh, rel, shardRoot)
 		if err != nil {
 			return placed, err
 		}
@@ -134,9 +155,27 @@ func buildDataset(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
 			if err := store.UpdateShardData(ctx, row); err != nil {
 				return placed, err
 			}
+			if err := store.DeleteShardReplicas(ctx, row.ID); err != nil {
+				return placed, err
+			}
+		}
+		replicaRoot := shardRoot
+		replicaRel := sh.FilePath
+		if state.moveFiles {
+			replicaRoot = a.CurrentPath
+			replicaRel = row.FilePath
+		}
+		if err := store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
+			ShardID: row.ID, Kind: "global", Root: replicaRoot,
+			RelPath: replicaRel, State: "online", Priority: 0,
+		}); err != nil {
+			return placed, err
 		}
 		state.commit(row)
 		placed++
+	}
+	if onlySeq != nil && !foundSeq {
+		return placed, fmt.Errorf("dataset %s has no shard seq %d", rel.UID, *onlySeq)
 	}
 	return placed, nil
 }
@@ -161,6 +200,7 @@ type placementState struct {
 	dataRows       map[string]*arcset.ShardRow // datasetRef/seq
 	padRows        []*arcset.ShardRow
 	parityDegraded bool
+	moveFiles      bool
 }
 
 func newPlacementState(a *arcset.Arcset) (*placementState, error) {
@@ -239,8 +279,19 @@ func (s *placementState) hasData(datasetRef int64, seq int) bool {
 	return ok
 }
 
+func (s *placementState) countData(datasetRef int64) int {
+	prefix := fmt.Sprintf("%d/", datasetRef)
+	n := 0
+	for key := range s.dataRows {
+		if strings.HasPrefix(key, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
-	ds *dataset.Dataset, shardRoot string) (*arcset.ShardRow, bool, error) {
+	shardRoot string) (*arcset.ShardRow, bool, error) {
 
 	size := sh.FileSize
 	if size == 0 {
@@ -302,10 +353,12 @@ func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
 	fileName := fmt.Sprintf("%0*dD-%s-%s", s.seqWidth, stripe, rel.DatasetKey, origName)
 	partitionDir := fmt.Sprintf("%0*d", s.partitionWidth, partition)
 	relPath := filepath.Join(partitionDir, fileName)
-	targetPath := filepath.Join(s.a.CurrentPath, relPath)
-	srcPath := filepath.Join(shardRoot, sh.FilePath)
-	if err := moveFile(srcPath, targetPath, sh.Checksum); err != nil {
-		return nil, false, fmt.Errorf("move shard %s: %w", sh.FilePath, err)
+	if s.moveFiles {
+		targetPath := filepath.Join(s.a.CurrentPath, relPath)
+		srcPath := filepath.Join(shardRoot, sh.FilePath)
+		if err := moveFile(srcPath, targetPath, sh.Checksum); err != nil {
+			return nil, false, fmt.Errorf("move shard %s: %w", sh.FilePath, err)
+		}
 	}
 
 	row.DatasetRef = int64Ptr(rel.DatasetRef)
@@ -316,7 +369,6 @@ func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
 	row.Pos = intPtr(pos)
 	row.Partition = intPtr(partition)
 	row.FilePath = relPath
-	row.OriginalName = stringPtr(origName)
 	row.FileSize = size
 	row.Type = "DATA"
 	row.SHA256 = stringPtr(sh.Checksum)

@@ -21,7 +21,7 @@ func TestOpenDatasetAndAbsorbedDetection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("fsops"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := datasetops.Create(ctx, datasetops.CreateOptions{
+	result, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "fsops-ds",
 		DBDir:         dbDir,
@@ -52,7 +52,9 @@ func TestOpenDatasetAndAbsorbedDetection(t *testing.T) {
 	if err := os.Remove(filepath.Join(shardDir, shards[0].Name())); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenDataset(ctx, dbDir, "", ""); err == nil {
-		t.Fatal("expected absorbed/missing-shard error")
+	mount, err = OpenDataset(ctx, dbDir, "", "")
+	if err != nil {
+		t.Fatalf("lazy mount should succeed without shard files: %v", err)
 	}
+	mount.Close()
 }

@@ -21,15 +21,7 @@ func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 		return nil, errors.WrapE(err, "create output directory")
 	}
 
-	type segInfo struct {
-		offset     int64
-		size       int64
-		csize      int64
-		fileID     int
-		fileOffset int64
-		fileSize   int64
-	}
-	var segInfos []segInfo
+	var segInfos []rawSegmentInfo
 	shardHash := sha256.New()
 
 	w, err := iso9660.NewWriter()
@@ -44,7 +36,7 @@ func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 			srcPath = filepath.Join(cfg.SourceRoot, seg.Path)
 		}
 
-		fileID, dbSize := resolveSegFileID(ctx, db, seg.Path, cfg.DatasetID)
+		fileID, dbSize := resolveSegmentMeta(ctx, db, seg, cfg.DatasetID)
 		if info, err := os.Stat(srcPath); err == nil {
 			if dbSize > 0 && info.Size() != dbSize {
 				logrus.Warnf("%s: size changed since dataset creation (db=%d, disk=%d)",
@@ -80,7 +72,7 @@ func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 			return nil, errors.WrapE(err, "add file to iso", "path", seg.Path)
 		}
 
-		segInfos = append(segInfos, segInfo{
+		segInfos = append(segInfos, rawSegmentInfo{
 			size:       int64(len(rawData)),
 			csize:      csize,
 			fileID:     fileID,
@@ -122,28 +114,32 @@ func makeIso(ctx context.Context, db *sql.DB, store ShardWriter, cfg MakeConfig,
 	}
 
 	shardChecksum := fmt.Sprintf("%x", shardHash.Sum(nil))
-	relPath := filepath.Base(outputPath)
+	infos := makeSegmentInfos(segInfos)
 
-	var shardID int
-	if err := writeShardRecord(ctx, store, &shardID, cfg, relPath, shardFileSize, shardChecksum); err != nil {
-		return nil, err
-	}
+	if store != nil {
+		relPath := filepath.Base(outputPath)
+		var shardID int
+		if err := writeShardRecord(ctx, store, &shardID, cfg, relPath, shardFileSize, shardChecksum); err != nil {
+			return nil, err
+		}
 
-	var segments []*Segment
-	for _, si := range segInfos {
-		segments = append(segments, &Segment{
-			Size:       si.size,
-			Csize:      si.csize,
-			Shard:      shardID,
-			File:       si.fileID,
-			FileOffset: si.fileOffset,
-			FileSize:   si.fileSize,
-		})
-	}
-	if err := store.ReplaceSegments(ctx, shardID, segments); err != nil {
-		return nil, err
+		var segments []*Segment
+		for _, si := range segInfos {
+			segments = append(segments, &Segment{
+				Size:       si.size,
+				Csize:      si.csize,
+				Shard:      shardID,
+				File:       si.fileID,
+				FileOffset: si.fileOffset,
+				FileSize:   si.fileSize,
+			})
+		}
+		if err := store.ReplaceSegments(ctx, shardID, segments); err != nil {
+			return nil, err
+		}
 	}
 
 	fmt.Fprintf(os.Stderr, "created shard %s (%d bytes, sha256=%s, %d segments)\n", outputPath, shardFileSize, shardChecksum, len(segInfos))
-	return &MakeResult{Path: outputPath, Size: shardFileSize, Checksum: shardChecksum, Segments: len(segInfos)}, nil
+	return &MakeResult{Path: outputPath, Size: shardFileSize, Checksum: shardChecksum,
+		Segments: len(segInfos), SegmentInfos: infos}, nil
 }

@@ -298,6 +298,44 @@ func (s *PGStore) ListRelations(ctx context.Context, arcsetID int64) ([]Relation
 }
 
 // FindRelationByDatasetUID returns the relation for a dataset uid.
+// FindDatasetRefByUID returns one t_dataset_ref row by UID.
+func (s *PGStore) FindDatasetRefByUID(ctx context.Context, uid string) (*DatasetRefRow, error) {
+	var ref DatasetRefRow
+	var metadata []byte
+	err := s.Pool.QueryRow(ctx,
+		`SELECT id, uid::text, name, sqlite_path, COALESCE(metadata,'{}'::jsonb)
+		 FROM t_dataset_ref WHERE uid = $1::uuid`, uid).Scan(
+		&ref.ID, &ref.UID, &ref.Name, &ref.SQLitePath, &metadata)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find dataset ref: %w", err)
+	}
+	ref.Metadata = map[string]any{}
+	_ = json.Unmarshal(metadata, &ref.Metadata)
+	return &ref, nil
+}
+
+// FindDatasetRefByID returns one t_dataset_ref row.
+func (s *PGStore) FindDatasetRefByID(ctx context.Context, id int64) (*DatasetRefRow, error) {
+	var ref DatasetRefRow
+	var metadata []byte
+	err := s.Pool.QueryRow(ctx,
+		`SELECT id, uid::text, name, sqlite_path, COALESCE(metadata,'{}'::jsonb)
+		 FROM t_dataset_ref WHERE id = $1`, id).Scan(
+		&ref.ID, &ref.UID, &ref.Name, &ref.SQLitePath, &metadata)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find dataset ref: %w", err)
+	}
+	ref.Metadata = map[string]any{}
+	_ = json.Unmarshal(metadata, &ref.Metadata)
+	return &ref, nil
+}
+
 func (s *PGStore) FindRelationByDatasetUID(ctx context.Context, uid string) (*Relation, *DatasetRefRow, error) {
 	var rel Relation
 	var ref DatasetRefRow

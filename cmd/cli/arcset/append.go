@@ -22,7 +22,7 @@ func appendCmd() *cobra.Command {
 			}
 			datasetDBPath, _ := cmd.Flags().GetString("dataset-db")
 			if datasetDBPath == "" {
-				return errors.NewUsage("--dataset-db is required")
+				datasetDBPath = "./dataset.db"
 			}
 			datasetKey, _ := cmd.Flags().GetString("dataset-key")
 

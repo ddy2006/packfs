@@ -271,6 +271,98 @@ type buildDataRequest struct {
 	DatasetUID string `json:"dataset_uid"`
 }
 
+func (s *Server) importArcsetShard(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		DatasetUID  string `json:"dataset_uid"`
+		DatasetSeq  *int   `json:"dataset_seq"`
+		MetadataDir string `json:"metadata_dir"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.MetadataDir != "" {
+		n, err := arcsetops.ImportRecoveredData(r.Context(), s.Pool, id, req.MetadataDir)
+		if err != nil {
+			writeOpError(w, err)
+			return
+		}
+		writeOK(w, map[string]any{"imported": n})
+		return
+	}
+	if req.DatasetUID == "" || req.DatasetSeq == nil {
+		writeError(w, http.StatusBadRequest, "dataset_uid and dataset_seq are required")
+		return
+	}
+	n, err := builddata.BuildData(r.Context(), s.Pool, builddata.Options{
+		ArcsetID: id, DatasetUID: req.DatasetUID, DatasetSeq: req.DatasetSeq,
+	})
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"imported": n})
+}
+
+func (s *Server) importArcsetData(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		DatasetUID string `json:"dataset_uid"`
+	}
+	_ = decodeJSON(r, &req)
+	n, err := builddata.BuildData(r.Context(), s.Pool, builddata.Options{
+		ArcsetID: id, DatasetUID: req.DatasetUID,
+	})
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"imported": n})
+}
+
+func (s *Server) importArcsetEC(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		MetadataDir string `json:"metadata_dir"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.MetadataDir == "" {
+		writeError(w, http.StatusBadRequest, "metadata_dir is required")
+		return
+	}
+	n, err := arcsetops.ImportEC(r.Context(), s.Pool, id, req.MetadataDir)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"imported": n})
+}
+
 func (s *Server) buildData(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return

@@ -27,18 +27,42 @@ CREATE INDEX IF NOT EXISTS idx_t_file__dataset ON t_file(dataset);
 
 CREATE TABLE IF NOT EXISTS t_shard (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  seq INTEGER NOT NULL,
-  file_path TEXT NOT NULL,
-  file_size BIGINT NOT NULL DEFAULT 0,
-  type TEXT NOT NULL DEFAULT 'DATA' CHECK (type = 'DATA'),
-  metadata JSON,
-  sha256 TEXT,
-  last_check DATETIME,
   dataset INTEGER NOT NULL REFERENCES t_dataset(id) ON DELETE CASCADE,
-  UNIQUE (dataset, seq),
-  UNIQUE (dataset, file_path)
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL DEFAULT 'DATA' CHECK (type = 'DATA'),
+  logical_path TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'planned'
+    CHECK (state IN ('planned','packing','packed','failed')),
+  file_size INTEGER,
+  sha256 TEXT,
+  metadata JSON,
+  last_check DATETIME,
+  UNIQUE (dataset, seq)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_logical
+  ON t_shard(dataset, logical_path);
 CREATE INDEX IF NOT EXISTS idx_t_shard__dataset ON t_shard(dataset);
+
+CREATE TABLE IF NOT EXISTS t_shard_replica (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shard INTEGER NOT NULL REFERENCES t_shard(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('global','node','object','offline')),
+  node_ip TEXT,
+  root TEXT NOT NULL DEFAULT '',
+  rel_path TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'online'
+    CHECK (state IN ('online','offline','staging')),
+  priority INTEGER NOT NULL DEFAULT 0,
+  metadata JSON NOT NULL DEFAULT '{}',
+  last_check DATETIME,
+  CHECK (kind <> 'node' OR node_ip IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_replica_key
+  ON t_shard_replica(shard, kind, COALESCE(node_ip, ''), root, rel_path);
+CREATE INDEX IF NOT EXISTS ix_t_shard_replica_shard
+  ON t_shard_replica(shard, priority);
+CREATE INDEX IF NOT EXISTS ix_t_shard_replica_kind_root
+  ON t_shard_replica(kind, root);
 
 CREATE TABLE IF NOT EXISTS t_segment (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

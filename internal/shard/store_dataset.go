@@ -27,7 +27,7 @@ func (s *DatasetStore) CreateShard(ctx context.Context, sh *Shard) error {
 		// Reuse the existing seq for an idempotent re-run of the same shard;
 		// otherwise allocate the next local seq.
 		err := s.DB.QueryRowContext(ctx,
-			`SELECT seq FROM t_shard WHERE dataset = ? AND file_path = ?`,
+			`SELECT seq FROM t_shard WHERE dataset = ? AND logical_path = ?`,
 			datasetID, sh.FilePath).Scan(&seq)
 		if err == sql.ErrNoRows {
 			if err := s.DB.QueryRowContext(ctx,
@@ -36,27 +36,30 @@ func (s *DatasetStore) CreateShard(ctx context.Context, sh *Shard) error {
 				return errors.WrapE(err, "allocate shard seq", "dataset", datasetID)
 			}
 		} else if err != nil {
-			return errors.WrapE(err, "find existing shard seq", "dataset", datasetID, "path", sh.FilePath)
+			return errors.WrapE(err, "find existing shard seq", "dataset", datasetID, "logical_path", sh.FilePath)
 		}
 	}
 	sh.Seq = seq
+	if sh.State == "" {
+		sh.State = "packed"
+	}
 
 	metadataJSON, _ := json.Marshal(sh.Metadata)
 	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO t_shard (seq, file_path, file_size, type, metadata, sha256, last_check, dataset)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(dataset, file_path) DO UPDATE SET
-		   seq=excluded.seq, file_size=excluded.file_size, type=excluded.type,
-		   metadata=excluded.metadata, sha256=excluded.sha256,
+		`INSERT INTO t_shard (seq, logical_path, state, file_size, type, metadata, sha256, last_check, dataset)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(dataset, logical_path) DO UPDATE SET
+		   seq=excluded.seq, state=excluded.state, file_size=excluded.file_size,
+		   type=excluded.type, metadata=excluded.metadata, sha256=excluded.sha256,
 		   last_check=excluded.last_check`,
-		sh.Seq, sh.FilePath, sh.FileSize, sh.Type, string(metadataJSON),
+		sh.Seq, sh.FilePath, sh.State, sh.FileSize, sh.Type, string(metadataJSON),
 		sh.Checksum, nullTimeValue(sh.LastCheck), datasetID)
 	if err != nil {
-		return errors.WrapE(err, "upsert dataset shard", "file_path", sh.FilePath)
+		return errors.WrapE(err, "upsert dataset shard", "logical_path", sh.FilePath)
 	}
 
 	if err := s.DB.QueryRowContext(ctx,
-		`SELECT id FROM t_shard WHERE dataset = ? AND file_path = ?`,
+		`SELECT id FROM t_shard WHERE dataset = ? AND logical_path = ?`,
 		datasetID, sh.FilePath).Scan(&sh.ID); err != nil {
 		return errors.WrapE(err, "query shard id")
 	}
@@ -86,9 +89,10 @@ func (s *DatasetStore) ReplaceSegments(ctx context.Context, shardID int, segs []
 
 func (s *DatasetStore) FindByDataset(ctx context.Context, datasetID int) ([]*Shard, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, seq, file_path, file_size, type, COALESCE(metadata,'{}'),
-		        COALESCE(sha256,''), COALESCE(last_check,''), dataset
-		 FROM t_shard WHERE dataset = ? ORDER BY seq, file_path`, datasetID)
+		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
+		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''),
+		        COALESCE(last_check,''), dataset
+		 FROM t_shard WHERE dataset = ? ORDER BY seq, logical_path`, datasetID)
 	if err != nil {
 		return nil, errors.WrapE(err, "find dataset shards", "dataset_id", datasetID)
 	}
@@ -99,8 +103,8 @@ func (s *DatasetStore) FindByDataset(ctx context.Context, datasetID int) ([]*Sha
 		sh := &Shard{}
 		var metadataBytes []byte
 		var lastCheck string
-		if err := rows.Scan(&sh.ID, &sh.Seq, &sh.FilePath, &sh.FileSize, &sh.Type,
-			&metadataBytes, &sh.Checksum, &lastCheck, &sh.Dataset); err != nil {
+		if err := rows.Scan(&sh.ID, &sh.Seq, &sh.FilePath, &sh.State, &sh.FileSize,
+			&sh.Type, &metadataBytes, &sh.Checksum, &lastCheck, &sh.Dataset); err != nil {
 			return nil, errors.WrapE(err, "scan dataset shard row")
 		}
 		if lastCheck != "" {
@@ -117,18 +121,79 @@ func (s *DatasetStore) FindByDataset(ctx context.Context, datasetID int) ([]*Sha
 	return shards, rows.Err()
 }
 
+// FindBySeq returns one shard by dataset-local seq.
+func (s *DatasetStore) FindBySeq(ctx context.Context, datasetID, seq int) (*Shard, error) {
+	sh := &Shard{}
+	var metadataBytes []byte
+	var lastCheck string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
+		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''),
+		        COALESCE(last_check,''), dataset
+		 FROM t_shard WHERE dataset = ? AND seq = ?`, datasetID, seq).Scan(
+		&sh.ID, &sh.Seq, &sh.FilePath, &sh.State, &sh.FileSize, &sh.Type,
+		&metadataBytes, &sh.Checksum, &lastCheck, &sh.Dataset)
+	if err == sql.ErrNoRows {
+		return nil, errors.E("dataset shard not found", "dataset_id", datasetID, "seq", seq)
+	}
+	if err != nil {
+		return nil, errors.WrapE(err, "find dataset shard by seq")
+	}
+	if lastCheck != "" {
+		if t, err := time.Parse("2006-01-02 15:04:05", lastCheck); err == nil {
+			sh.LastCheck = t
+		}
+	}
+	sh.Metadata = map[string]any{}
+	if len(metadataBytes) > 0 {
+		_ = json.Unmarshal(metadataBytes, &sh.Metadata)
+	}
+	return sh, nil
+}
+
+// MarkPacked updates one shard with the result of a data-plane pack.
+func (s *DatasetStore) MarkPacked(ctx context.Context, shardID int, fileSize int64, sha256 string) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE t_shard SET state='packed', file_size=?, sha256=?, last_check=?
+		 WHERE id=?`, fileSize, sha256, time.Now(), shardID)
+	return errors.WrapE(err, "mark shard packed", "shard_id", shardID)
+}
+
+// UpdateSegmentPlacements applies physical offsets from a pack result.
+func (s *DatasetStore) UpdateSegmentPlacements(ctx context.Context, shardID int, segs []*Segment) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.WrapE(err, "begin segment placement tx")
+	}
+	defer tx.Rollback()
+	for _, seg := range segs {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE t_segment SET offset=?, size=?, csize=?
+			 WHERE shard=? AND file=? AND COALESCE(file_offset,0)=?`,
+			seg.Offset, seg.Size, seg.Csize, shardID, seg.File, seg.FileOffset)
+		if err != nil {
+			return errors.WrapE(err, "update segment placement", "shard_id", shardID)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errors.E("plan segment not found for pack result", "shard_id", shardID,
+				"file_id", seg.File, "file_offset", seg.FileOffset)
+		}
+	}
+	return errors.WrapE(tx.Commit(), "commit segment placements")
+}
+
 func (s *DatasetStore) FindByFilePath(ctx context.Context, datasetID int, filePath string) (*Shard, error) {
 	sh := &Shard{}
 	var metadataBytes []byte
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, seq, file_path, file_size, type, COALESCE(metadata,'{}'),
-		        COALESCE(sha256,''), dataset
-		 FROM t_shard WHERE dataset = ? AND file_path = ?`,
+		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
+		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''), dataset
+		 FROM t_shard WHERE dataset = ? AND logical_path = ?`,
 		datasetID, filePath).Scan(
-		&sh.ID, &sh.Seq, &sh.FilePath, &sh.FileSize, &sh.Type,
+		&sh.ID, &sh.Seq, &sh.FilePath, &sh.State, &sh.FileSize, &sh.Type,
 		&metadataBytes, &sh.Checksum, &sh.Dataset)
 	if err == sql.ErrNoRows {
-		return nil, errors.E("dataset shard not found", "dataset_id", datasetID, "file_path", filePath)
+		return nil, errors.E("dataset shard not found", "dataset_id", datasetID, "logical_path", filePath)
 	}
 	if err != nil {
 		return nil, errors.WrapE(err, "find dataset shard")
@@ -145,6 +210,107 @@ func nullTimeValue(t time.Time) any {
 		return nil
 	}
 	return t
+}
+
+func nullStringValue(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// UpsertReplica inserts or updates one physical replica of a dataset shard.
+func (s *DatasetStore) UpsertReplica(ctx context.Context, r *Replica) error {
+	if r.State == "" {
+		r.State = "online"
+	}
+	metadataJSON, _ := json.Marshal(r.Metadata)
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO t_shard_replica
+		   (shard, kind, node_ip, root, rel_path, state, priority, metadata, last_check)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(shard, kind, COALESCE(node_ip, ''), root, rel_path) DO UPDATE SET
+		   state=excluded.state, priority=excluded.priority,
+		   metadata=excluded.metadata, last_check=excluded.last_check`,
+		r.ShardID, r.Kind, nullStringValue(r.NodeIP), r.Root, r.RelPath,
+		r.State, r.Priority, string(metadataJSON), nullTimeValue(r.LastCheck))
+	if err != nil {
+		return errors.WrapE(err, "upsert shard replica", "shard_id", r.ShardID)
+	}
+	if r.ID == 0 {
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT id FROM t_shard_replica
+			 WHERE shard = ? AND kind = ? AND COALESCE(node_ip,'') = ?
+			   AND root = ? AND rel_path = ?`,
+			r.ShardID, r.Kind, r.NodeIP, r.Root, r.RelPath).Scan(&r.ID); err != nil {
+			return errors.WrapE(err, "query shard replica id")
+		}
+	}
+	return nil
+}
+
+// ListReplicas returns all replicas of a shard ordered by priority.
+func (s *DatasetStore) ListReplicas(ctx context.Context, shardID int) ([]*Replica, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, shard, kind, COALESCE(node_ip,''), root, rel_path, state,
+		        priority, COALESCE(metadata,'{}'), COALESCE(last_check,'')
+		 FROM t_shard_replica WHERE shard = ? ORDER BY priority, id`, shardID)
+	if err != nil {
+		return nil, errors.WrapE(err, "list shard replicas", "shard_id", shardID)
+	}
+	defer rows.Close()
+
+	var out []*Replica
+	for rows.Next() {
+		r := &Replica{}
+		var metadataBytes []byte
+		var lastCheck string
+		if err := rows.Scan(&r.ID, &r.ShardID, &r.Kind, &r.NodeIP, &r.Root,
+			&r.RelPath, &r.State, &r.Priority, &metadataBytes, &lastCheck); err != nil {
+			return nil, errors.WrapE(err, "scan shard replica")
+		}
+		r.Metadata = map[string]any{}
+		if len(metadataBytes) > 0 {
+			_ = json.Unmarshal(metadataBytes, &r.Metadata)
+		}
+		if lastCheck != "" {
+			if t, err := time.Parse("2006-01-02 15:04:05", lastCheck); err == nil {
+				r.LastCheck = t
+			}
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeleteReplica removes one replica by id.
+func (s *DatasetStore) DeleteReplica(ctx context.Context, id int) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM t_shard_replica WHERE id = ?`, id)
+	return errors.WrapE(err, "delete shard replica", "id", id)
+}
+
+// DeleteReplicas removes replicas matching non-empty key fields.
+func (s *DatasetStore) DeleteReplicas(ctx context.Context, shardID int, kind, nodeIP, root string) (int64, error) {
+	query := `DELETE FROM t_shard_replica WHERE shard = ?`
+	args := []any{shardID}
+	if kind != "" {
+		query += ` AND kind = ?`
+		args = append(args, kind)
+	}
+	if nodeIP != "" {
+		query += ` AND COALESCE(node_ip,'') = ?`
+		args = append(args, nodeIP)
+	}
+	if root != "" {
+		query += ` AND root = ?`
+		args = append(args, root)
+	}
+	res, err := s.DB.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, errors.WrapE(err, "delete shard replicas", "shard_id", shardID)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func (s *DatasetStore) ListUnpackInfo(ctx context.Context, shardID int) ([]UnpackInfo, error) {

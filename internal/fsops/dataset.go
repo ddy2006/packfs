@@ -136,11 +136,7 @@ func OpenDataset(ctx context.Context, sourceRoot, datasetDB, datasetUID string) 
 	}
 	for _, sh := range shards {
 		if sh.FilePath == "" {
-			return fail(fmt.Errorf("dataset %s has a shard with empty file path", ds.UID))
-		}
-		if _, err := os.Stat(filepath.Join(shardRoot, sh.FilePath)); err != nil {
-			return fail(fmt.Errorf("DATA shard %s is not present under %s; dataset may be absorbed, use --arcset-id",
-				sh.FilePath, shardRoot))
+			return fail(fmt.Errorf("dataset %s has a shard with empty logical path", ds.UID))
 		}
 	}
 

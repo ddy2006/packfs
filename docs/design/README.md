@@ -15,11 +15,11 @@
 | 文档 | 内容 | 优先级 | 状态 |
 |------|------|--------|------|
 | [storage-architecture.md](storage-architecture.md) | 两层数据库：dataset SQLite + 全局 PostgreSQL | P0 | 已确认 |
-| [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 目标设计（待实现） |
+| [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 已实现（核心） |
 | [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认 |
 | [glossary.md](glossary.md) | 分区/分区组/条带等术语统一 | P0 | 已确认 |
 | [arcset-lifecycle.md](arcset-lifecycle.md) | arcset 定义、容量模型、构建/校验/恢复状态机、命名 | P0 | 已实现（核心） |
-| [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 目标设计（待实现） |
+| [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 已实现（核心） |
 | [downstream-handoff.md](downstream-handoff.md) | 命名契约、manifest、分区映射 | P0 | 讨论中 |
 | [fuse.md](fuse.md) | mount/unmount/fsck、arcset 挂载、OS 挂载表 | P0 | 已实现（Linux 实测通过） |
 | [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | 已实现（核心） |
@@ -42,7 +42,7 @@
 | 术语 | [glossary.md](glossary.md) | |
 | 历史方案 | [../refactoring-plan.md](../refactoring-plan.md) | 已废弃，仅存档 |
 
-## 目标 CLI（2026-12，待实现）
+## 目标 CLI（2026-12，已实现核心）
 
 - 数据面：`shard pack`、`shard unpack`、`shard ec`、`shard pad`、`shard recover`、`shard copy`、`shard verify`、`shard path`。
 - dataset 元数据面：`dataset create`（只写计划）、`dataset import-shard`、`dataset add-replica`/`remove-replica`、`dataset mark-built`、`dataset list-shards`。
@@ -70,7 +70,7 @@
 - 尚无 100GB 级内存基准、PG schema 迁移测试和 WebUI 浏览器自动化。
 - `shard validate` 的 bin 路径仍依赖旧全局库。
 - ISO 保留现有代码但不纳入新功能；shard 级压缩可挂载但每次读取全量解压。
-- `shard-location.md` 的目标模型（固定 `$STORE_ROOT`、`t_shard_replica`、`dataset import-shard`、增量构建）尚未实现；当前代码仍按 append 冻结、旧 build-data 移动文件运行。
+- 2026-12 目标模型已实现核心链路：`dataset create` 计划化、`shard pack`、`dataset import-shard/mark-built`、`arcset append` 不冻结、`arcset import-data/import-ec`、`shard path/copy/verify/ec/pad/recover`；`examples/astro` 已迁移并通过全流程验收，WebUI 仍待迁移。
 
 已移除旧命令：`dataset validate` / `dataset finalize` / `arcset rebuild` / `shard make-ec` / `shard recover`。2026-12 目标还会移除 `shard make` / `shard validate` / `dataset unpack` / `arcset build-data` / `arcset make-ec` / `arcset recover`。
 

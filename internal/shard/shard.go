@@ -7,9 +7,12 @@ import (
 
 // Shard represents a row in the t_shard table.
 type Shard struct {
-	ID        int
-	Seq       int
-	FilePath  string
+	ID  int
+	Seq int
+	// FilePath is the canonical logical path (t_shard.logical_path).
+	FilePath string
+	// State is the dataset-side build state: planned/packing/packed/failed.
+	State     string
 	FileSize  int64
 	Type      string
 	Checksum  string
@@ -17,6 +20,20 @@ type Shard struct {
 	LastCheck time.Time
 	Arcset    sql.NullInt64
 	Dataset   sql.NullInt64
+}
+
+// Replica represents one physical copy of a shard (t_shard_replica).
+type Replica struct {
+	ID        int
+	ShardID   int
+	Kind      string // global / node / object / offline
+	NodeIP    string // node only
+	Root      string
+	RelPath   string // empty means logical_path
+	State     string // online / offline / staging
+	Priority  int    // lower first
+	Metadata  map[string]any
+	LastCheck time.Time
 }
 
 // UnpackInfo is a segment position + original file path, used for unpacking.

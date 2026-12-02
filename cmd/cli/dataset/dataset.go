@@ -13,8 +13,11 @@ func Command() *cobra.Command {
 	}
 
 	cmd.AddCommand(createCmd())
+	cmd.AddCommand(importShardCmd())
+	cmd.AddCommand(addReplicaCmd())
+	cmd.AddCommand(removeReplicaCmd())
 	cmd.AddCommand(markBuiltCmd())
+	cmd.AddCommand(listShardsCmd())
 	cmd.AddCommand(listCmd())
-	cmd.AddCommand(unpackCmd())
 	return cmd
 }

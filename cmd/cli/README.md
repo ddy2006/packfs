@@ -1,16 +1,6 @@
 # packfs CLI
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令将移除。目标命令见 `docs/design/commands-db.md`。本文当前仍描述已实现代码；实现切换时同步更新。
-
-## 目标命令（待实现）
-
-- 数据面：`shard pack`、`shard unpack`、`shard ec`、`shard pad`、`shard recover`、`shard copy`、`shard verify`、`shard path`；不写 SQLite/PG。
-- dataset 元数据面：`dataset create`（只写计划）、`dataset import-shard`、`dataset add-replica`/`remove-replica`、`dataset mark-built`、`dataset list-shards`。
-- arcset 元数据面：`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset add-replica`/`remove-replica`、`arcset validate`、`arcset expand`、`arcset export`。
-- `--dataset-db` 缺省为当前目录的 `./dataset.db`。
-- 旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。
-
-以下章节描述当前实现，切换时按目标命令更新。
+> 2026-12 设计：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 已移除。完整命令语义见 `docs/design/commands-db.md`。
 
 ## 代码架构
 
@@ -20,11 +10,11 @@
 cmd/cli/
 ├── main.go               # 入口，组装 cobra 命令树
 ├── root.go               # package main：rootCmd、日志初始化、错误处理
-├── dataset/dataset.go    # package dataset：create、list、mark-built、unpack
-├── arcset/arcset.go      # package arcset：create、append、build-data、make-ec、validate、recover、export、list
-├── shard/shard.go        # package shard：make、unpack、validate
-├── fs/fs.go              # package fs：mount、umount、list、fsck
-└── README.md
+├── dataset/dataset.go    # dataset 元数据面命令
+├── arcset/arcset.go      # arcset 元数据面命令
+├── shard/shard.go        # shard 数据面命令
+├── fs/fs.go              # mount、umount、list、fsck
+└── webui/serve.go        # packfs serve
 ```
 
 ```
@@ -34,163 +24,137 @@ internal/<domain>/  →  领域模型 + Store 接口 + 业务逻辑
 
 - 每个子包导出 `Command() *cobra.Command`，自行管理 flag 和子命令注册。
 - `main.go` 仅做命令树组装，不包含业务逻辑。
-- CLI 适配层可脱离 cobra 独立测试。
 
 ## 全局约定
 
-- 路径参数使用 `--source-root` / `--target-root` 表示输入/输出根目录。部分命令自动从 DB 获取这些路径，无需显式传参。
-- 单文件输入使用具体参数名（如 `--shard-file`、`--def-file`、`--ec-shard-file`）。
-- `--def-file` 应使用绝对路径。
+- 数据面命令只读写 shard 文件，不写 SQLite/PG；元数据面命令只写 SQLite/PG，不搬运大文件。
+- `--dataset-db` 未指定时使用当前目录的 `./dataset.db`。
+- 数据面命令必须有元数据源：dataset 作用域用 `--dataset-db`，arcset 作用域用 `--arcset-id`。
+- 元数据存在但数据文件缺失时，`shard path` / `shard verify` 可返回 `available=false`；`shard pack/ec/copy` 报 `NEED_STAGE` 或数据不可用。
+- 同一 arcset 的控制面写操作由 router 串行调用；packfs 不内置 arcset 锁。
 
-## Shard 定义文件（.def）
-
-Shard 定义文件描述一个 shard 包含哪些文件/片段，由外部脚本（如 `examples/astro/gen-def.sh`）生成；`shard make` 消费。
-
-### 分包逻辑
-
-- 单个文件超过 `shard_max_bytes` 时拆分多段；不超时文件保持完整。
-- 文件按顺序累加写入当前 shard 的 .def。
-- 当加入下一个文件（或片段）会使当前 shard 总字节数超过 `shard_max_bytes` 时，关闭当前 shard，创建下一个 shard。
-- 未设置 `shard_max_bytes` 时，所有文件归入一个 shard。
-- shard 文件名用 4 位整数序号：`0000.bin.def`、`0001.bin.def`……
-- 拆分片段在 .def 中用 JSON 格式表示，完整文件用纯路径。
-
-### 文件名约定
-
-```
-<4位序号>.<格式描述>.def
-```
-
-| 示例 | compress | 说明 |
-|------|----------|------|
-| `0000.bin.def` | 无 | 二进制拼接，不压缩 |
-| `0000.tar.def` | 无 | tar 归档，不压缩 |
-| `0001.bin.zst.def` | `zstd`/`xz` | 先拼 .bin 再整体压缩（shard 级） |
-| `0001.tar.zst.def` | `zstd`/`xz` | tar 归档后再整体压缩（shard 级） |
-| `0002.zst.bin.def` | `segment:zstd`/`segment:xz` | 每段先压缩，再拼接（segment 级） |
-| `0002.zst.tar.def` | `segment:zstd`/`segment:xz` | 每段先压缩，再写入 tar（segment 级） |
-
-### 内容格式
-
-首行为元数据注释，后续每行一个 segment：
-
-```
-# dataset_db: /data/datasets/<uid>.db
-# dataset_id: 3
-相对路径/to/file_a.txt
-相对路径/to/file_b.txt
-```
-
-- `# dataset_db: <path>`：`shard make` 打开该 dataset SQLite，读取源目录、format/compress 与输出目录。
-- `# dataset_id: N`：可选；dataset SQLite 内通常只有一行，缺省取第一行。
-- `# arcset_id: N`：旧路径；仅在没有 `# dataset_db` 时使用，新流程不再生成。
-- 后续每行一个相对路径（相对于 `t_dataset.current_path`），完整文件。
-- 一个 shard 不会跨多个 dataset。
-
-### JSON 字段
-
-| 字段 | 类型 | 必填 | 默认 | 说明 |
-|------|------|------|------|------|
-| `path` | string | 是 | - | 文件相对路径 |
-| `offset` | int64 | 否 | 0 | 文件内起始偏移 |
-| `size` | int64 | 否 | 0 | 读取字节数，0=直到文件末尾 |
-
-## 命令参考
-
-环境变量：
-
-- `PACKFS_PG_URL`：arcset 元数据 PostgreSQL DSN。
-- `PACKFS_DATASET_DB_DIR`：dataset SQLite 缺省目录，未设置时 `~/data/packfs/datasets`。
-
-### dataset
+## 数据面：shard
 
 ```sh
-# 扫描源目录并直接生成 DATA shard
-packfs dataset create \
-  --root-dir=/data/source \
-  --db-dir=/data/datasets \
-  --target-root=/data/shards \
-  [--name=astro] [--format=bin] [--compress=zstd] [--shard-max-bytes=1073741824]
+# 打包 dataset 计划中的一个 DATA shard
+packfs shard pack --dataset-db=./dataset.db --dataset-seq=0 \
+  [--output-dir=DIR] [--metadata-out=DIR]
 
-# 只创建 SQLite，DATA shard 由外部 shard make 生成
-packfs dataset create ... --gen-only
-packfs dataset mark-built --dataset-db=/data/datasets/<uid>.db
+# 解包 DATA shard 为原始文件
+packfs shard unpack --dataset-db=./dataset.db [--dataset-seq=N] --target-root=DIR
 
-# 列出目录中的 dataset
-packfs dataset list --db-dir=/data/datasets [--name=astro] [--status=built]
+# 生成 EC / PAD；只写文件与元数据
+packfs shard ec --arcset-id=1 [--group=0 --stripe-seq=0] \
+  [--ec-chunk-size=8MiB] [--metadata-out=DIR]
+packfs shard pad --arcset-id=1 [--group=0 --stripe-seq=0] [--metadata-out=DIR]
 
-# 从 DATA shard 还原文件
-packfs dataset unpack \
-  --dataset-db=/data/datasets/<uid>.db \
-  --target-root=/data/restore \
-  [--source-root=/data/shards]
+# 恢复缺失 shard
+packfs shard recover --arcset-id=1 (--shard-file=00/000D-ds...-0000.bin |
+  --group=0 --stripe-seq=0 --pos=0) [--target=data|ec|all] [--metadata-out=DIR]
+
+# 查询副本绝对路径 / 可用性
+packfs shard path (--dataset-db=./dataset.db | --arcset-id=1) \
+  [--dataset-seq=N] [--partition=P] [--stripe-seq=S] [--pos=P] \
+  [--json|--tsv] [--require-available]
+
+# 在 POSIX 可见目录间复制/迁移
+packfs shard copy (--dataset-db=./dataset.db | --arcset-id=1) \
+  (--dataset-seq=N | --partition=P --stripe-seq=S --pos=P) \
+  --to-kind=global|node [--to-node=IP] --to-root=DIR \
+  [--from-kind=...] [--move] [--metadata-out=DIR]
+
+# 只读校验
+packfs shard verify (--dataset-db=./dataset.db | --arcset-id=1) \
+  [--dataset-seq=N] [--checksum] [--json]
+```
+
+`shard path` / `shard copy` / `shard verify` 指定 `--arcset-id` 时走 PG；否则按 dataset 作用域使用 `--dataset-db`。
+
+## dataset 元数据面
+
+```sh
+# 只创建计划：t_file + t_shard(planned) + t_segment
+packfs dataset create --root-dir=/data/source [--dataset-db=./dataset.db] \
+  [--name=astro] [--shard-root=/data/shards] \
+  [--format=bin] [--compress=zstd] [--shard-max-bytes=1073741824] \
+  [--shard-sort-regex=...] [--shard-sort-index=...]
+
+# 导入 shard pack 的 shards.tsv + replicas.tsv
+packfs dataset import-shard [--dataset-db=./dataset.db] --metadata-dir=DIR
+
+# 构建期副本登记/删除
+packfs dataset add-replica [--dataset-db=./dataset.db] --metadata-dir=DIR
+packfs dataset remove-replica [--dataset-db=./dataset.db] --dataset-seq=N \
+  [--kind=...] [--node=IP] [--root=DIR]
+
+# 全部 packed 后置 built 并冻结 SQLite
+packfs dataset mark-built [--dataset-db=./dataset.db]
+
+# 查询计划 / packed 状态
+packfs dataset list-shards [--dataset-db=./dataset.db] [--state=planned|packed|failed]
+packfs dataset list [--dataset-dir=DIR] [--name=astro] [--status=built]
 ```
 
 | 子命令 | 主要参数 |
 |--------|----------|
-| `create` | `--root-dir`、`--db-dir`、`--target-root`、`--name`、`--format`、`--compress`、`--shard-max-bytes`、`--shard-sort-regex`、`--shard-sort-index`、`--gen-only` |
+| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--shard-sort-regex`、`--shard-sort-index` |
+| `import-shard` | `--dataset-db`、`--metadata-dir` |
+| `add-replica` / `remove-replica` | `--dataset-db`、`--metadata-dir` / `--dataset-seq`、`--kind`、`--node`、`--root` |
 | `mark-built` | `--dataset-db` |
-| `list` | `--db-dir`、`--name`、`--status` |
-| `unpack` | `--dataset-db`、`--target-root`、`--source-root` |
+| `list-shards` | `--dataset-db`、`--state` |
+| `list` | `--dataset-dir`、`--name`、`--status` |
 
-### arcset
+## arcset 元数据面
 
 ```sh
-# 定义 arcset（元数据写 PostgreSQL）
+# 定义 arcset（写 PG）
 packfs arcset create \
   --name=arc1 --target-root=/data/arc1 \
   --ec=8+4 --groups=1 --layout=raid3 \
   --partition-capacity=18TB
 
-# 注册 dataset、布局、EC、校验、导出
-packfs arcset append --id=1 --dataset-db=/data/datasets/<uid>.db
-packfs arcset build-data --id=1
-packfs arcset make-ec --id=1 [--ec-chunk-size=8MiB] [--ec-parallel=1] [--group=0] [--seq=0]
-packfs arcset validate --id=1 --stage=all
-packfs arcset export --id=1 [--target-root=/data/export]
+# 注册 dataset 计划；building 状态也可 append
+packfs arcset append --id=1 [--dataset-db=./dataset.db] [--dataset-key=KEY]
 
-# 扩容、查看与恢复
-packfs arcset expand --id=1 --add-groups=2
+# 登记 DATA placement（不移动文件）
+packfs arcset import-shard --id=1 --dataset-uid=UID --dataset-seq=N
+packfs arcset import-data --id=1 [--dataset-uid=UID]
+
+# 导入 shard ec / shard pad 结果
+packfs arcset import-ec --id=1 --metadata-dir=DIR
+
+# 副本登记/删除
+packfs arcset add-replica --id=1 --metadata-dir=DIR
+packfs arcset remove-replica --id=1 --partition=P --stripe-seq=S --pos=P \
+  [--kind=...] [--node=IP] [--root=DIR]
+
+# 校验、扩容、导出、查询
+packfs arcset validate --id=1 --stage=data|ec|all
+packfs arcset expand --id=1 --add-groups=N
+packfs arcset export --id=1 [--target-root=DIR]
 packfs arcset list [--id=1] [--status=completed]
 packfs arcset show --id=1
-packfs arcset recover --id=1 --shard-file=00/000D-ds3f2a1c9b-0000.tar [--target=all]
 ```
 
 | 子命令 | 主要参数 |
 |--------|----------|
 | `create` | `--name`、`--target-root`、`--ec`、`--groups`、`--layout`、`--partition-width`、`--seq-width`、`--partition-capacity`、`--shard-max-bytes` |
 | `append` | `--id`、`--dataset-db`、`--dataset-key` |
-| `build-data` | `--id`、`--dataset-uid` |
-| `make-ec` | `--id`、`--ec-chunk-size`、`--ec-parallel`、`--group`、`--seq` |
+| `import-shard` | `--id`、`--dataset-uid`、`--dataset-seq`；可选 `--metadata-dir` 导入恢复结果 |
+| `import-data` | `--id`、`--dataset-uid` |
+| `import-ec` | `--id`、`--metadata-dir` |
+| `add-replica` / `remove-replica` | `--id`、`--metadata-dir` / placement 坐标 |
 | `validate` | `--id`、`--stage=data|ec|all` |
 | `expand` | `--id`、`--add-groups` |
-| `recover` | `--id`、`--shard-file`、`--target=data|all`、`--ec-chunk-size` |
 | `export` | `--id`、`--target-root` |
 | `list` | `--id`（列出该 arcset 的 dataset）、`--status` |
 | `show` | `--id` |
 
-### shard
+## fs
 
 ```sh
-# 打包单个 shard；.def 头部含 # dataset_db
-packfs shard make --def-file=/absolute/path/to/0000.bin.def [--output-dir=...]
-
-# 解包单个 shard（tar/iso 自带边界；bin 需要 --arcset-id，旧路径）
-packfs shard unpack --shard-file=/data/0000.tar.zst [--target-root=/data/extracted]
-packfs shard unpack --shard-file=/data/0000.bin --arcset-id=1 --target-root=/data/extracted
-
-# 校验 shard checksum；bin 的 --arcset-id 仍依赖旧全局库
-packfs shard validate --shard-file=/data/0000.bin --arcset-id=1
-```
-
-### fs
-
-```sh
-# dataset 挂载：从目录中的 *.db 自动发现，或显式指定
 packfs fs mount --source-root=/data/datasets --mount-point=/mnt/pk
 packfs fs mount --dataset-db=/data/datasets/<uid>.db --mount-point=/mnt/pk
-
-# arcset 挂载（根目录为 <dataset_key>/）
 packfs fs mount --arcset-id=1 --dataset-db-dir=/data/datasets --mount-point=/mnt/pk
 
 packfs fs list
@@ -204,7 +168,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 - dataset 挂载不依赖 PostgreSQL；arcset 挂载需要 PG。
 - ISO 现有代码保留，但不支持 FUSE 挂载。
 
-### serve
+## serve
 
 ```sh
 packfs serve --addr=:8080 --db-dir=/data/packfs/datasets

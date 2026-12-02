@@ -15,6 +15,7 @@ import (
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/ec"
+	"github.com/ddy2006/packfs/internal/location"
 	"github.com/ddy2006/packfs/internal/shard"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -215,9 +216,24 @@ func CheckArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, opts O
 	if err != nil {
 		return nil, fmt.Errorf("list arcset shards: %w", err)
 	}
+	resolved, err := location.ResolveArcset(ctx, pool, arcsetID, location.Filter{})
+	if err != nil {
+		return nil, err
+	}
+	paths := map[string]location.ShardPath{}
+	for _, sh := range resolved {
+		if sh.Type == "DATA" {
+			paths[fmt.Sprintf("d:%d/%d", sh.DatasetRef, sh.DatasetSeq)] = sh
+		}
+		paths[fsckPlacementKey(sh.GroupNo, sh.StripeSeq, sh.Pos)] = sh
+	}
 	report.Shards = len(rows)
 	for _, row := range rows {
-		path := filepath.Join(a.CurrentPath, row.FilePath)
+		path, reason := fsckPath(paths, row)
+		if path == "" {
+			report.add("missing_shard", row.FilePath, reason)
+			continue
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			report.add("missing_shard", row.FilePath, err.Error())
@@ -305,14 +321,41 @@ func CheckArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, opts O
 		return report.finish(), nil
 	}
 	if m > 0 {
-		if err := checkStripes(a, rows, k, m, opts.EC, report); err != nil {
+		if err := checkStripes(rows, k, m, opts.EC, report, paths); err != nil {
 			return nil, err
 		}
 	}
 	return report.finish(), nil
 }
 
-func checkStripes(a *arcset.Arcset, rows []*arcset.ShardRow, k, m int, verify bool, report *Report) error {
+func fsckPath(paths map[string]location.ShardPath, row *arcset.ShardRow) (string, string) {
+	var key string
+	if row.Type == "DATA" && row.DatasetRef != nil && row.Seq != nil {
+		key = fmt.Sprintf("d:%d/%d", *row.DatasetRef, *row.Seq)
+	} else if row.GroupNo != nil && row.StripeSeq != nil && row.Pos != nil {
+		key = fsckPlacementKey(*row.GroupNo, *row.StripeSeq, *row.Pos)
+	}
+	sh, ok := paths[key]
+	if !ok {
+		return "", "no resolved replica"
+	}
+	for _, r := range sh.Replicas {
+		if r.Available {
+			return r.Path, ""
+		}
+	}
+	if len(sh.Replicas) == 0 {
+		return "", "no replicas"
+	}
+	return "", sh.Replicas[0].Reason
+}
+
+func fsckPlacementKey(group, stripe, pos int) string {
+	return fmt.Sprintf("p:%d/%d/%d", group, stripe, pos)
+}
+
+func checkStripes(rows []*arcset.ShardRow, k, m int, verify bool,
+	report *Report, paths map[string]location.ShardPath) error {
 	type key struct{ group, stripe int }
 	stripes := map[key]map[int]*arcset.ShardRow{}
 	for _, row := range rows {
@@ -372,11 +415,13 @@ func checkStripes(a *arcset.Arcset, rows []*arcset.ShardRow, k, m int, verify bo
 			} else if row.Type == "EC" {
 				typ = 'E'
 			}
-			files[pos] = ec.StreamFile{
-				Path: filepath.Join(a.CurrentPath, row.FilePath),
-				Size: row.FileSize,
-				Type: typ,
+			path, reason := fsckPath(paths, row)
+			if path == "" {
+				report.add("missing_shard", row.FilePath, reason)
+				complete = false
+				break
 			}
+			files[pos] = ec.StreamFile{Path: path, Size: row.FileSize, Type: typ}
 		}
 		if !complete {
 			continue

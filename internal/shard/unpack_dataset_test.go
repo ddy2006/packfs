@@ -28,7 +28,7 @@ func TestUnpackDatasetCrossShardBin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+	result, err := datasetops.CreateBuilt(context.Background(), datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "split-bin",
 		DBDir:         filepath.Join(tmp, "db"),
@@ -74,7 +74,7 @@ func TestTarShardSegmentPointsAtPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+	result, err := datasetops.CreateBuilt(context.Background(), datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "tar-offset",
 		DBDir:         filepath.Join(tmp, "db"),

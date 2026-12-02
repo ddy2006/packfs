@@ -214,6 +214,33 @@ func datasetShards(r *http.Request, info *datasetops.Info) ([]datasetShardRespon
 	return out, nil
 }
 
+func (s *Server) importDatasetShard(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	if err := dataset.ValidateUID(uid); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		MetadataDir string `json:"metadata_dir"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.MetadataDir == "" {
+		writeError(w, http.StatusBadRequest, "metadata_dir is required")
+		return
+	}
+	res, err := datasetops.ImportShard(r.Context(), dataset.DBPath(s.DBDir, uid), req.MetadataDir)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, map[string]any{
+		"dataset_uid": res.DatasetUID, "shards": res.Shards, "replicas": res.Replicas,
+	})
+}
+
 func (s *Server) markDatasetBuilt(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	if err := dataset.ValidateUID(uid); err != nil {

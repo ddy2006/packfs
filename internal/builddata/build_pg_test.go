@@ -31,7 +31,7 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 		}
 	}
 
-	dsResult, err := datasetops.Create(ctx, datasetops.CreateOptions{
+	dsResult, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "builddata-ds",
 		DBDir:         filepath.Join(tmp, "db"),
@@ -93,8 +93,8 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 		t.Fatalf("second build-data changed rows=%d", len(rows))
 	}
 
-	// Simulate a crash after the file moved but before the PG row committed:
-	// delete one DATA row; the retry must restore it from the existing target.
+	// Simulate a crash after the PG row committed: delete one DATA row; the
+	// retry must restore the placement from the dataset replica.
 	var lost *arcset.ShardRow
 	for _, row := range rows {
 		if row.Type == "DATA" {
@@ -121,7 +121,20 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 	if err != nil || restored == nil {
 		t.Fatalf("restored row: %+v err=%v", restored, err)
 	}
-	sum, err := ec.SHA256File(filepath.Join(arcDir, lostPath))
+	replicas, err := store.ListShardReplicas(ctx, restored.ID)
+	if err != nil || len(replicas) == 0 {
+		t.Fatalf("restored replicas: %+v err=%v", replicas, err)
+	}
+	r := replicas[0]
+	root := r.Root
+	if root == "" {
+		root = arcDir
+	}
+	rel := r.RelPath
+	if rel == "" {
+		rel = restored.FilePath
+	}
+	sum, err := ec.SHA256File(filepath.Join(root, rel))
 	if err != nil || sum != lostSum {
 		t.Fatalf("restored checksum=%s err=%v, want %s", sum, err, lostSum)
 	}

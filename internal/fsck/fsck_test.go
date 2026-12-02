@@ -20,7 +20,7 @@ func TestCheckDatasetHealthyAndMissingShard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("hello fsck"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+	result, err := datasetops.CreateBuilt(context.Background(), datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "fsck-ds",
 		DBDir:         filepath.Join(tmp, "db"),

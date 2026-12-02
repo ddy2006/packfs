@@ -20,12 +20,44 @@ type MakeConfig struct {
 	Seq        int    // dataset-local shard seq; -1 = allocate next
 }
 
+// SegmentInfo is the physical placement of one segment inside a packed shard.
+type SegmentInfo struct {
+	Offset     int64
+	Size       int64
+	Csize      int64
+	FileID     int
+	FileOffset int64
+	FileSize   int64
+}
+
+// rawSegmentInfo is the internal per-format accumulator for SegmentInfo.
+type rawSegmentInfo struct {
+	offset     int64
+	size       int64
+	csize      int64
+	fileID     int
+	fileOffset int64
+	fileSize   int64
+}
+
+func makeSegmentInfos(segInfos []rawSegmentInfo) []SegmentInfo {
+	out := make([]SegmentInfo, len(segInfos))
+	for i, si := range segInfos {
+		out[i] = SegmentInfo{
+			Offset: si.offset, Size: si.size, Csize: si.csize,
+			FileID: si.fileID, FileOffset: si.fileOffset, FileSize: si.fileSize,
+		}
+	}
+	return out
+}
+
 // MakeResult holds the result of making a shard.
 type MakeResult struct {
-	Path     string
-	Size     int64
-	Checksum string
-	Segments int
+	Path         string
+	Size         int64
+	Checksum     string
+	Segments     int
+	SegmentInfos []SegmentInfo
 }
 
 // ShardWriter records a dataset-level shard and its segments.
@@ -38,6 +70,11 @@ type ShardWriter interface {
 // legacy SQLite store.
 func MakeShard(ctx context.Context, db *sql.DB, cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult, error) {
 	return MakeShardWithWriter(ctx, db, NewSQLiteStore(db), cfg, segs, outputPath)
+}
+
+// PackShardFile writes one shard file without touching any database.
+func PackShardFile(ctx context.Context, cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult, error) {
+	return MakeShardWithWriter(ctx, nil, nil, cfg, segs, outputPath)
 }
 
 // MakeShardWithWriter creates a single shard file and records it through writer.
@@ -119,6 +156,15 @@ func validateSegmentForFormat(format string, seg SegmentDef, fileSize int64) err
 			format, seg.Size, fileSize)
 	}
 	return nil
+}
+
+// resolveSegmentMeta resolves file ID and size for a segment. A nil DB means
+// the caller already supplied the file ID in the plan (data-plane pack).
+func resolveSegmentMeta(ctx context.Context, db *sql.DB, seg SegmentDef, datasetID int) (int, int64) {
+	if db == nil {
+		return seg.FileID, 0
+	}
+	return resolveSegFileID(ctx, db, seg.Path, datasetID)
 }
 
 // resolveSegFileID queries t_file for the file ID of a segment's relative path.

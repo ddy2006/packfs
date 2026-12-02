@@ -15,6 +15,7 @@ import (
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/shard"
+	"github.com/ddy2006/packfs/internal/shardmeta"
 )
 
 // CreateOptions controls dataset creation.
@@ -22,13 +23,17 @@ type CreateOptions struct {
 	RootDir        string
 	Name           string
 	DBDir          string
-	TargetRoot     string
+	DatasetDB      string // explicit SQLite path; default ./dataset.db in CLI
+	TargetRoot     string // shard output root (--shard-root)
 	Format         string
 	Compress       string
 	ShardMaxBytes  int64
 	ShardSortRegex string
 	ShardSortIndex string
-	GenOnly        bool
+	GroupRegex     string
+	GroupIndex     int
+	GroupSize      int
+	GenOnly        bool // deprecated: create always writes a plan only
 }
 
 // CreateResult is the outcome of dataset creation.
@@ -61,19 +66,31 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if err := shard.ValidateCompress(opts.Compress); err != nil {
 		return nil, err
 	}
-	dbDir := opts.DBDir
-	if dbDir == "" {
-		dbDir = dataset.DefaultDBDir()
-	}
-	if err := os.MkdirAll(dbDir, 0755); err != nil {
-		return nil, fmt.Errorf("create dataset db directory: %w", err)
-	}
-
 	uid, err := dataset.NewUID()
 	if err != nil {
 		return nil, err
 	}
-	sqlitePath := dataset.DBPath(dbDir, uid)
+
+	var sqlitePath string
+	if opts.DatasetDB != "" {
+		sqlitePath, err = filepath.Abs(opts.DatasetDB)
+		if err != nil {
+			return nil, fmt.Errorf("resolve dataset sqlite path: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(sqlitePath), 0755); err != nil {
+			return nil, fmt.Errorf("create dataset sqlite directory: %w", err)
+		}
+	} else {
+		dbDir := opts.DBDir
+		if dbDir == "" {
+			dbDir = dataset.DefaultDBDir()
+		}
+		if err := os.MkdirAll(dbDir, 0755); err != nil {
+			return nil, fmt.Errorf("create dataset db directory: %w", err)
+		}
+		sqlitePath = dataset.DBPath(dbDir, uid)
+	}
+
 	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
 	if err != nil {
 		return nil, fmt.Errorf("open dataset sqlite: %w", err)
@@ -81,6 +98,12 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	defer dsDB.Close()
 
 	store := dataset.NewDatasetStore(dsDB)
+	if existing, err := store.Find(ctx, dataset.Filter{Limit: intPtr(1)}); err != nil {
+		return nil, fmt.Errorf("check dataset sqlite: %w", err)
+	} else if len(existing) > 0 {
+		return nil, fmt.Errorf("dataset sqlite already contains dataset %s (%s)", existing[0].Name, existing[0].UID)
+	}
+
 	name := opts.Name
 	if name == "" {
 		name = filepath.Base(opts.RootDir)
@@ -99,14 +122,11 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 
 	targetRoot := opts.TargetRoot
 	if targetRoot == "" {
-		targetRoot = ds.CurrentPath
+		targetRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
 	}
 	targetRoot, err = filepath.Abs(targetRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve shard root: %w", err)
-	}
-	if err := os.MkdirAll(targetRoot, 0755); err != nil {
-		return nil, fmt.Errorf("create shard root: %w", err)
 	}
 	meta := ds.Metadata
 	if meta == nil {
@@ -122,45 +142,262 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if opts.ShardSortIndex != "" {
 		meta["shard_sort_index"] = opts.ShardSortIndex
 	}
+	if opts.GroupRegex != "" {
+		meta["group_regex"] = opts.GroupRegex
+		meta["group_index"] = opts.GroupIndex
+		meta["group_size"] = opts.GroupSize
+	}
 	if err := store.UpdateMetadata(ctx, ds.ID, meta); err != nil {
 		return nil, fmt.Errorf("update dataset metadata: %w", err)
 	}
 	ds.Metadata = meta
 
-	result := &CreateResult{Dataset: ds, SQLitePath: sqlitePath}
-	if opts.GenOnly {
-		return result, nil
-	}
-	count, err := buildShards(ctx, dsDB, store, ds)
+	count, err := planShards(ctx, dsDB, store, ds, format)
 	if err != nil {
 		return nil, err
 	}
-	result.ShardCount = count
-	return result, nil
+	return &CreateResult{Dataset: ds, SQLitePath: sqlitePath, ShardCount: count}, nil
 }
 
-// BuildShards builds DATA shards for an existing dataset created with
-// --gen-only and marks it built.
-func BuildShards(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, error) {
+// CreateBuilt creates a dataset plan and synchronously packs it. It is
+// intended for tests and legacy synchronous callers.
+func CreateBuilt(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
+	res, err := Create(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := BuildAll(ctx, res.SQLitePath); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// BuildAll packs every planned shard, imports its metadata, and marks the
+// dataset built. It is the synchronous convenience path; distributed builds
+// call shard pack / dataset import-shard individually.
+func BuildAll(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, error) {
 	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
 	if err != nil {
 		return nil, 0, fmt.Errorf("open dataset sqlite: %w", err)
+	}
+	store := dataset.NewDatasetStore(dsDB)
+	ds, err := FindSingle(ctx, store)
+	if err != nil {
+		dsDB.Close()
+		return nil, 0, err
+	}
+	shardStore := shard.NewDatasetStore(dsDB)
+	shards, err := shardStore.FindByDataset(ctx, ds.ID)
+	if err != nil {
+		dsDB.Close()
+		return nil, 0, err
+	}
+	count := 0
+	for _, sh := range shards {
+		if sh.State == "packed" {
+			count++
+			continue
+		}
+		res, err := shard.PackOne(ctx, shard.PackOneOptions{
+			DB: dsDB, DatasetDBPath: sqlitePath, DatasetID: ds.ID, Seq: sh.Seq,
+		})
+		if err != nil {
+			dsDB.Close()
+			return nil, 0, err
+		}
+		if err := shardStore.MarkPacked(ctx, sh.ID, res.FileSize, res.SHA256); err != nil {
+			dsDB.Close()
+			return nil, 0, err
+		}
+		segs := make([]*shard.Segment, 0, len(res.Segments))
+		for _, s := range res.Segments {
+			segs = append(segs, &shard.Segment{
+				Offset: s.Offset, Size: s.Size, Csize: s.Csize,
+				File: s.FileID, FileOffset: s.FileOffset, FileSize: s.FileSize,
+			})
+		}
+		if err := shardStore.UpdateSegmentPlacements(ctx, sh.ID, segs); err != nil {
+			dsDB.Close()
+			return nil, 0, err
+		}
+		for _, rec := range res.Replicas {
+			if err := shardStore.UpsertReplica(ctx, &shard.Replica{
+				ShardID: sh.ID, Kind: rec.Kind, NodeIP: rec.NodeIP, Root: rec.Root,
+				RelPath: rec.RelPath, State: rec.State, Priority: rec.Priority,
+			}); err != nil {
+				dsDB.Close()
+				return nil, 0, err
+			}
+		}
+		count++
+	}
+	dsDB.Close()
+	return MarkBuilt(ctx, sqlitePath)
+}
+
+// BuildShards builds DATA shards for an existing planned dataset and marks it built.
+func BuildShards(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, error) {
+	return BuildAll(ctx, sqlitePath)
+}
+
+// ImportResult summarizes one dataset import-shard call.
+type ImportResult struct {
+	DatasetUID string
+	Shards     int
+	Replicas   int
+}
+
+// ImportShard consumes shards.tsv/replicas.tsv and updates dataset SQLite.
+func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportResult, error) {
+	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
+	if err != nil {
+		return nil, fmt.Errorf("open dataset sqlite: %w", err)
 	}
 	defer dsDB.Close()
 
 	store := dataset.NewDatasetStore(dsDB)
 	ds, err := FindSingle(ctx, store)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	if ds.Status == "built" {
-		return nil, 0, fmt.Errorf("dataset is already built")
-	}
-	count, err := buildShards(ctx, dsDB, store, ds)
+	shards, replicas, err := shardmeta.ReadDataset(metadataDir)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return ds, count, nil
+	if len(shards) == 0 {
+		return nil, fmt.Errorf("metadata contains no shard rows")
+	}
+
+	shardStore := shard.NewDatasetStore(dsDB)
+	result := &ImportResult{DatasetUID: ds.UID}
+	for _, rec := range shards {
+		if rec.DatasetUID != "" && rec.DatasetUID != ds.UID {
+			return nil, fmt.Errorf("metadata belongs to dataset %s, not %s", rec.DatasetUID, ds.UID)
+		}
+		if rec.Type != "" && rec.Type != "DATA" {
+			return nil, fmt.Errorf("dataset import-shard only accepts DATA shards, got %s", rec.Type)
+		}
+		sh, err := shardStore.FindBySeq(ctx, ds.ID, rec.DatasetSeq)
+		if err != nil {
+			return nil, err
+		}
+		if err := shardStore.MarkPacked(ctx, sh.ID, rec.FileSize, rec.SHA256); err != nil {
+			return nil, err
+		}
+		if len(rec.Segments) > 0 {
+			segs := make([]*shard.Segment, 0, len(rec.Segments))
+			for _, s := range rec.Segments {
+				segs = append(segs, &shard.Segment{
+					Offset: s.Offset, Size: s.Size, Csize: s.Csize,
+					File: s.FileID, FileOffset: s.FileOffset, FileSize: s.FileSize,
+				})
+			}
+			if err := shardStore.UpdateSegmentPlacements(ctx, sh.ID, segs); err != nil {
+				return nil, err
+			}
+		}
+		result.Shards++
+	}
+
+	for _, rec := range replicas {
+		if rec.DatasetUID != "" && rec.DatasetUID != ds.UID {
+			return nil, fmt.Errorf("metadata belongs to dataset %s, not %s", rec.DatasetUID, ds.UID)
+		}
+		sh, err := shardStore.FindBySeq(ctx, ds.ID, rec.DatasetSeq)
+		if err != nil {
+			return nil, err
+		}
+		if err := shardStore.UpsertReplica(ctx, &shard.Replica{
+			ShardID: sh.ID, Kind: rec.Kind, NodeIP: rec.NodeIP, Root: rec.Root,
+			RelPath: rec.RelPath, State: rec.State, Priority: rec.Priority,
+		}); err != nil {
+			return nil, err
+		}
+		result.Replicas++
+	}
+	return result, nil
+}
+
+// AddReplica registers replicas from a replicas.tsv directory.
+func AddReplica(ctx context.Context, sqlitePath, metadataDir string) (int, error) {
+	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
+	if err != nil {
+		return 0, fmt.Errorf("open dataset sqlite: %w", err)
+	}
+	defer dsDB.Close()
+	store := dataset.NewDatasetStore(dsDB)
+	ds, err := FindSingle(ctx, store)
+	if err != nil {
+		return 0, err
+	}
+	replicas, err := shardmeta.ReadDatasetReplicas(metadataDir)
+	if err != nil {
+		return 0, err
+	}
+	shardStore := shard.NewDatasetStore(dsDB)
+	for _, rec := range replicas {
+		if rec.DatasetUID != "" && rec.DatasetUID != ds.UID {
+			return 0, fmt.Errorf("metadata belongs to dataset %s, not %s", rec.DatasetUID, ds.UID)
+		}
+		sh, err := shardStore.FindBySeq(ctx, ds.ID, rec.DatasetSeq)
+		if err != nil {
+			return 0, err
+		}
+		if err := shardStore.UpsertReplica(ctx, &shard.Replica{
+			ShardID: sh.ID, Kind: rec.Kind, NodeIP: rec.NodeIP, Root: rec.Root,
+			RelPath: rec.RelPath, State: rec.State, Priority: rec.Priority,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(replicas), nil
+}
+
+// RemoveReplica deletes replicas matching the given key.
+func RemoveReplica(ctx context.Context, sqlitePath string, seq int, kind, nodeIP, root string) (int64, error) {
+	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
+	if err != nil {
+		return 0, fmt.Errorf("open dataset sqlite: %w", err)
+	}
+	defer dsDB.Close()
+	store := dataset.NewDatasetStore(dsDB)
+	ds, err := FindSingle(ctx, store)
+	if err != nil {
+		return 0, err
+	}
+	sh, err := shard.NewDatasetStore(dsDB).FindBySeq(ctx, ds.ID, seq)
+	if err != nil {
+		return 0, err
+	}
+	return shard.NewDatasetStore(dsDB).DeleteReplicas(ctx, sh.ID, kind, nodeIP, root)
+}
+
+// ListShards returns dataset shards, optionally filtered by state.
+func ListShards(ctx context.Context, sqlitePath, state string) ([]*shard.Shard, error) {
+	dsDB, err := db.OpenDatasetSQLite(sqlitePath, true)
+	if err != nil {
+		return nil, fmt.Errorf("open dataset sqlite: %w", err)
+	}
+	defer dsDB.Close()
+	store := dataset.NewDatasetStore(dsDB)
+	ds, err := FindSingle(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	shards, err := shard.NewDatasetStore(dsDB).FindByDataset(ctx, ds.ID)
+	if err != nil {
+		return nil, err
+	}
+	if state == "" {
+		return shards, nil
+	}
+	out := make([]*shard.Shard, 0, len(shards))
+	for _, sh := range shards {
+		if sh.State == state {
+			out = append(out, sh)
+		}
+	}
+	return out, nil
 }
 
 // MarkBuilt validates all DATA shards and sets status=built.
@@ -176,6 +413,9 @@ func MarkBuilt(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, e
 	if err != nil {
 		return nil, 0, err
 	}
+	if ds.Status == "built" {
+		return ds, 0, nil
+	}
 	shardStore := shard.NewDatasetStore(dsDB)
 	shards, err := shardStore.FindByDataset(ctx, ds.ID)
 	if err != nil {
@@ -189,7 +429,30 @@ func MarkBuilt(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, e
 		root = ds.CurrentPath
 	}
 	for _, sh := range shards {
-		sum, err := ec.SHA256File(filepath.Join(root, sh.FilePath))
+		if sh.State != "packed" {
+			return nil, 0, fmt.Errorf("shard %d is %s, want packed", sh.Seq, sh.State)
+		}
+		path := ""
+		replicas, _ := shardStore.ListReplicas(ctx, sh.ID)
+		for _, r := range replicas {
+			rroot := r.Root
+			if rroot == "" {
+				rroot = root
+			}
+			rel := r.RelPath
+			if rel == "" {
+				rel = sh.FilePath
+			}
+			p := filepath.Join(rroot, rel)
+			if _, err := os.Stat(p); err == nil {
+				path = p
+				break
+			}
+		}
+		if path == "" {
+			path = filepath.Join(root, sh.FilePath)
+		}
+		sum, err := ec.SHA256File(path)
 		if err != nil {
 			return nil, 0, fmt.Errorf("validate shard %s: %w", sh.FilePath, err)
 		}
@@ -206,6 +469,12 @@ func MarkBuilt(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, e
 	}
 	if err := store.UpdateStatus(ctx, ds.ID, "built"); err != nil {
 		return nil, 0, fmt.Errorf("mark dataset built: %w", err)
+	}
+	if err := dsDB.Close(); err != nil {
+		return nil, 0, fmt.Errorf("close dataset sqlite: %w", err)
+	}
+	if err := os.Chmod(sqlitePath, 0444); err != nil {
+		return nil, 0, fmt.Errorf("freeze dataset sqlite: %w", err)
 	}
 	ds.Status = "built"
 	return ds, len(shards), nil
@@ -291,47 +560,57 @@ func FindSingle(ctx context.Context, store *dataset.DatasetStore) (*dataset.Data
 	return all[0], nil
 }
 
-func buildShards(ctx context.Context, dsDB *sql.DB, store *dataset.DatasetStore, ds *dataset.Dataset) (int, error) {
-	root := metaString(ds.Metadata, "shard_root")
-	if root == "" {
-		root = ds.CurrentPath
-	}
-	format := metaString(ds.Metadata, "format")
-	if format == "" {
-		format = "bin"
-	}
-	compress := metaString(ds.Metadata, "compress")
-	shardMaxBytes := metaInt64(ds.Metadata, "shard_max_bytes")
-
+// planShards writes the grouping plan into t_shard/t_segment without packing.
+func planShards(ctx context.Context, dsDB *sql.DB, store *dataset.DatasetStore,
+	ds *dataset.Dataset, format string) (int, error) {
 	files, err := store.ListFiles(ctx, ds.ID)
 	if err != nil {
 		return 0, fmt.Errorf("list dataset files: %w", err)
 	}
-	defs := dataset.GenerateShardDefsForFormat(files, shardMaxBytes, ds.ID, format)
+	shardMaxBytes := metaInt64(ds.Metadata, "shard_max_bytes")
+	groupRegex := metaString(ds.Metadata, "group_regex")
+	var defs []dataset.ShardDef
+	if groupRegex != "" {
+		defs, err = dataset.GenerateShardDefsGrouped(files, shardMaxBytes, ds.ID, format,
+			groupRegex, int(metaInt64(ds.Metadata, "group_index")), int(metaInt64(ds.Metadata, "group_size")))
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		defs = dataset.GenerateShardDefsForFormat(files, shardMaxBytes, ds.ID, format)
+	}
+	fileIDs, err := store.FileIDsByPath(ctx, ds.ID)
+	if err != nil {
+		return 0, fmt.Errorf("resolve file ids: %w", err)
+	}
+
 	shardStore := shard.NewDatasetStore(dsDB)
 	for _, def := range defs {
-		outName := fmt.Sprintf("%04d.%s", def.Seq, format)
-		outPath := filepath.Join(root, outName)
-		cfg := shard.MakeConfig{
-			Format:     format,
-			Compress:   compress,
-			SourceRoot: ds.CurrentPath,
-			DatasetID:  ds.ID,
-			Seq:        def.Seq,
+		logicalPath := fmt.Sprintf("%04d.%s", def.Seq, format)
+		sh := &shard.Shard{
+			Seq:      def.Seq,
+			FilePath: logicalPath,
+			State:    "planned",
+			Type:     "DATA",
+			Dataset:  sql.NullInt64{Int64: int64(ds.ID), Valid: true},
 		}
-		segs := make([]shard.SegmentDef, len(def.Segments))
-		for i, seg := range def.Segments {
-			segs[i] = shard.SegmentDef{
-				Path:   seg.FilePath,
-				Offset: seg.FileOffset,
-				Size:   seg.SegmentSize,
-				FileID: seg.FileID,
-			}
+		if err := shardStore.CreateShard(ctx, sh); err != nil {
+			return 0, fmt.Errorf("plan shard %d: %w", def.Seq, err)
 		}
-		if _, err := shard.MakeShardWithWriter(ctx, dsDB, shardStore, cfg, segs, outPath); err != nil {
-			return 0, fmt.Errorf("make shard %d: %w", def.Seq, err)
+		segs := make([]*shard.Segment, 0, len(def.Segments))
+		for _, seg := range def.Segments {
+			segs = append(segs, &shard.Segment{
+				Size:       seg.SegmentSize,
+				File:       fileIDs[seg.FilePath],
+				FileOffset: seg.FileOffset,
+				FileSize:   seg.FileSize,
+			})
+		}
+		if err := shardStore.ReplaceSegments(ctx, sh.ID, segs); err != nil {
+			return 0, fmt.Errorf("plan segments for shard %d: %w", def.Seq, err)
 		}
 	}
+
 	if ds.Metadata == nil {
 		ds.Metadata = map[string]any{}
 	}
@@ -339,12 +618,10 @@ func buildShards(ctx context.Context, dsDB *sql.DB, store *dataset.DatasetStore,
 	if err := store.UpdateMetadata(ctx, ds.ID, ds.Metadata); err != nil {
 		return 0, fmt.Errorf("update shard_count: %w", err)
 	}
-	if err := store.UpdateStatus(ctx, ds.ID, "built"); err != nil {
-		return 0, fmt.Errorf("mark dataset built: %w", err)
-	}
-	ds.Status = "built"
 	return len(defs), nil
 }
+
+func intPtr(v int) *int { return &v }
 
 func metaString(m map[string]any, key string) string {
 	if m == nil {

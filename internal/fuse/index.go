@@ -57,7 +57,7 @@ func BuildIndex(ctx context.Context, db *sql.DB, opts MountOptions) (*Index, err
 
 	query := `
 		SELECT f.file_path, f.file_size,
-		       COALESCE(s.file_path, '') AS shard_rel,
+		       COALESCE(s.logical_path, '') AS shard_rel,
 		       COALESCE(seg.offset, 0), COALESCE(seg.size, 0), COALESCE(seg.csize, 0),
 		       COALESCE(seg.file_offset, 0)
 		FROM t_file f

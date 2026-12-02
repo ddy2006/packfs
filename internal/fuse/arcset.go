@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/db"
+	"github.com/ddy2006/packfs/internal/location"
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -45,23 +47,33 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 	if err != nil {
 		return nil, err
 	}
-	shards, err := store.ListShards(ctx, arcsetID)
+	dataFile := map[string]string{}
+	resolved, err := location.ResolveArcset(ctx, pool, arcsetID, location.Filter{Type: "DATA"})
 	if err != nil {
 		return nil, err
 	}
-	dataPath := map[string]string{}
-	for _, sh := range shards {
-		if sh.Type != "DATA" || sh.DatasetRef == nil || sh.Seq == nil {
-			continue
+	for _, sh := range resolved {
+		key := fmt.Sprintf("%d/%d", sh.DatasetRef, sh.DatasetSeq)
+		for _, r := range sh.Replicas {
+			if r.Available {
+				dataFile[key] = r.Path
+				break
+			}
 		}
-		dataPath[fmt.Sprintf("%d/%d", *sh.DatasetRef, *sh.Seq)] = sh.FilePath
 	}
 
 	idx := &Index{Files: map[string][]SegmentLoc{}, Format: format, Compress: compress}
 	for _, rel := range relations {
 		sqlitePath := rel.SQLitePath
 		if opts.DatasetDBDir != "" {
-			sqlitePath = filepath.Join(opts.DatasetDBDir, rel.UID+".db")
+			perUID := filepath.Join(opts.DatasetDBDir, rel.UID+".db")
+			if _, err := os.Stat(perUID); err == nil {
+				sqlitePath = perUID
+			} else if single := filepath.Join(opts.DatasetDBDir, "dataset.db"); fileExists(single) {
+				sqlitePath = single
+			} else {
+				sqlitePath = perUID
+			}
 		}
 		dsDB, err := db.OpenDatasetSQLite(sqlitePath, true)
 		if err != nil {
@@ -89,10 +101,14 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 				return nil, err
 			}
 		}
+		dsRoot, _ := ds.Metadata["shard_root"].(string)
+		if dsRoot == "" {
+			dsRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
+		}
 		rows, err := dsDB.QueryContext(ctx, `
 			SELECT f.file_path, f.file_size, COALESCE(seg.offset,0),
 			       COALESCE(seg.size,0), COALESCE(seg.csize,0),
-			       COALESCE(seg.file_offset,0), s.seq
+			       COALESCE(seg.file_offset,0), s.seq, s.logical_path
 			FROM t_file f
 			JOIN t_segment seg ON seg.file = f.id
 			JOIN t_shard s ON s.id = seg.shard
@@ -103,10 +119,10 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 			return nil, fmt.Errorf("query dataset %s: %w", rel.UID, err)
 		}
 		for rows.Next() {
-			var fp string
+			var fp, dsLogicalPath string
 			var fileSize, offset, size, csize, fileOffset int64
 			var seq int
-			if err := rows.Scan(&fp, &fileSize, &offset, &size, &csize, &fileOffset, &seq); err != nil {
+			if err := rows.Scan(&fp, &fileSize, &offset, &size, &csize, &fileOffset, &seq, &dsLogicalPath); err != nil {
 				rows.Close()
 				dsDB.Close()
 				return nil, err
@@ -116,10 +132,10 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 				dsDB.Close()
 				return nil, err
 			}
-			relPath := dataPath[fmt.Sprintf("%d/%d", rel.DatasetRef, seq)]
-			shardPath := ""
-			if relPath != "" {
-				shardPath = filepath.Join(a.CurrentPath, relPath)
+			key := fmt.Sprintf("%d/%d", rel.DatasetRef, seq)
+			shardPath := dataFile[key]
+			if shardPath == "" {
+				shardPath = filepath.Join(dsRoot, dsLogicalPath)
 			}
 			virtual := filepath.ToSlash(filepath.Join(rel.DatasetKey, fp))
 			idx.Files[virtual] = append(idx.Files[virtual], SegmentLoc{
@@ -156,6 +172,11 @@ func findDataset(ctx context.Context, db *sql.DB) (*dataset.Dataset, error) {
 		return nil, fmt.Errorf("dataset sqlite has no dataset")
 	}
 	return all[0], nil
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // MountArcset mounts an arcset read-only. Root children are dataset_key dirs.

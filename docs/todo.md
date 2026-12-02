@@ -3,17 +3,19 @@
 > 本文保留 2026-10-23 ~ 2026-10-29 的实施记录，部分命令/API 已废弃。
 > 当前实现状态与后续缺口见 [design/README.md](design/README.md)；API 见 [design/api-webui.md](design/api-webui.md)。
 
-## 2026-12 目标设计（待实施）
+## 2026-12 目标设计（实施进度）
 
-1. dataset SQLite schema：`logical_path`、`t_shard.state`、`t_shard_replica`。
-2. `dataset create` 计划化：写 `t_file` + `t_shard(planned)` + `t_segment`；默认 `./dataset.db`。
-3. `shard pack` + `dataset import-shard` + `dataset mark-built`。
-4. PG schema：`logical_path`、`t_shard_replica`、放置唯一约束。
-5. `arcset append` 允许 `building`、不冻结；`arcset import-shard`/`import-data` 只写 placement。
-6. `shard path`、`shard copy`、`shard verify`；副本元数据入库。
-7. `shard ec`/`shard pad` + `arcset import-ec`；PAD 最后补齐。
-8. `shard recover` 与元数据导入拆分。
-9. 删除旧命令；更新 `examples/astro/`、WebUI/API 和代码文档。
+| # | 内容 | 状态 |
+|---|------|------|
+| 1 | dataset SQLite schema：`logical_path`、`t_shard.state`、`t_shard_replica` | ✅ 完成 |
+| 2 | `dataset create` 计划化：写 `t_file` + `t_shard(planned)` + `t_segment`；默认 `./dataset.db` | ✅ 完成 |
+| 3 | `shard pack` + `dataset import-shard` + `dataset mark-built` | ✅ 完成 |
+| 4 | PG schema：`logical_path`、`t_shard_replica`、放置唯一约束 | ✅ 完成 |
+| 5 | `arcset append` 允许 `building`、不冻结；`arcset import-shard`/`import-data` 只写 placement | ✅ 完成 |
+| 6 | `shard path`、`shard copy`、`shard verify`；副本元数据入库 | ✅ 完成 |
+| 7 | `shard ec`/`shard pad` + `arcset import-ec`；PAD 最后补齐 | ✅ 完成 |
+| 8 | `shard recover` 与元数据导入拆分 | ✅ 完成 |
+| 9 | 删除旧命令；更新 `examples/astro/`、WebUI/API 和代码文档 | ⏳ 旧 CLI 已删、API 新端点已加；`examples/astro` 已迁移并通过全流程验收；WebUI 待迁移 |
 
 ## 实施计划进度
 

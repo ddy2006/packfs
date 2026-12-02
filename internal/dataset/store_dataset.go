@@ -183,6 +183,26 @@ func (s *DatasetStore) CountFiles(ctx context.Context, datasetID int) (int, erro
 	return count, errors.WrapE(err, "count files", "dataset_id", datasetID)
 }
 
+// FileIDsByPath returns t_file.id keyed by relative file path.
+func (s *DatasetStore) FileIDsByPath(ctx context.Context, datasetID int) (map[string]int, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, file_path FROM t_file WHERE dataset = ?`, datasetID)
+	if err != nil {
+		return nil, errors.WrapE(err, "list file ids", "dataset_id", datasetID)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id int
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return nil, errors.WrapE(err, "scan file id")
+		}
+		out[path] = id
+	}
+	return out, rows.Err()
+}
+
 func (s *DatasetStore) scanOne(row *sql.Row) (*Dataset, error) {
 	ds := &Dataset{}
 	var metadata []byte
