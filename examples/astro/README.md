@@ -1,5 +1,7 @@
 # SKA 天文数据打包示例
 
+> 2026-12 目标设计：本文脚本仍按旧 CLI（`shard make`、`dataset unpack`、`arcset make-ec` 等）描述；待按数据面/元数据面命令改造，目标见 `docs/design/commands-db.md`。
+
 ## 数据特征
 
 - dataset: 1177938016

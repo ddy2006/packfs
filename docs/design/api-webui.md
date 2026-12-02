@@ -1,5 +1,7 @@
 # API / WebUI
 
+> 2026-12 目标设计：API/WebUI 将按数据面/元数据面命令调整；当前端点仍对应旧 CLI。目标命令见 [commands-db.md](commands-db.md)。
+
 ## 现状（2026-11-14）
 
 - `internal/api` 已切到 dataset SQLite + PostgreSQL；`packfs serve --db-dir=...` 启动。
@@ -25,9 +27,9 @@
 | GET | `/api/shards?arcset_id=...` | PG shard 列表 |
 | GET / POST | `/api/arcsets` | arcset 列表 / 创建 |
 | GET | `/api/arcsets/{id}` | arcset 详情 + dataset relation |
-| POST | `/api/arcsets/{id}/append` | 注册 dataset、冻结 SQLite |
-| POST | `/api/arcsets/{id}/build-data` | 排序并放置 DATA shard |
-| POST | `/api/arcsets/{id}/make-ec` | 生成/重算 EC + PAD |
+| POST | `/api/arcsets/{id}/append` | 注册 dataset（当前实现会冻结；目标不冻结） |
+| POST | `/api/arcsets/{id}/build-data` | 排序并放置 DATA shard（当前实现移动文件） |
+| POST | `/api/arcsets/{id}/make-ec` | 生成/重算 EC + PAD（当前实现直接写库） |
 | POST | `/api/arcsets/{id}/validate` | `stage=data|ec|all` |
 | POST | `/api/arcsets/{id}/expand` | 增加 `group_count` |
 | POST | `/api/arcsets/{id}/recover` | 恢复丢失 shard |
@@ -49,6 +51,24 @@ WebUI 旧路径 `/api/ec/plan/{id}`、`/api/ec/encode/{id}`、`/api/ec/recover/{
 - `arcset rebuild`（首版不实现）。
 - FUSE 挂载/卸载 API；挂载仍用 CLI，API 只提供本机挂载列表和 fsck。
 - 异步任务/轮询；长操作同步阻塞。
+
+## 目标 API（2026-12，待实现）
+
+| 方法 | 路由 | 说明 |
+|------|------|------|
+| POST | `/api/datasets` | 只创建计划（`t_file` + `t_shard(planned)` + `t_segment`） |
+| GET | `/api/datasets/{uid}/shards?state=planned|packed` | 查询计划/packed 状态 |
+| POST | `/api/datasets/{uid}/import-shard` | 导入 `shards.tsv` / `replicas.tsv` |
+| POST | `/api/datasets/{uid}/add-replica` / `remove-replica` | 构建期副本登记/删除 |
+| POST | `/api/datasets/{uid}/mark-built` | 校验并冻结 dataset |
+| POST | `/api/arcsets/{id}/append` | 注册 dataset，不冻结 |
+| POST | `/api/arcsets/{id}/import-shard` | 逐 shard 登记 DATA placement |
+| POST | `/api/arcsets/{id}/import-data` | 批量对账/补漏 |
+| POST | `/api/arcsets/{id}/import-ec` | 导入 EC/PAD 元数据 |
+| POST | `/api/arcsets/{id}/add-replica` / `remove-replica` | 交接后副本登记/删除 |
+| POST | `/api/arcsets/{id}/validate` | 校验并更新 health/status |
+
+`shard pack`/`shard ec`/`shard pad`/`shard copy` 是数据面命令，由 worker/CLI 执行，不通过 WebUI 同步调用；WebUI 只展示任务与元数据状态。
 
 ## WebUI
 

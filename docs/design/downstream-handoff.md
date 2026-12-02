@@ -2,6 +2,8 @@
 
 > packfs 只知道“下游存储系统”，不出现下游产品名。
 > 术语见 [glossary.md](glossary.md)：partition group / partition / stripe，不使用 tape group 等下游概念。
+>
+> 2026-12 起，固定目录、副本与定位以 [shard-location.md](shard-location.md) 为准；命名契约仍以本文为准。§3/§4 中重复或冲突的条目待收敛。
 
 ## 1. 职责边界
 
@@ -71,11 +73,11 @@ data shard 文件名不受限制：标准序号（`0000.tar`）或用户脚本�
 
 ## 4. 文件进入 arcset
 
-- 单次 dataset→arcset 使用**移动**；packfs 每次只处理一个 arcset。
+- dataset→arcset 只写 placement/replica 元数据，不移动文件；使用 `arcset import-shard`（逐 shard）或 `arcset import-data`（批量）。
+- 数据拷贝由 `shard copy`（仅 POSIX 可见目录）或下游完成；object/offline 和无共享挂载的远程节点由下游负责。
 - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
-- 不记录 relation 的 absorbed 状态；DATA shard 全部存在即表示已移入 arcset。
-- 首次 append 注册后，dataset SQLite 冻结；之后只读。
-- lazy 路径：`shard make --arcset-id` 直接输出到 partition 目录，并按 `<seq>D-<dataset_key>-<原名>` 命名。
+- 不记录 relation 的 absorbed 状态；arcset `t_shard` 中 DATA 行存在即表示该 shard 已导入。
+- dataset SQLite 在 `dataset mark-built` 时冻结；`arcset append` 不冻结。
 
 ## 5. arcset.json（最小字段）
 
@@ -109,7 +111,7 @@ data shard 文件名不受限制：标准序号（`0000.tar`）或用户脚本�
     "uid": "...",
     "key": "ds3f2a1c9b",
     "name": "...",
-    "sqlite_path": "/data/datasets/<uid>.db",
+    "sqlite_path": "/data/packfs/datasets/<key>/dataset.db",
     "shard_count": 0,
     "shard_sort_regex": "^ch(\\d+)_(\\d+)\\.tar$",
     "shard_sort_index": "1,2"

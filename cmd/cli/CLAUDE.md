@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code when working in `cmd/cli/`.
 
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令将移除。目标命令见 `docs/design/commands-db.md`。本文当前仍描述已实现代码；实现切换时同步更新。
+
 ## 架构
 
 三层分离，`main.go` 不包含业务逻辑：
@@ -41,39 +43,47 @@ func subCmd1() *cobra.Command {
 ## 参数命名
 
 - 目录路径：`--source-root` / `--target-root`
-- 单文件：`--shard-file`、`--def-file`、`--ec-shard-file`
+- 单文件/定位：`--shard-file`、`--dataset-seq`、`--stripe-seq`、`--partition`、`--pos`
 - 标识：`--name`、`--id`、`--dataset-db`、`--arcset-id`、`--dataset-uid`
 
-## Shard 定义文件（.def）
+## 分组计划
 
-文件名：`<id>[.<compress>].<format>.def`（如 `0001.bin.def`）
+不再使用 `.def`。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。自定义分组通过 `dataset create` 参数或一次性导入结果实现。
 
-文件内容每行一个 segment：
-- 不以 `{` 开头 → 相对路径（完整文件）
-- 以 `{` 开头 → JSON 行 `{"path":"...","offset":0,"size":1024}`
-- 注释头 `# dataset_db: <sqlite_path>` 是 `shard make` 打开 dataset SQLite 的入口。
-
-生成：外部脚本 / `gen-def.sh`，消费：`shard make --def-file=...`。解析逻辑在 `internal/shard/def.go`。
-
-## 当前新命令
+## 目标命令（待实现）
 
 ```sh
-packfs dataset create --root-dir=... --db-dir=... --target-root=... [--gen-only]
-packfs dataset mark-built --dataset-db=...
-packfs dataset unpack --dataset-db=... --target-root=...
-packfs dataset list [--db-dir=...] [--name=...] [--status=building|built]
-packfs shard make --def-file=... [--output-dir=...]
+# 数据面，不写库
+packfs shard pack --dataset-db=./dataset.db --dataset-seq=N --metadata-out=...
+packfs shard unpack --dataset-db=./dataset.db --target-root=...
+packfs shard ec --arcset-id=... [--group=... --stripe-seq=...] --metadata-out=...
+packfs shard pad --arcset-id=... [--group=... --stripe-seq=...] --metadata-out=...
+packfs shard recover --arcset-id=... [--target=data|ec|all]
+packfs shard copy --dataset-db=... | --arcset-id=...
+packfs shard verify --dataset-db=... | --arcset-id=...
+packfs shard path --dataset-db=... | --arcset-id=...
 
+# dataset 元数据面
+packfs dataset create --root-dir=... [--dataset-db=./dataset.db]
+packfs dataset import-shard --dataset-db=... --metadata-dir=...
+packfs dataset add-replica / remove-replica --dataset-db=...
+packfs dataset mark-built --dataset-db=...
+packfs dataset list-shards --dataset-db=... [--state=planned|packed]
+packfs dataset list [--dataset-dir=...]
+
+# arcset 元数据面
 packfs arcset create --name=... --target-root=... --ec=... --partition-capacity=...
-packfs arcset append --id=... --dataset-db=...
-packfs arcset build-data --id=...
-packfs arcset make-ec --id=... [--ec-parallel=1]
+packfs arcset append --id=... [--dataset-db=./dataset.db]
+packfs arcset import-shard --id=... --dataset-uid=... --dataset-seq=N
+packfs arcset import-data --id=... [--dataset-uid=...]
+packfs arcset import-ec --id=... --metadata-dir=...
+packfs arcset add-replica / remove-replica --id=...
 packfs arcset validate --id=... --stage=all
 packfs arcset expand --id=... --add-groups=N
-packfs arcset recover --id=... --shard-file=...
 packfs arcset export --id=...
 packfs arcset show --id=...
 
+# 挂载与 WebUI 保持
 packfs fs mount --source-root=... | --dataset-db=... | --arcset-id=...
 packfs fs mount --arcset-id=... --dataset-db-dir=...
 packfs fs list [--json]
@@ -83,6 +93,4 @@ packfs fs fsck --dataset-db=... | --arcset-id=... [--dataset-db-dir=...] [--chec
 packfs serve --addr=:8080 --db-dir=/data/packfs/datasets
 ```
 
-挂载不写数据库；`fs list` / `fs umount` 以本机 OS 挂载表为准。ISO 保留现有代码，但不支持 FUSE 挂载。
-
-旧 `dataset validate/finalize`、`arcset rebuild`、`shard make-ec/recover` 已从命令树移除。`shard validate` 的 bin 路径仍依赖旧全局库，待 API 迁移时处理。
+`--dataset-db` 缺省为当前目录的 `./dataset.db`。数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。

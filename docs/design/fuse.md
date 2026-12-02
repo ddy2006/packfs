@@ -5,6 +5,8 @@
 > 范围：`packfs fs mount/umount/list/fsck` 与只读 FUSE。
 > 非目标：ISO 新功能、下游介质、介质写入、外部流水线、跨节点文件同步。
 > 存储基础：[storage-architecture.md](storage-architecture.md)；arcset 生命周期：[arcset-lifecycle.md](arcset-lifecycle.md)。
+>
+> 2026-12 目标设计：shard 定位改为 `t_shard_replica`（global/node/object/offline），dataset 挂载可回退 PG；本文已按副本模型更新关键段落，剩余实现细节待代码切换。见 [shard-location.md](shard-location.md)。
 
 ## 1. 现状
 
@@ -37,7 +39,7 @@
 | F5 | P0 | ISO segment 没有记录 offset | `internal/shard/make_iso.go` |
 | F6 | P0 | `Open` 不检查 shard 是否存在，也不拒绝写打开；错误延迟到 `Read` | `internal/fuse/fuse.go` |
 | F7 | P1 | `zstd_seekable` 等未实现压缩被静默按“不压缩”处理 | `internal/shard/make.go` |
-| F8 | P1 | `shard_root` / `current_path` 可能是相对路径，挂载进程 cwd 不同就读不到 | `internal/datasetops`、`internal/arcsetops` |
+| F8 | P1 | replica `root` / `current_path` 可能是相对路径，挂载进程 cwd 不同就读不到 | `internal/datasetops`、`internal/arcsetops` |
 | F9 | P1 | dataset 挂载不校验 `status=built` | `cmd/cli/fs/fs.go` |
 | F10 | P1 | `fs umount` 不先确认挂载点是否属于 packfs | `cmd/cli/fs/fs.go` |
 | F11 | P1 | 挂载记录进程崩溃后留 stale 记录，`mount_point` 唯一约束阻塞重挂 | 当前只在正常退出时删除记录 |
@@ -46,7 +48,7 @@
 | F14 | P2 | shard 级压缩每次读取都完整解压整个 shard | `internal/fuse/fuse.go` |
 | F15 | P2 | Linux 只查找 `fusermount`，没有兼容 `fusermount3` | `cmd/cli/fs/fs.go` |
 
-> F1/F2/F3/F4 是同一组数据正确性问题：shard 写入侧丢失文件内偏移，FUSE 和 `dataset unpack` 无法正确重建文件。
+> F1/F2/F3/F4 是同一组数据正确性问题：shard 写入侧丢失文件内偏移，FUSE 和 `shard unpack` 无法正确重建文件。
 
 ## 2. 与 dataset / arcset 两层架构的关系
 
@@ -54,17 +56,17 @@
 - PG 是 arcset 布局、DATA/EC/PAD 清单、容量和健康状态的权威来源。
 - 跨库没有外键，只使用 `dataset_uid` + `seq` 逻辑关联。
 - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
-- `append` 后 dataset SQLite 冻结；`build-data` 会移动 DATA shard。
+- dataset SQLite 在 `dataset mark-built` 后冻结；`arcset import-shard`/`import-data` 只写元数据，不移动 DATA shard。
 - `append` 保证 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes` 一致。
 - 同一 arcset 的控制面操作由外部 router 串行化；packfs 不内置 arcset 锁。
 - FS 只读；不修改 dataset SQLite、PG arcset 布局或 shard 文件。
 
 由此确定：
 
-1. dataset 挂载面向 DATA shard 仍在原目录的 dataset；不查询 PG relation。`shard_root` 下 DATA shard 存在即可挂载；shard 已被 `build-data` 移走，则拒绝并提示改用 arcset 挂载。
+1. dataset 挂载按“本地 `shard/` → SQLite `t_shard_replica` → 已注册时回退 PG”解析 DATA shard；本地缺失不再直接拒绝，而是尝试其他副本。
 2. dataset 挂载不需要 PostgreSQL，也不写挂载记录。
 3. arcset 挂载需要 PostgreSQL 读取布局；dataset SQLite 路径可以按 `--dataset-db-dir` 覆盖。
-4. `dataset_ref.sqlite_path` 和 `arcset.current_path` 必须对执行挂载的节点可见；跨节点共享由外部系统负责。
+4. `dataset_ref.sqlite_path` 和 arcset 目录（`$STORE_ROOT/arcsets/<arcset_key>/`）必须对执行挂载的节点可见；跨节点共享由外部系统负责。
 5. `t_fs_mount` 不再作为新挂载的权威状态，标记废弃；现有表和历史数据保留，不做破坏性迁移。
 
 ## 3. 总体架构
@@ -117,15 +119,14 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 - `--source-root` 和 `--dataset-db` 二选一；`--source-root` 与 `--arcset-id` 互斥。
 - `--source-root` 下恰好一个 `*.db` 时直接使用；多个时必须指定 `--dataset-uid` 或 `--dataset-db`；没有 `*.db` 时报错。
 - `--dataset-uid` 用于在 `--source-root` 下定位 `<uid>.db`。
-- 实际 shard 目录来自 dataset metadata 的 `shard_root`；未设置时回退到 `current_path`。
+- 实际 shard 路径按 `t_shard_replica` 解析；本地默认 `<dataset_dir>/shard/`。
 - 前置条件：
   1. SQLite 中只有一个 dataset；
   2. `status=built`；
-  3. `shard_root` 为绝对路径；
-  4. 所有 DATA shard 仍存在于 `shard_root`；
-  5. `format` / `compress` 合法且属于 FUSE 支持范围。
-- 不要求 PG；不写数据库。
-- 若 shard 缺失，拒绝挂载并提示“dataset 可能已被 arcset 吸收，请使用 `--arcset-id`”。
+  3. dataset SQLite 可读；shard 副本可以在 `open` 时再解析；
+  4. `format` / `compress` 合法且属于 FUSE 支持范围。
+- 本地读取不要求 PG；需要回退 PG 时才访问 PG；不写数据库。
+- 若所有副本都不可访问，挂载可成功列出元数据，`open` 返回 `ENOENT`/`NEED_STAGE`。
 
 ### 4.2 arcset 挂载
 
@@ -134,7 +135,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 - 索引根目录为 `<dataset_key>/`，文件路径为 `/<dataset_key>/<file_path>`。
 - 不要求 arcset `status=completed`；DB 有记录即可列目录，物理 shard 缺失时读取返回 `ENOENT`。
 - EC/PAD 不进入文件索引。
-- arcset 的 `current_path` 必须是绝对路径。
+- arcset 当前目录由 `$STORE_ROOT/arcsets/<arcset_key>` 或 PG 记录解析，必须是绝对路径。
 
 ### 4.3 挂载点与只读性
 
@@ -204,11 +205,11 @@ arcset 查询在 dataset 查询基础上增加 `s.seq`，用 `(dataset_ref, seq)
 
 ### 5.3 shard 写入约束
 
-- `bin`：允许同一文件拆成多个 segment、跨多个 shard；`shard make` 必须按源文件 `Offset` 读取，并把 `file_offset` 写入 `t_segment`。
+- `bin`：允许同一文件拆成多个 segment、跨多个 shard；`shard pack` 必须按源文件 `Offset` 读取，并把 `file_offset` 写入 `t_segment`。
 - `tar`：同一文件不拆分，一个文件整体进入一个 shard；超过 `shard_max_bytes` 时允许该 shard 超限并告警。
 - `iso`：现有代码保留，不删除；不纳入新功能，FUSE 不支持挂载。
-- `shard make` 对 tar/iso 的多 segment 定义直接报错。
-- 未实现压缩（如 `zstd_seekable`）在 `dataset create` / `shard make` 入口直接报错。
+- `shard pack` 对 tar/iso 的多 segment 定义直接报错。
+- 未实现压缩（如 `zstd_seekable`）在 `dataset create` / `shard pack` 入口直接报错。
 
 ## 6. 格式与压缩支持矩阵
 
@@ -218,7 +219,7 @@ arcset 查询在 dataset 查询基础上增加 `s.seq`，用 `(dataset_ref, seq)
 | `bin` + `segment:zstd/xz` | 支持 | 按 segment 解压 | 推荐；随机读好 |
 | `bin` + `zstd/xz` | 支持但警告 | 每次读取全量解压 shard | 不适合 100GB 级 |
 | `tar` + 上述压缩 | 支持 | 按 payload offset 读取 | 文件不跨 shard |
-| `iso` | 不支持 | 不适用 | 现有代码保留；`dataset unpack` 仍可用 |
+| `iso` | 不支持 | 不适用 | 现有代码保留；`shard unpack` 仍可用 |
 | `zstd_seekable` | 不支持 | 不适用 | 创建 / 打包入口拒绝 |
 
 ## 7. 挂载生命周期
@@ -347,7 +348,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 
 ## 12. 验收标准
 
-- bin 大文件跨 shard 写入、FUSE 读取、`dataset unpack` 三方内容一致。
+- bin 大文件跨 shard 写入、FUSE 读取、`shard unpack` 三方内容一致。
 - tar 单 shard 文件 FUSE 读取正确；ISO 挂载被明确拒绝。
 - dataset mount 不依赖 PG，不写数据库；arcset mount 支持 `--dataset-db-dir`。
 - `fs list` / `fs umount` 基于 OS 挂载表；非 packfs 挂载点拒绝卸载。

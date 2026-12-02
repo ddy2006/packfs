@@ -3,6 +3,8 @@
 > 实现状态：`stream.go` 已提供分块流式 `EncodeStripeStreaming` / `ReconstructStripeStreaming` / `VerifyStripeStreaming`，默认 chunk 8MiB；`internal/makeec`、`internal/recoverec`、`internal/validate` 已使用。旧 `EncodeStripe` / `ReconstructStripe` / `VerifyStripe` 仅保留测试兼容。
 >
 > 下文关于 1-based stripe/position、`<stripe>D<position>_` 命名和旧 `PlanStripes` 的段落属于旧实现说明；新 arcset 布局以 `docs/design/arcset-lifecycle.md` 为准。
+>
+> 2026-12 目标设计：EC 生成拆为数据面 `shard ec` / `shard pad` 和元数据面 `arcset import-ec`；旧 `arcset make-ec` 将移除。见 `docs/design/commands-db.md`。
 
 ## 概述
 
@@ -85,10 +87,10 @@ Stripe 4: f10, f11, f12       → 4D1_f10, 4D2_f11, 4D3_f12 + 4E4, 4E5
 
 | 层级 | 负责模块 | 机制 | 产物 |
 |------|---------|------|------|
-| CLI 层（主） | `arcset gen-def` | 生成 `PAD_0000.{ext}.def`，由 `shard make` 创建空 shard 文件，写入 `t_shard` | 空 .def → 空 shard（DB 有记录） |
+| CLI 层（主） | `shard pad` | 生成 0 字节 PAD 文件，由 `arcset import-ec` 写入 `t_shard` | 空文件 → PAD 元数据 |
 | EC 层（兜底） | `PlanStripes` | 文件数 % k ≠ 0 时自动补 padding 位（`OrigPath=""`），`EncodeStripe` 写空文件到 `NewPath` | 空 `_pad.{ext}` 文件（DB 不知情） |
 
-CLI 链路（`arcset create --ec → gen-def → shard make → make-ec`）由 gen-def 保证整除，EC 层 padding 不触发。EC 包独立使用时（如 `ec_app`），PlanStripes 兜底。
+CLI 链路（`shard ec` / `shard pad` → `arcset import-ec`）由 placement 保证条带完整，EC 层 padding 不触发。EC 包独立使用时，PlanStripes 兜底。
 
 ## 磁带分配方案（TapeLayout）
 
@@ -218,7 +220,7 @@ func VerifyStripe(files []StripeFile, cfg Config) (bool, error)
 
 ## 调用方伪代码
 
-### make-ec 流程
+### EC 生成流程（目标 `shard ec`；旧 `make-ec`）
 
 ```go
 groups := ec.PlanStripes(dataFiles, ecConfig, outputDir)

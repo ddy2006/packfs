@@ -2,6 +2,8 @@
 
 管理面板前端，编译时通过根目录 `embed.go` 的 `//go:embed all:webui` 嵌入 `packfs` 二进制。
 
+> 2026-12 目标设计：WebUI 将按数据面/元数据面命令调整操作端点；当前仍对应旧 API。目标命令见 `docs/design/commands-db.md`。
+
 ## 启动
 
 ```sh

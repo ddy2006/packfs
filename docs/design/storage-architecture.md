@@ -2,67 +2,46 @@
 
 > 目标：dataset 元数据本地化、不可变；arcset 元数据全局化、可查询。两层之间不做外键，只做逻辑引用。
 > 本文是 [commands-db.md](commands-db.md)、[arcset-lifecycle.md](arcset-lifecycle.md)、[fuse.md](fuse.md) 的存储基础；EC 大文件处理见 [ec-streaming.md](ec-streaming.md)。
+>
+> 2026-12 起，固定目录、逻辑 shard/物理副本、定位与增量构建以 [shard-location.md](shard-location.md) 为准；本文描述两层存储总览和跨库操作。命令细节见 [commands-db.md](commands-db.md)。
 
 ## 1. 分层
 
 | 层 | 存储 | 内容 | 生命周期 |
 |----|------|------|----------|
-| dataset 层 | 每个 dataset 一个 SQLite 文件 | `t_dataset`、`t_file`、`t_segment`、`t_shard`（仅 DATA） | 本地创建；build 完成后首次注册到 arcset 即冻结；只读 |
-| arcset 层 | 全局 PostgreSQL | `t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`（DATA/EC/PAD） | 随 arcset 构建、校验、恢复、扩容变化 |
+| dataset 层 | 每个 dataset 一个 SQLite 文件 | `t_dataset`、`t_file`、`t_segment`、`t_shard`（仅 DATA）、`t_shard_replica` | `dataset create` 生成计划；`dataset mark-built` 后冻结；只读 |
+| arcset 层 | 全局 PostgreSQL | `t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`（DATA/EC/PAD）、`t_shard_replica` | 随 arcset 构建、导入、校验、恢复、扩容变化 |
 | 挂载状态 | 本机 OS 挂载表 | — | 不持久化；`t_fs_mount` 废弃；dataset SQLite 只读 |
 
-- dataset SQLite 是 file → segment → DATA shard 的权威来源。
-- PG 是 arcset 布局、DATA/EC/PAD 清单、容量与健康状态的权威来源。
-- 两边都有 `t_shard`，但语义不同，代码中使用不同模型：`dataset.Shard` / `arcset.Shard`。
-- 没有跨库外键；逻辑键是 `dataset_uid` 和 `seq`。
-- 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。packfs 不维护多 arcset 复用关系。
+- dataset SQLite 是 file → segment → DATA shard 计划和构建结果的权威来源。
+- PG 是 arcset 布局、DATA/EC/PAD 清单、副本、容量与健康状态的权威来源。
+- 两边都有 `t_shard`，但语义不同：dataset 层是打包计划和构建结果；arcset 层是放置后的逻辑 shard。
+- 没有跨库外键；逻辑键是 `dataset_uid` 和 `seq`（在本文中 dataset 内序号写 `dataset_seq`）。
+- 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
 
-连接与路径：
-
-- `PACKFS_PG_URL`：PostgreSQL DSN。
-- dataset SQLite：`--db-dir` 指定；缺省 `$PACKFS_DATASET_DB_DIR`，未设置时 `~/data/packfs/datasets`。
-- 挂载状态：不写数据库；以本机 OS 挂载表为准；dataset SQLite 保持只读。
-
-## 2. 全局身份
+## 2. 身份与路径
 
 - `dataset_uid`：本地生成 UUID；写入 dataset SQLite 的 `t_dataset.uid`，PG 的 `t_dataset_ref.uid` 与之对应。
-- SQLite 文件名：`<dataset_uid>.db`；路径由 PG 的 `t_dataset_ref.sqlite_path` 记录。
-- `dataset_key`：缺省 `ds<UID 去连字符后的前 8 位>`，例如 `ds3f2a1c9b`；显式 `--dataset-key` 优先；冲突直接报错。
+- dataset SQLite：默认当前目录的 `./dataset.db`；`--dataset-db` 可覆盖。
+- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/dataset.db`；`shard/`、`logs/`、`tmp/` 是 dataset 目录下的相对目录。
+- `dataset_key`：缺省 `ds<UID 去连字符后的前 8 位>`；显式 `--dataset-key` 优先；冲突直接报错。
 - SQLite 内的 `t_dataset.id`、`t_shard.id` 只在本地有效，不用于跨库引用。
-- PG 的 DATA shard 逻辑键：`(arcset, dataset_ref, seq)`；`seq` 来自 dataset SQLite。
+- PG 的 DATA shard 逻辑键：`(arcset, dataset_ref, dataset_seq)`；`dataset_seq` 来自 dataset SQLite。
+- `t_dataset_ref.sqlite_path` 记录 dataset SQLite 路径；后续可由 `$STORE_ROOT` + key 推导，待定。
 
 ## 3. 生命周期
 
 ```text
-dataset SQLite:  building ──所有 DATA shard 完成──> built
-                                                    │ 首次 arcset 注册
-                                                    ▼
-                                                frozen（只读）
+dataset SQLite:  building ──shard pack/import──> built + frozen
+                    ▲                              │
+                    └──── arcset append 不冻结 ────┘
 ```
 
-- build 完成 = 所有 DATA shard 已生成、checksum 已写入，`t_dataset.status='built'`；`--gen-only` 在全部 `shard make` 完成后执行 `dataset mark-built` 置 `built`。
-- 首次 `arcset append` 在 PG 注册成功后，dataset SQLite 冻结；冻结后只能新建 dataset。
-- 不记录 relation 的 registered/absorbed 状态；`build-data` 是否完成由 PG 中该 dataset 的 DATA shard 数量判断。
-- recover 重建的是原始 DATA shard 的字节内容；只要源 file 不变，SHA-256 不变。recover 只更新 PG 的 `last_check` 和 arcset `health`。
-- 下游介质状态（`on_media`）不在 packfs 记录。
-
-### 3.1 冻结与注册的非原子性
-
-`arcset append` 有两个动作，不在同一事务：
-
-1. 在 PG 写 `t_dataset_ref` / `r_arcset_dataset_ref`；
-2. 冻结 dataset SQLite（只读权限 / 只读连接）。
-
-失败模式：
-
-| 场景 | 结果 | 处理 |
-|------|------|------|
-| PG 成功，冻结失败 | relation 已存在，SQLite 仍可写 | `append` 重试时检测 relation，补做冻结；router 串行，不会继续 build-data |
-| 冻结成功，PG 失败 | SQLite 只读，无 relation | `append` 重试补写 relation；若放弃，人工恢复权限或新建 dataset |
-| 两者成功但响应丢失 | 幂等重试返回已有 key | 不重复插入 |
-
-结论：在“append 幂等 + 控制面串行 + 一 dataset 一 arcset”的前提下，非原子不会造成数据损坏，只会产生可修复的中间状态。
-
+- `dataset create` 只写计划：`t_file`、`t_shard(state=planned)`、`t_segment`；`status=building`。
+- `shard pack` + `dataset import-shard` 逐个生成并登记 packed shard；可以异步、并行。
+- `dataset mark-built` 校验全部 packed，置 `status=built`，冻结 SQLite；冻结后不再写 dataset 元数据。
+- `arcset append` 只注册 dataset 计划，不要求 `built`，不冻结 SQLite。
+- 不记录 relation 的 registered/absorbed 状态；`arcset t_shard` 中 DATA 行是否存在表示该 shard 是否已交接。
 
 ## 4. dataset SQLite schema
 
@@ -72,11 +51,13 @@ dataset SQLite:  building ──所有 DATA shard 完成──> built
 |----|----------|------|
 | `t_dataset` | `id`、`uid`、`name`、`status`、`metadata`、`current_path` | `id` 仅本地；`uid` 全局唯一；`status` 为 `building` / `built` |
 | `t_file` | `id`、`file_path`、`file_size`、`metadata`、`sha256`、`dataset` | 原始文件清单 |
-| `t_shard` | `id`、`seq`、`file_path`、`file_size`、`type=DATA`、`sha256` | 仅 DATA；`file_path` 为 dataset 内原名 |
-| `t_segment` | `offset`、`size`、`csize`、`shard`、`file` | shard 内片段 |
+| `t_shard` | `id`、`dataset`、`seq`、`type=DATA`、`logical_path`、`state`、`file_size`、`sha256`、`metadata` | 打包计划与结果；`state=planned/packing/packed/failed` |
+| `t_shard_replica` | `shard`、`kind`、`node_ip`、`root`、`rel_path`、`state`、`priority`、`metadata` | 构建期副本快照 |
+| `t_segment` | `offset`、`size`、`csize`、`shard`、`file`、`file_offset`、`file_size` | shard 内片段 |
 
-- 没有 arcset / partition / group_no / stripe_seq / pos 字段。
-- `t_dataset.metadata.shard_root` 记录 DATA shard 所在目录；未设置时用 `current_path`。
+- `t_shard.logical_path` 为 dataset 规范相对路径，通常为 `<shard_name>`。
+- `t_shard_replica` 记录 shard 打包后所在的 `global`/`node` 位置；交接后只作历史快照。
+- `t_dataset.metadata.shard_root` 记录 DATA shard 所在目录；未设置时使用 `<dataset_dir>/shard/`。
 - 冻结通过文件权限与只读连接实现；`status` 保持 `built`，不新增 frozen 状态。
 - 冻结后不再写入 dataset SQLite。
 
@@ -89,73 +70,83 @@ dataset SQLite:  building ──所有 DATA shard 完成──> built
 | `t_dataset_ref` | `id`、`uid`、`name`、`sqlite_path` | 全局 dataset 身份；`id` 为 PG 主键 |
 | `t_arcset` | `id`、`name`、`metadata`、`status`、`build_phase`、`health`、`parity_degraded` | arcset 参数与状态 |
 | `r_arcset_dataset_ref` | `arcset`、`dataset_ref`、`dataset_key`、`append_order` | `UNIQUE(dataset_ref)` 保证一 dataset 一 arcset |
-| `t_shard` | `arcset`、`dataset_ref`、`dataset_key`、`seq`、`stripe_seq`、`group_no`、`pos`、`partition`、`file_path`、`type` | DATA/EC/PAD 布局与快照 |
-| `t_fs_mount` | `mount_point`、`type`、`dataset_uid`、`arcset` | 已废弃；新 fs 不写入，保留历史 schema |
+| `t_shard` | `arcset`、`dataset_ref`、`dataset_key`、`seq`、`type`、`logical_path`、`partition`、`group_no`、`stripe_seq`、`pos`、`file_size`、`sha256` | DATA/EC/PAD 布局与快照 |
+| `t_shard_replica` | `shard`、`kind`、`node_ip`、`root`、`rel_path`、`state`、`priority`、`metadata` | arcset 层活副本 |
+| `t_fs_mount` | `mount_point`、`type`、`dataset_uid`、`arcset` | 已废弃；新 fs 不写入 |
 
 索引与约束：
 
-- `UNIQUE(arcset, file_path)`
+- `UNIQUE(arcset, logical_path)`
 - `UNIQUE(arcset, group_no, stripe_seq, pos)`
 - `UNIQUE(arcset, partition, stripe_seq)`
 - `UNIQUE(arcset, dataset_ref, seq) WHERE type='DATA'`
 - `UNIQUE(dataset_ref)`、`UNIQUE(arcset, dataset_key)`、`UNIQUE(arcset, append_order)`（关系表）
+- `t_shard_replica` 按 `(shard, kind, node_ip, root, rel_path)` 幂等
 
 说明：
 
 - PG 不保存 `t_file` / `t_segment`。
 - DATA shard 的 `file_size` / `sha256` 是从 dataset SQLite 复制的快照，供 manifest、容量汇总和下游校验。
 - `missing` / `corrupt` 由 validate 结果和 arcset `health` 表达。
-- `used_capacity` 按已写入的 `t_shard.file_size` 聚合。
-- EC/PAD 的 `dataset_ref` 为空；`seq` 仍表示同条带的数据序号。
+- `used_capacity` 按已写入的 `t_shard.file_size` 聚合；PAD 为 0。
+- EC/PAD 的 `dataset_ref` 为空；`stripe_seq` 表示条带序号。
 
 ## 6. 跨库操作顺序
 
-### append
+### dataset 构建
 
-1. 读取 dataset SQLite，确认 `status=built`、所有 DATA shard 已生成。
+1. `dataset create`：写 `t_file` + `t_shard(planned)` + `t_segment`，`status=building`。
+2. `shard pack`：按 `(dataset, dataset_seq)` 生成 shard 文件，输出元数据；不写库。
+3. `dataset import-shard`：写 `state=packed`、大小、checksum、`t_shard_replica`；只写 SQLite。
+4. `dataset mark-built`：校验全部 packed，置 `built`，冻结 SQLite。
+
+### arcset append
+
+1. 读取 dataset SQLite，允许 `status=building` 或 `built`。
 2. 在 PG 写 `t_dataset_ref`（若首次）与 `r_arcset_dataset_ref`；分配 `dataset_key` / `append_order`。
-3. 冻结 dataset SQLite（只读权限 / 只读连接）。
-4. 不移动文件；build-data 是否完成由 PG 中该 dataset 的 DATA shard 数量判断。重试时若 relation 已存在，补做冻结并返回已有 key。
+3. 不写 `t_shard`，不移动文件，不冻结 dataset SQLite。
+4. 重试幂等：relation 已存在时返回已有 key。
 
-### build-data
+### arcset DATA 导入
 
-1. 读 dataset SQLite 的 DATA shard 清单。
-2. 计算完整 placement；容量按已写入的 `t_shard.file_size` 聚合。
-3. 移动 shard 文件到 partition 目录。
-4. 写入 PG `t_shard` 行（DATA）；全部完成后不再需要额外 relation 状态。
-5. 崩溃重试：目标路径确定；已存在的目标文件按 checksum 校验，已存在的行复用，缺失的行补写。
+1. `arcset import-shard`：按 `(append_order, dataset_seq)` 顺序，读取已 packed shard，写入 PG `t_shard(DATA)` + `t_shard_replica`。
+2. `arcset import-data`：批量对账/补漏，逻辑同单 shard。
+3. 不移动/复制文件；物理位置仍指向 dataset 根或 node 根；跨节点传输由 `shard copy` 或下游完成。
+4. PAD 复用：替换 PAD 行，删除该 stripe 的 EC 行，置 `parity_degraded=true`。
 
-### make-ec / validate / recover
+### EC/PAD 导入
 
-- 大文件必须使用 [ec-streaming.md](ec-streaming.md) 的分块流式 API；禁止整 shard 读入内存。
-- 只读写 PG 与 arcset 工作目录；不修改 dataset SQLite。
-- recover 重建 DATA shard 后校验 SHA-256；必须与 PG 记录一致，不一致视为失败。
-- recover 成功只更新 PG `last_check` 和 arcset `health`。
+1. `shard ec` / `shard pad`：生成 EC/PAD 文件和元数据，不写 PG。
+2. `arcset import-ec`：校验后写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`。
+3. `arcset validate --stage=all`：通过后置 `completed`。
 
-### export
+### 副本迁移
 
-- 从 PG 生成 `arcset.json`；不复制 dataset SQLite。
-- 不再生成 arcset 范围 `packfs.db`。
+- `shard copy`：只处理当前进程可见的 POSIX 目录（本地盘/共享挂载）；复制后校验大小和 SHA-256。
+- `dataset add-replica` / `arcset add-replica`：登记目标副本。
+- `--move` 场景先 `add-replica` 再 `remove-replica`，确保任何时刻至少一个可读副本。
+- object/offline、无共享挂载的远程节点：由下游使用 `shard path` 的输出完成复制，再回写副本元数据。
 
 ## 7. 一致性、并发与文件移动
 
 - 没有跨库事务；PG `t_shard` 行是 placement 的记录。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合。
-- **控制面串行**：同一 arcset 的 `append`、`build-data`、`make-ec`、`expand`、`recover`、`export` 由 scalebox router 串行调用。packfs 不内置 arcset 锁；绕过 router 并发调用同一 arcset 的行为未定义。router 实现与故障恢复由 scalebox 项目负责，不在 packfs 范围。
-- **数据面并行**：不同 stripe 的 EC 编码可以并行；同一 stripe 的操作必须幂等。并行度受磁盘带宽和 chunk 内存上限约束。
-- **跨节点路径**：PG 的 `sqlite_path` 必须对 router/执行节点可见；共享存储或本地副本由 scalebox 负责，packfs 不做跨节点同步。FUSE/export 同样要求执行节点能访问该路径。
-- 同一文件系统优先 `rename`；跨文件系统按“复制 + 校验 + rename + 删除源文件”处理。
-- 重试必须幂等：目标路径确定、checksum 可校验、已有行和文件可复用。
+- **控制面串行**：同一 arcset 的 `append`、`import-shard`、`import-data`、`import-ec`、`expand`、`validate`、`export` 由 router 串行调用。packfs 不内置 arcset 锁。
+- **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 的操作必须幂等。
+- **不再移动文件**：dataset→arcset 的数据导入只写元数据；物理文件留在原副本，按需复制。
+- 重试必须幂等：`(dataset, dataset_seq)` 和 `(arcset, logical_path)` 唯一；checksum 可校验；已有行和文件可复用。
 - PG 需要独立备份；dataset SQLite 冻结后可直接文件级备份。
 - PG 不可用时，已构建 dataset 仍可本地读取；arcset 构建、校验、挂载不可用。
 
 ## 8. 挂载
 
-- dataset 挂载：只支持未吸收的 dataset，要求 shard 仍在 `dataset.metadata.shard_root`（未设置时 `current_path`）；dataset SQLite 只读。是否已吸收按物理 shard 是否存在判断，不依赖 PG。
-- arcset 挂载：读 PG 的 arcset/relation/shard，再按 `dataset_ref.sqlite_path`（可用 `--dataset-db-dir` 覆盖）打开各 dataset SQLite 的 file/segment；跨库在应用层 join。`sqlite_path` 必须是当前节点可访问的路径。
+- dataset 挂载：读取 dataset SQLite 和 `t_shard_replica`；本地副本不可用且 dataset 已注册时，可回退 PG 读取。dataset SQLite 只读。
+- arcset 挂载：读 PG 的 arcset/relation/shard/replica，再按 `dataset_ref.sqlite_path`（可用 `--dataset-db-dir` 或 `--dataset-db` 覆盖）打开各 dataset SQLite 的 file/segment；跨库在应用层 join。
 - 挂载不写数据库；`fs mount` / `fs umount` / `fs list` 以本机 OS 挂载表为准。dataset 挂载不依赖 PG；arcset 挂载需要 PG。
 - 读取缺失 shard 返回 `ENOENT`；详见 [fuse.md](fuse.md)。
 
 ## 9. 待确认
 
-1. PG 的部署/备份/高可用方案（后续再定）。
+1. PG 的部署/备份/高可用方案。
+2. `t_dataset_ref.sqlite_path` 是否改为由 `$STORE_ROOT` + `dataset_key` 推导。
+3. TBD：staging 副本是否写 `t_shard_replica(state=staging)`。

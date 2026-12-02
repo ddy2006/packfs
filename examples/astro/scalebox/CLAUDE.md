@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code when working in `examples/astro/scalebox/`.
 
+> 2026-12 目标设计：本文仍按旧 `.def`/`shard make` 流程描述；待按数据面/元数据面命令改造，目标见 `docs/design/commands-db.md`。
+
 ## 架构
 
 scalebox 分布式打包应用，将 packfs 的 shard 打包流程分发到集群并行执行。

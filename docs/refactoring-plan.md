@@ -1,5 +1,7 @@
 # packfs 架构重构方案
 
+> **历史方案（已废弃）**：本文描述旧单库、旧命名与 `absorbed` / `finalize` 方案，与当前两层存储及 [design/shard-location.md](design/shard-location.md) 的目标模型冲突。仅作历史记录，不参与当前设计与实现。
+
 ## 概述
 
 将 dataset 与 arcset 的职责重新划分：
@@ -427,7 +429,7 @@ EC 模块内部使用 stripe/position 术语，与 arcset 的 seq/group 对应�
 ### Phase 1：数据库结构调整
 
 - [ ] 修改 `internal/db/schema.sql`：t_shard FK nullable + CHECK + 条件唯一索引
-- [ ] 同步更新 `build/sqlite/erd.sql` 和 `build/postgres/initdb.d/20-erd.sql`
+- [x] 旧单库 schema 文件已删除，当前 schema 见 `build/sqlite/dataset_schema.sql` 和 `build/postgres/arcset_schema.sql`
 - [ ] 更新 `internal/shard/shard.go`：Shard struct 适配 nullable FK
 - [ ] 更新 `internal/shard/store_sqlite.go`：查询适配 nullable
 - [ ] 更新 `internal/shard/store.go`：Store 接口新增 `FindByDataset` 方法

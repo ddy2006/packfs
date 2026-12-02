@@ -1,5 +1,17 @@
 # packfs CLI
 
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令将移除。目标命令见 `docs/design/commands-db.md`。本文当前仍描述已实现代码；实现切换时同步更新。
+
+## 目标命令（待实现）
+
+- 数据面：`shard pack`、`shard unpack`、`shard ec`、`shard pad`、`shard recover`、`shard copy`、`shard verify`、`shard path`；不写 SQLite/PG。
+- dataset 元数据面：`dataset create`（只写计划）、`dataset import-shard`、`dataset add-replica`/`remove-replica`、`dataset mark-built`、`dataset list-shards`。
+- arcset 元数据面：`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset add-replica`/`remove-replica`、`arcset validate`、`arcset expand`、`arcset export`。
+- `--dataset-db` 缺省为当前目录的 `./dataset.db`。
+- 旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。
+
+以下章节描述当前实现，切换时按目标命令更新。
+
 ## 代码架构
 
 三层分离：

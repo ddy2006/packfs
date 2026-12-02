@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令将移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。本文当前仍描述已实现代码；实现切换时同步更新。
+
 ## 构建与测试
 
 ```sh
@@ -62,8 +64,8 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 核心链路使用两层存储，见 `docs/design/storage-architecture.md`：
 
-- 每个 dataset 一个 SQLite：`--db-dir` / `PACKFS_DATASET_DB_DIR`，缺省 `~/data/packfs/datasets/<uid>.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_segment`。
-- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD)。`t_fs_mount` 已废弃，不再写挂载记录。
+- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
+- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
 - 旧 `SQLITE_DB` / `~/data/packfs.db` 仅剩旧命令路径，逐步清理；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
@@ -72,45 +74,56 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 ## 状态机
 
 ```
-dataset SQLite:  building ──所有 DATA shard 完成──> built ──首次 arcset 注册──> frozen
+dataset SQLite:  building ──shard pack/import──> built + frozen
+                    ▲
+                    └── arcset append 不冻结
 arcset:          defined ──> building ──> completed
                                 ▲             │
                                 └── append ───┘
 ```
 
-- `building` / `built`：dataset SQLite 状态；build 完成 = 所有 DATA shard 生成并写入 checksum。
-- `frozen`：首次 `arcset append` 在 PG 注册后只读；冻结后只能新建 dataset。
-- 不记录 relation 的 registered/absorbed 状态；DATA shard 数量表示 build-data 是否完成。
+- `building` / `built`：dataset SQLite 状态；`dataset create` 只写计划，全部 shard packed 后 `dataset mark-built` 置 `built` 并冻结。
+- `frozen`：`dataset mark-built` 后只读；`arcset append` 不冻结。
+- 不记录 relation 的 registered/absorbed 状态；arcset DATA shard 行表示已导入。
 - `defined` / `building` / `completed`：arcset 状态；`build_phase` / `health` / `parity_degraded` 见 `docs/design/arcset-lifecycle.md`。
 - 介质写入状态属于下游存储系统，packfs 不记录。
 
 ## EC 纠删码
 
-`arcset make-ec` 将 arcset 中的 DATA shard 按 RS(k+m) 编码。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
+`shard ec` / `shard pad` 生成 EC/PAD 文件，`arcset import-ec` 写元数据。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
 
-100GB 级 shard 使用 `internal/ec/stream.go` 的分块流式编码/恢复/校验；`internal/makeec`、`internal/recoverec`、`internal/validate` 已使用。旧 `internal/ec` 非流式 API 仅供测试兼容。
+100GB 级 shard 使用 `internal/ec/stream.go` 的分块流式编码/恢复/校验；旧 `internal/ec` 非流式 API 仅供测试兼容。
 
 ```sh
 # 创建 arcset 时指定 EC 参数（--ec=8 表示无 EC）
 packfs arcset create --name=my-arc --target-root=/data/arc --ec=8+4
 
-# 注册 dataset（dataset SQLite）后执行 EC 编码
-packfs arcset append --id=1 --dataset-db=/data/datasets/<uid>.db
-packfs arcset build-data --id=1
-packfs arcset make-ec --id=1
+# dataset 计划/打包/导入
+packfs dataset create --root-dir=/data/source
+packfs shard pack --dataset-seq=0 --metadata-out=/work/meta/0
+packfs dataset import-shard --metadata-dir=/work/meta/0
+packfs dataset mark-built
+packfs arcset append --id=1
+packfs arcset import-data --id=1
+
+# EC/PAD（数据面 + 元数据面）
+packfs shard ec --arcset-id=1 --metadata-out=/work/ec
+packfs arcset import-ec --id=1 --metadata-dir=/work/ec
+packfs shard pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/pad
+packfs arcset import-ec --id=1 --metadata-dir=/work/pad
 
 # 恢复丢失的 shard
-packfs arcset recover --id=1 --shard-file=00/000D-ds3f2a1c9b-0000.tar
+packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
 ```
 
 EC 后的文件命名：`<partition>/<seq>D-<dataset_key>-<原名>`（数据）/ `<partition>/<seq>E.<ext>`（校验）/ `<partition>/<seq>P.<ext>`（PAD）。
 
 ## dataset build 完成
 
-1. 校验所有 DATA shard checksum。
-2. 确认 shard 数量 ≥ `shard_count`。
-3. `t_dataset.status=built`；dataset SQLite 保持可写，首次 arcset 注册后冻结。
-4. `--gen-only` + 外部 `shard make` 完成后执行 `dataset mark-built`；不再使用 `dataset finalize`，不复制全局 `packfs.db`。
+1. `dataset create` 写计划；`shard pack` + `dataset import-shard` 逐个 packed。
+2. `dataset mark-built` 校验所有 DATA shard checksum 和数量。
+3. 置 `t_dataset.status=built`，冻结 dataset SQLite；`arcset append` 不冻结。
+4. 不再使用 `dataset finalize`，不复制全局 `packfs.db`。
 
 ## Shard 分组逻辑
 
@@ -141,7 +154,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 ```
 
 - 基于 `hanwen/go-fuse/v2`，只读；bin 随机读最优。
-- dataset 挂载只读 dataset SQLite；shard 不在 `shard_root` 时拒绝，提示改用 arcset 挂载。
+- dataset 挂载按本地 `shard/` → SQLite `t_shard_replica` → 已注册时回退 PG 解析 shard。
 - arcset 挂载读 PG + 各 dataset SQLite；根目录为 `<dataset_key>/`。
 - 无压缩直接 seek+read；segment 级压缩按需解压；shard 级压缩全量解压（慢）。
 - 物理 shard 缺失时 `Open` 返回 `ENOENT`。
@@ -149,15 +162,10 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 - fsck 报告 `files`：dataset 为本 dataset 文件数；arcset 为所有关联 dataset 文件数之和。
 - ISO 现有代码保留，但不支持 FUSE 挂载；bin 支持跨 shard 大文件，tar/iso 不拆分。
 
-## Shard 定义文件（.def）
+## 分组计划
 
-```
-# dataset_db: /data/datasets/<uid>.db
-相对路径/a.txt
-相对路径/b.txt
-```
+不再使用 `.def` 文件。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。
 
-- `# dataset_db` 由 gen-def / 外部脚本写入，`shard make` 据此打开 dataset SQLite。
-- `# arcset_id` 可选，arcset 模式下 `shard make` 从 PG / arcset metadata 读取 format/compress。
-- `shard make` 支持 `--output-dir` 覆盖输出目录。
-- 压缩模式和打包格式从 dataset（或 arcset）metadata 读取，def 文件名中的扩展名仅用于标识。
+- 自定义分组通过 `dataset create` 参数或一次性导入结果实现；最终落在三张表。
+- `dataset import-shard` 写 packed 状态和 `t_shard_replica`；`dataset mark-built` 冻结 SQLite。
+- 压缩模式和打包格式从 dataset metadata 读取；`shard pack` 不再读 `.def`。

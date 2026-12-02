@@ -5,7 +5,7 @@
 ## 实现状态（2026-10-29）
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
-- `arcset make-ec` 已支持 `--ec-chunk-size`、`--ec-parallel`、`--group`、`--seq`；`arcset recover` 走流式恢复。
+- 目标数据面：`shard ec` / `shard pad` 负责流式编码，`shard recover` 负责流式恢复；元数据由 `arcset import-ec` 写入。
 - `--ec-parallel` 按 stripe 并行，缺省 1（串行）；stripe 之间只共享只读元数据，PG 行按 stripe 隔离。
 - 旧非流式 API 保留，不再作为新调用路径。
 
@@ -28,7 +28,7 @@
 
 ## 3. 编码流程
 
-输入：同一条带的 k 个 data shard（已移动/重命名到 arcset 的 partition 目录）和 m 个 EC 目标路径。
+输入：同一条带的 k 个 data shard（按 `t_shard_replica` 解析到的路径）和 m 个 EC 目标路径。
 
 1. 打开 k 个 data shard，取得各自 `file_size`；`padded_size = max(file_size)`。
 2. 创建 m 个 EC 文件（先写 `<path>.tmp`），截断到 0。
@@ -57,7 +57,7 @@
 3. `--target=data`：只重建 DATA 位置；最后一个 chunk 按 `original_size` 截断。
 4. `--target=all`：重建 DATA + EC；EC 文件保持 `padded_size`。
 5. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
-6. checksum 不更新；只更新 PG `last_check`、`state` 和 arcset `health`。
+6. checksum 不更新；数据面 `shard recover` 只写重建文件，元数据由 `arcset import-shard`/`import-ec` 和 `arcset validate` 更新。
 
 ## 5. 校验流程
 
@@ -75,7 +75,7 @@
   - 0-based `stripe_seq` / `pos`；
   - 使用 partition 目录与 `<seq>D-...` / `<seq>E.<ext>` / `<seq>P.<ext>` 命名；
   - 不再使用旧的 `<stripe>D<position>_` 1-based 命名。
-- 编码器只接收最终文件路径；placement 由 `arcset build-data` / `make-ec` 在 PG 中记录。
+- 编码器只接收最终文件路径；placement 由 `arcset import-shard`/`import-data` 在 PG 中记录，EC/PAD 由 `arcset import-ec` 记录。
 - EC/PAD 文件写入对应 partition 目录；PAD 0 字节。
 
 ## 7. 失败与恢复
