@@ -1,35 +1,38 @@
 # API / WebUI
 
-> 状态（2026-12）：WebUI 已拆为独立二进制 `packfs-webui`，不再是 `packfs` CLI 的子命令。旧端点、`internal/makeec`、`recoverec.Run` 已删除。API 只做元数据写入、只读查询和有限本地校验；数据面命令仍由 CLI/worker 执行。命令语义见 [commands-db.md](commands-db.md)。
+> 状态（2026-12）：WebUI 已拆为独立二进制 `packfs-webui`，不再是 `packfs` CLI 的子命令。旧端点、`internal/makeec`、`recoverec.Run` 已删除。API 支持元数据写入、只读查询、有限本地校验，以及单机串行 `/api/jobs`；数据面步骤由 job 内的 `packfs` CLI 执行。生产并行/分布式编排由 scalebox 负责。命令语义见 [commands-db.md](commands-db.md)，job 设计见 [webui-workflow.md](webui-workflow.md)。
 
 ## 0. 启动与部署
 
 ```sh
 go build -o packfs-webui ./cmd/webui
 PACKFS_PG_URL='postgres://...' ./packfs-webui \
-  --addr=127.0.0.1:8080 --db-dir=/data/packfs/datasets
+  --addr=127.0.0.1:8080 --db-dir=/data/packfs/datasets \
+  --job-dir=/data/packfs/jobs --packfs-bin=packfs
 ```
 
 - `--addr` 缺省为 `$PACKFS_WEBUI_ADDR`，未设置时 `127.0.0.1:8080`。
 - `--db-dir` 缺省为 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。
-- Docker 镜像与 compose 见 `build/webui/`、`build/compose.yaml`；容器内外必须用相同绝对路径挂载 dataset/shard 目录。
+- `--job-dir` 缺省为 `$PACKFS_WEBUI_JOB_DIR`、`$PACKFS_STORE_ROOT/jobs`，最后回退到 `<db-dir>/../jobs`。
+- `--packfs-bin` 缺省为 `$PACKFS_BIN` 或 `packfs`。
+- Docker 镜像与 compose 见 `build/webui/`、`build/compose.yaml`；镜像同时包含 `packfs` 和 `packfs-webui`。容器内外必须用相同绝对路径挂载 dataset/shard/job 目录。
 - 容器内的 `/api/fs/mounts` 只反映容器挂载命名空间，不反映宿主机 FUSE 挂载。
 
 ## 1. 职责边界
 
-- **API 负责**：dataset/arcset 元数据导入、副本登记、mark-built、validate、export，以及只读列表/详情/布局/fsck。
-- **API 不负责**：`shard pack/unpack/ec/pad/recover/copy`、FUSE 挂载/卸载。WebUI 只展示可复制的 CLI 命令。
-- `mark-built`、`validate`、`fsck` 会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
+- **API 负责**：dataset/arcset 元数据导入、副本登记、mark-built、validate、export，只读列表/详情/布局/fsck，以及预定义的串行 workflow job。
+- **API 不负责**：FUSE 挂载/卸载、并行/分布式调度、失败续跑。job 的数据面步骤调用 `packfs` CLI，但只接受预定义 job 类型，不提供任意命令代理。
+- `mark-built`、`validate`、`fsck` 和 job 数据面步骤会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
 - 导入、append、validate 等重复调用不产生重复行；`POST /api/datasets` 和 `POST /api/arcsets` 是创建操作，不是幂等。
 
 ## 2. 约定
 
 - `packfs-webui` 只持有一个 `--db-dir`；dataset 一律用 UID 定位，请求不接受客户端 `dataset_db` / `db_dir`。
-- `metadata_dir`、`root_dir` 是服务端本地路径，不做浏览器上传。
+- `metadata_dir`、`root_dir`、`job-dir` 是服务端本地路径，不做浏览器上传。
 - 列表分页：文件、shard、segment 和 arcset shard 列表在传 `limit`/`offset` 时返回 `{items,total,limit,offset}`，`limit` 缺省 200、最大 1000；文件/shard 列表在完全不传分页与过滤参数时兼容返回数组，segment 与带过滤参数的查询始终返回分页结构。`/api/datasets`、`/api/arcsets` 顶层摘要列表始终返回数组。
 - 响应：`{ok:true,data}` / `{ok:false,code,error}`；PG 未配置返回 503 + `PG_UNAVAILABLE`。
-- 当前未实现进程内串行化；同一 dataset/arcset 的写操作需由外部 router 串行，或依赖数据库约束与幂等兜底。
-- 长操作首版同步执行；暂不提供任务队列。
+- 元数据端点仍是同步调用；workflow 通过 `/api/jobs` 异步执行，单进程一次只允许一个 job。
+- job 状态只保存在内存，WebUI 重启后丢失；不提供持久化、队列、自动重试或断点续跑。
 
 ## 3. API
 
@@ -52,6 +55,18 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 | GET | `/api/arcsets/{id}/plan` | 只读条带布局 |
 | GET | `/api/fs/mounts` | 本机 packfs 挂载 |
 | POST | `/api/fs/fsck` | 只读完整性检查 |
+
+### workflow job
+
+| 方法 | 路由 | 说明 |
+|------|------|------|
+| POST | `/api/jobs` | 创建并启动 `dataset_pipeline` / `full_pipeline`，返回 `202` |
+| GET | `/api/jobs` | 列出当前进程内的 job |
+| GET | `/api/jobs/{id}` | job 状态和步骤 |
+| GET | `/api/jobs/{id}/logs?offset=N` | 增量读取 job 日志 |
+| POST | `/api/jobs/{id}/cancel` | 请求取消当前 job |
+
+`POST /api/jobs` 只接受预定义字段；不接收任意 CLI 参数。单进程有 active job 时返回 `409 JOB_BUSY`；未注入 pipeline runner 时返回 `503 JOB_UNAVAILABLE`；`full_pipeline` 未配置 PG 时返回 `503 PG_UNAVAILABLE`。
 
 ### dataset 元数据面
 
@@ -83,11 +98,12 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 
 页面：Dashboard、Datasets、Arcsets、Shards、Filesystem。
 
+- Datasets 页签：创建计划；`New Pipeline` 提交 `dataset_pipeline` 或 `full_pipeline` job。提交后打开 job 抽屉，显示步骤时间线、状态、日志、取消和 dataset/arcset 跳转。
 - Dataset 详情抽屉：Overview / Files / Shards；支持 import-shard、add-replica、mark-built；每个 shard 展示 pack/unpack CLI 命令。
 - Arcset 详情抽屉：Overview / Datasets / Shards / EC Layout；支持 append、import-data、import-shard、import-ec、import-recovered、副本、validate、expand、export。
 - EC Layout 只读展示 DATA/EC/PAD；编码与恢复命令由用户复制到 CLI。
 - Filesystem 展示挂载列表和 fsck；挂载/卸载只展示 CLI 命令。挂载列表是 `packfs-webui` 进程所在环境的本地视图；容器内只显示容器命名空间，宿主 FUSE 挂载需在宿主机用 CLI 查看。
-- 不展示介质/磁带状态，也不展示无法验证的数据面进度。
+- 不展示介质/磁带状态；job 日志只反映当前进程内的执行。
 - 页面风格和紧凑表格参考 `go-scalebox/cmd/webui`。
 
 ## 5. 尚未实现
@@ -95,5 +111,5 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - dataset / arcset 删除端点（级联范围待定）。
 - 单 shard 校验 / 单 shard 解包 API。
 - FUSE 挂载/卸载 API；挂载仍用 CLI。
-- 异步任务/轮询；长操作同步阻塞。
+- job 持久化、跨进程队列、并行/分布式执行、重启恢复。
 - dataset FUSE 挂载的 `t_shard_replica` / PG 回退。

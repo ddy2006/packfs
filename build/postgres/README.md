@@ -1,0 +1,186 @@
+# PostgreSQL 元数据 schema
+
+本目录的 [`arcset_schema.sql`](arcset_schema.sql) 定义 packfs 的全局 arcset 元数据。dataset 的文件、segment 和 DATA shard 计划保存在每个 dataset 自己的 SQLite 中，不在本库。
+
+## 1. 作用与边界
+
+- PostgreSQL 保存 arcset 的全局身份、dataset relation、DATA/EC/PAD 布局和物理副本。
+- 不保存 `t_file` / `t_segment`；这些在 dataset SQLite 中。
+- 没有跨库外键。dataset SQLite 与 PostgreSQL 通过 `dataset_uid`（以及 `dataset_seq`）做逻辑关联。
+- 本 schema 的源文件是 `build/postgres/arcset_schema.sql`；`internal/db/postgres_schema.sql` 是嵌入副本，修改时必须同步。
+- `t_fs_mount` 已废弃；新代码不写入，挂载状态以本机 OS 挂载表为准。
+
+## 2. 表关系
+
+```text
+t_arcset 1──N r_arcset_dataset_ref N──1 t_dataset_ref
+    │                                      │
+    └──1──N t_shard 1──N t_shard_replica   └──(逻辑关联 dataset SQLite)
+```
+
+`r_arcset_dataset_ref` 的 `UNIQUE(dataset_ref)` 保证一个 dataset 最多加入一个 arcset；`t_shard` 的 DATA 行指向 `t_dataset_ref`，EC/PAD 行不指向 dataset。
+
+## 3. 表字段
+
+### 3.1 `t_dataset_ref`
+
+全局 dataset 身份。对应 dataset SQLite 中的 `t_dataset`，但只保存跨库所需的身份和路径。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | PostgreSQL 内部主键；只在本库使用 |
+| `uid` | `UUID` | `NOT NULL`、`UNIQUE` | dataset 全局身份；与 dataset SQLite 的 `t_dataset.uid` 一致 |
+| `name` | `TEXT` | `NOT NULL` | dataset 展示名称；不是唯一键，也不能替代 `uid` |
+| `sqlite_path` | `TEXT` | `NOT NULL`、`UNIQUE` | dataset SQLite 的绝对路径；可随部署变化，不作为身份 |
+| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | dataset SQLite 元数据的快照；append 时写入 |
+| `create_time` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | 首次登记时间 |
+| `comment` | `TEXT` | 可空 | 备注 |
+
+### 3.2 `t_arcset`
+
+arcset 的生命周期和参数。arcset 是多个 dataset 的 EC 容器。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | arcset 主键；CLI/API 的 `--id` / `arcset_id` |
+| `name` | `TEXT` | `NOT NULL`、`UNIQUE` | arcset 名称 |
+| `label` | `TEXT` | 可空 | 展示标签 |
+| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | arcset 参数和扩展信息，见 §4 |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'defined'`，取值 `defined/building/completed` | 生命周期主状态；`completed` 表示当前内容校验通过，不是封存 |
+| `build_phase` | `TEXT` | `NOT NULL DEFAULT 'none'`，取值 `data/ec/none` | `building` 下的阶段；非 `building` 时为 `none` |
+| `health` | `TEXT` | `NOT NULL DEFAULT 'ok'`，取值 `ok/degraded/failed` | 当前内容健康状态，与 `status` 正交 |
+| `parity_degraded` | `BOOLEAN` | `NOT NULL DEFAULT false` | DATA 完整但 EC 副本缺失时为 `true` |
+| `current_path` | `TEXT` | 可空 | arcset 目标根目录；创建时写入绝对路径 |
+| `last_check` | `TIMESTAMPTZ` | 可空 | 最近一次校验时间 |
+| `comment` | `TEXT` | 可空 | 备注 |
+
+索引：`idx_t_arcset_status`、`idx_t_arcset_health`。
+
+### 3.3 `r_arcset_dataset_ref`
+
+arcset 与 dataset 的注册关系，以及 dataset 在 arcset 内的短标识和顺序。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | relation 主键 |
+| `arcset` | `BIGINT` | `NOT NULL`，外键 `t_arcset(id)`，级联删除 | 所属 arcset |
+| `dataset_ref` | `BIGINT` | `NOT NULL`，外键 `t_dataset_ref(id)`，级联删除 | 关联的全局 dataset 身份 |
+| `dataset_key` | `TEXT` | `NOT NULL`，`UNIQUE(arcset, dataset_key)` | dataset 在 arcset 内的短 key；用于 DATA shard 文件名前缀 |
+| `append_order` | `INTEGER` | `NOT NULL`，`UNIQUE(arcset, append_order)` | arcset 内的 append 顺序，0-based |
+
+其他约束：`UNIQUE(dataset_ref)`，保证一个 dataset 只加入一个 arcset。
+
+### 3.4 `t_shard`
+
+arcset 层的逻辑 shard 清单；包含 DATA、EC、PAD 三类。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | shard 主键；API 中的 `shard_id` |
+| `arcset` | `BIGINT` | `NOT NULL`，外键 `t_arcset(id)`，级联删除 | 所属 arcset |
+| `dataset_ref` | `BIGINT` | 可空，外键 `t_dataset_ref(id)`，级联删除 | DATA 行必填；EC/PAD 为 `NULL` |
+| `dataset_key` | `TEXT` | 可空 | DATA 行必填，复制自 relation；EC/PAD 为 `NULL` |
+| `seq` | `INTEGER` | 可空 | DATA 在 dataset 内的 shard 序号；EC/PAD 为 `NULL` |
+| `type` | `TEXT` | `NOT NULL`，取值 `DATA/EC/PAD` | shard 角色 |
+| `logical_path` | `TEXT` | `NOT NULL` | 规范相对路径 `<partition>/<logical_name>`，如 `00/000D-ds3f2a1c9b-0000.tar` |
+| `file_size` | `BIGINT` | `NOT NULL DEFAULT 0` | 物理 shard 文件大小；PAD 通常为 0 |
+| `sha256` | `TEXT` | 可空 | shard 文件 SHA-256 |
+| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | shard 扩展信息，见 §4 |
+| `partition` | `INTEGER` | 可空 | 分区编号；EC/PAD 也使用 |
+| `group_no` | `INTEGER` | 可空 | 分区组编号，0-based |
+| `stripe_seq` | `INTEGER` | 可空 | 分区组内条带序号，0-based |
+| `pos` | `INTEGER` | 可空 | 条带内位置；`0..k-1` 为 DATA，`k..k+m-1` 为 EC |
+| `last_check` | `TIMESTAMPTZ` | 可空 | 最近一次校验时间 |
+
+检查约束：
+
+- DATA 行必须有 `dataset_ref`、`dataset_key`、`seq`。
+- EC/PAD 行必须三者都为空。
+
+唯一索引：
+
+- `UNIQUE(arcset, logical_path)`：同一 arcset 的逻辑路径唯一。
+- `UNIQUE(arcset, dataset_ref, seq) WHERE type='DATA'`：DATA 的 dataset 内序号唯一。
+- `UNIQUE(arcset, group_no, stripe_seq, pos)`：条带位置唯一。
+- `UNIQUE(arcset, partition, stripe_seq)`：一个 partition 在一个 stripe 中最多一个 shard。
+
+普通索引：`idx_t_shard_arcset`、`idx_t_shard_dataset_ref`、`idx_t_shard_partition`。
+
+### 3.5 `t_shard_replica`
+
+shard 的物理副本。一个 shard 可以有多个副本。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | 副本主键 |
+| `shard` | `BIGINT` | `NOT NULL`，外键 `t_shard(id)`，级联删除 | 所属逻辑 shard |
+| `kind` | `TEXT` | `NOT NULL`，取值 `global/node/object/offline` | 副本类型：全局目录、计算节点、对象存储、离线介质 |
+| `node_ip` | `TEXT` | 可空；`kind='node'` 时必填 | 计算节点 IP |
+| `root` | `TEXT` | `NOT NULL DEFAULT ''` | `global` 为目录；`node` 为节点绝对路径；`object` 为对象池名；`offline` 为介质编号 |
+| `rel_path` | `TEXT` | `NOT NULL DEFAULT ''` | 相对根的路径或对象 key；为空表示与 `logical_path` 相同 |
+| `state` | `TEXT` | `NOT NULL DEFAULT 'online'`，取值 `online/offline/staging` | 副本可读状态；`offline` 不直接读 |
+| `priority` | `INTEGER` | `NOT NULL DEFAULT 0` | 读取优先级，数值小优先 |
+| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | 副本扩展信息 |
+| `last_check` | `TIMESTAMPTZ` | 可空 | 最近一次校验时间 |
+
+约束与索引：
+
+- 检查约束：`kind <> 'node' OR node_ip IS NOT NULL`。
+- `UNIQUE(shard, kind, COALESCE(node_ip,''), root, rel_path)`：同一物理副本幂等。
+- `ix_t_shard_replica_shard(shard, priority)`：按 shard 取可读副本。
+- `ix_t_shard_replica_kind_root(kind, root)`：按存储类型/根查询。
+
+当前实现只读取 `global` / `node`；`object` / `offline` 只保存元数据，实际取回由下游完成。
+
+### 3.6 `t_fs_mount`（已废弃）
+
+旧版挂载记录表。新代码不写入；挂载状态以本机 OS 挂载表为准。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | 记录主键 |
+| `mount_point` | `TEXT` | `NOT NULL`、`UNIQUE` | 挂载点 |
+| `type` | `TEXT` | `NOT NULL`，取值 `dataset/arcset` | 挂载对象类型 |
+| `dataset_uid` | `UUID` | 可空 | dataset 挂载时的 UID |
+| `arcset` | `BIGINT` | 可空，外键 `t_arcset(id)`，级联删除 | arcset 挂载时的 ID |
+| `create_time` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | 记录创建时间 |
+
+检查约束：dataset 类型必须有 `dataset_uid` 且 `arcset` 为空；arcset 类型反之。
+
+## 4. JSON 字段常用键
+
+JSON 字段不是外键，键由业务代码写入。当前常用键如下。
+
+### `t_arcset.metadata`
+
+| 键 | 含义 |
+|----|------|
+| `ec` | EC 参数，格式 `k+m`，如 `8+4` |
+| `group_count` | 分区组数量 |
+| `layout` | `raid3` / `raid5` |
+| `partition_width` | partition 目录数字位数 |
+| `seq_width` | shard 文件名 seq 位数 |
+| `partition_capacity` | 单 partition 规划容量（字节） |
+| `data_capacity` | 可用数据容量（规划值） |
+| `raw_capacity` | 原始容量（规划值） |
+| `create_time` | 创建时间（RFC3339） |
+| `format` | append 时从 dataset 继承的 shard 格式 |
+| `compress` | append 时从 dataset 继承的压缩方式 |
+| `shard_max_bytes` | append 时继承的 shard 大小上限（如有） |
+
+### `t_shard.metadata`
+
+| 键 | 含义 |
+|----|------|
+| `padded_size` | EC 条带补齐后的 shard 大小 |
+| `original_size` | shard 原始大小 |
+| `data_bytes` | DATA 实际数据字节数 |
+
+`t_dataset_ref.metadata` 是 dataset SQLite 元数据的快照，常用键见 [`../sqlite/README.md`](../sqlite/README.md)。
+
+## 5. 相关文档
+
+- 两层存储与跨库顺序：[`../../docs/design/storage-architecture.md`](../../docs/design/storage-architecture.md)
+- shard 定位与副本模型：[`../../docs/design/shard-location.md`](../../docs/design/shard-location.md)
+- arcset 生命周期：[`../../docs/design/arcset-lifecycle.md`](../../docs/design/arcset-lifecycle.md)
+- 命令语义：[`../../docs/design/commands-db.md`](../../docs/design/commands-db.md)

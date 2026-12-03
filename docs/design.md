@@ -1,6 +1,6 @@
 # packfs 设计文档
 
-> 2026-10-23：缺口与后续功能的概要设计（讨论中）见 [docs/design/](design/README.md)，术语见 [docs/design/glossary.md](design/glossary.md)。数据库分两层：dataset SQLite + 全局 PostgreSQL，见 [design/storage-architecture.md](design/storage-architecture.md)。磁带相关职责归下游存储系统；arcset 状态模型以 [design/arcset-lifecycle.md](design/arcset-lifecycle.md) 为准（`defined` / `building` / `completed` + health）。
+> 2026-10-23：缺口与后续功能的概要设计（讨论中）见 [docs/design/](design/README.md)，术语见 [docs/design/glossary.md](design/glossary.md)。数据库分两层：dataset SQLite + 全局 PostgreSQL，见 [design/storage-architecture.md](design/storage-architecture.md)。arcset 状态模型以 [design/arcset-lifecycle.md](design/arcset-lifecycle.md) 为准（`defined` / `building` / `completed` + health）。
 >
 > 2026-12 起，固定目录、副本、定位与增量构建以 [design/shard-location.md](design/shard-location.md) 为准；命令与状态矩阵以 [design/commands-db.md](design/commands-db.md)、[design/arcset-lifecycle.md](design/arcset-lifecycle.md) 为准。
 

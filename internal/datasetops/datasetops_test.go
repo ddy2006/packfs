@@ -73,6 +73,32 @@ func TestCreateBuildScanMarkBuilt(t *testing.T) {
 	}
 }
 
+func TestCreateDefaultShardRootIsPerDataset(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	dbDir := filepath.Join(tmp, "db")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.dat"), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+		RootDir: src,
+		Name:    "per-dataset",
+		DBDir:   dbDir,
+		Format:  "bin",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got, _ := result.Dataset.Metadata["shard_root"].(string)
+	want := filepath.Join(dbDir, result.Dataset.UID, "shard")
+	if got != want {
+		t.Fatalf("default shard_root = %q, want %q", got, want)
+	}
+}
+
 func TestValidateUID(t *testing.T) {
 	if err := dataset.ValidateUID("11111111-1111-4111-8111-111111111111"); err != nil {
 		t.Fatal(err)

@@ -10,15 +10,22 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ddy2006/packfs/cmd/webui/job"
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
 )
 
+// JobRunFunc executes one workflow job. It is injected by main after the
+// pipeline is constructed; tests can replace it with a fake.
+type JobRunFunc func(context.Context, *job.Job) error
+
 // Server holds the HTTP handler dependencies.
 type Server struct {
-	Pool  *pgxpool.Pool
-	DBDir string
+	Pool   *pgxpool.Pool
+	DBDir  string
+	Jobs   *job.Manager
+	JobRun JobRunFunc
 }
 
 // New creates an API server. Pool may be nil when PostgreSQL is not
@@ -27,13 +34,24 @@ func New(pool *pgxpool.Pool, dbDir string) *Server {
 	if dbDir == "" {
 		dbDir = dataset.DefaultDBDir()
 	}
-	return &Server{Pool: pool, DBDir: dbDir}
+	return &Server{
+		Pool:  pool,
+		DBDir: dbDir,
+		Jobs:  job.NewManager(0),
+	}
 }
 
 // RegisterRoutes registers all API routes on the mux.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	// Health
 	mux.HandleFunc("GET /api/health", s.health)
+
+	// Jobs
+	mux.HandleFunc("POST /api/jobs", s.createJob)
+	mux.HandleFunc("GET /api/jobs", s.listJobs)
+	mux.HandleFunc("GET /api/jobs/{id}", s.getJob)
+	mux.HandleFunc("GET /api/jobs/{id}/logs", s.jobLogs)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJob)
 
 	// Datasets
 	mux.HandleFunc("GET /api/datasets", s.listDatasets)

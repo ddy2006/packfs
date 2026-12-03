@@ -21,7 +21,8 @@
 | [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 已实现（核心） |
 | [downstream-handoff.md](downstream-handoff.md) | 命名契约、manifest、分区映射 | P0 | 讨论中 |
 | [fuse.md](fuse.md) | mount/unmount/fsck、arcset 挂载、OS 挂载表 | P0 | 已实现（Linux 实测通过） |
-| [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | API 新端点已实现；WebUI 已拆为独立服务；旧端点已删除 |
+| [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | API 新端点已实现；WebUI 已拆为独立服务；串行 job 已接入 |
+| [webui-workflow.md](webui-workflow.md) | WebUI 单机串行 job、REST job 接口、CLI 数据面执行；生产由 scalebox 接管 | P1 | MVP 已实现 |
 | [packaging.md](packaging.md) | 压缩校验、输出目录、分组计划、并行、ISO、分布式约定 | P1 | 已实现（核心）；旧 scalebox 示例已删除 |
 | [platform.md](platform.md) | PostgreSQL、测试、文档同步、补全 | P1 | 部分实现 |
 

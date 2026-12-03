@@ -121,7 +121,13 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 
 	targetRoot := opts.TargetRoot
 	if targetRoot == "" {
-		targetRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
+		if opts.DBDir != "" {
+			// WebUI keeps many SQLite files in one directory. Isolate each
+			// dataset's shard files by UID to avoid filename collisions.
+			targetRoot = filepath.Join(opts.DBDir, uid, "shard")
+		} else {
+			targetRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
+		}
 	}
 	targetRoot, err = filepath.Abs(targetRoot)
 	if err != nil {

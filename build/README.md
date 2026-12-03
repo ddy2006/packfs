@@ -33,10 +33,11 @@ curl http://127.0.0.1:8080/api/health
 | 服务 | 容器 | 说明 |
 |------|------|------|
 | `postgres` | `packfs-pg` | 初始化 `postgres/arcset_schema.sql` |
-| `webui` | `packfs-webui` | 独立 `packfs-webui` 二进制；连接 `postgres` |
+| `webui` | `packfs-webui` | `packfs-webui` + `packfs` CLI；连接 `postgres` |
 
 - WebUI 默认只绑定宿主机 `127.0.0.1:8080`，不直接暴露到外网；需要远程访问时自行加反向代理和认证。
 - WebUI 镜像使用 CGO（`mattn/go-sqlite3`），运行阶段为 Debian slim，不使用 scratch/alpine。
+- WebUI 镜像内置 `packfs` CLI，用于 `New Pipeline` 的 `shard pack/verify/pad/ec` 和 `arcset export`；CLI 与 WebUI 来自同一构建上下文。
 - 数据卷为 `build_packfs-pgdata`；首次启动时执行 `arcset_schema.sql`。修改 schema 后需重建卷：
 
 ```sh
@@ -57,8 +58,12 @@ PACKFS_STORE_ROOT=/srv/packfs docker compose -f build/compose.yaml up -d --build
 容器内默认：
 
 - `PACKFS_DATASET_DB_DIR=${PACKFS_STORE_ROOT}/datasets`
+- `PACKFS_WEBUI_JOB_DIR=${PACKFS_STORE_ROOT}/jobs`
+- `PACKFS_BIN=/usr/local/bin/packfs`
 - `PACKFS_WEBUI_ADDR=:8080`
 - `PACKFS_PG_URL=postgres://packfs:${POSTGRES_PASSWORD:-changeme}@postgres:5432/packfs?sslmode=disable`
+
+WebUI 的 `New Pipeline` 会在 `PACKFS_WEBUI_JOB_DIR` 下创建每个 job 的 metadata 目录，并调用内置 `packfs` 执行数据面步骤。该目录必须位于已挂载的同一绝对路径下；compose 已将它放在 `${PACKFS_STORE_ROOT}/jobs`。
 
 Filesystem 页签只显示容器挂载命名空间中的 packfs 挂载；宿主 FUSE 挂载需在宿主机用 `packfs fs list` 查看。
 

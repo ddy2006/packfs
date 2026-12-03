@@ -1,6 +1,6 @@
-// packfs WebUI — metadata console.
-// The browser never starts pack/ec/recover/copy; data-plane commands are shown
-// as copyable CLI snippets. All writes below are metadata imports or checks.
+// packfs WebUI — metadata console and serial workflow jobs.
+// Data-plane job steps run through the WebUI job API (packfs CLI); direct
+// metadata writes below remain imports, checks, and lifecycle updates.
 (function () {
   'use strict';
 
@@ -54,6 +54,8 @@
     defined: 'blue', completed: 'green',
     ok: 'green', degraded: 'orange', failed: 'red',
     planned: 'default', packing: 'orange', packed: 'green',
+    running: 'blue', succeeded: 'green', canceled: 'default',
+    pending: 'default', skipped: 'default',
     DATA: 'blue', EC: 'purple', PAD: 'default',
     online: 'green', offline: 'default', staging: 'orange',
     global: 'blue', node: 'purple', object: 'cyan',
@@ -192,7 +194,7 @@
     const fields = opts.fields || [];
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
-    mask.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+    mask.innerHTML = `<div class="modal${opts.wide ? ' wide' : ''}" role="dialog" aria-modal="true">
       <div class="modal-head">
         <div><h2 class="modal-title">${esc(opts.title)}</h2>${opts.desc ? `<p class="modal-sub">${esc(opts.desc)}</p>` : ''}</div>
         <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="icon"><use href="#i-x"></use></svg></button>
@@ -444,11 +446,13 @@
     const rows = state.datasets;
     root.innerHTML = pageHead('Datasets', `${rows.length} 个 dataset · 读取 ${safe(state.health && state.health.dataset_db_dir, '--db-dir')}`,
       `<button class="btn" id="ds-refresh-page"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>
-       <button class="btn btn-primary" id="ds-new"><svg class="icon icon-sm"><use href="#i-plus"></use></svg> New Dataset</button>`)
+       <button class="btn" id="ds-new"><svg class="icon icon-sm"><use href="#i-plus"></use></svg> New Dataset</button>
+       <button class="btn btn-primary" id="ds-pipeline"><svg class="icon icon-sm"><use href="#i-plus"></use></svg> New Pipeline</button>`)
       + (state.coreError ? alertBlock('warn', state.coreError) : '')
-      + card('Dataset plans', '创建只写计划；打包与解包由 CLI 完成，WebUI 只导入元数据。', datasetTable(rows), '');
+      + card('Dataset plans', 'New Dataset 只写计划；New Pipeline 串行执行打包、校验和可选 arcset 流程。', datasetTable(rows), '');
     $('#ds-refresh-page').addEventListener('click', () => renderDatasetsPage());
     $('#ds-new').addEventListener('click', openCreateDataset);
+    $('#ds-pipeline').addEventListener('click', openPipelineModal);
   }
 
   function openCreateDataset() {
@@ -459,7 +463,7 @@
       fields: [
         { name: 'root_dir', label: 'Source root', required: true, wide: true, placeholder: '/data/source' },
         { name: 'name', label: 'Name', placeholder: '默认取目录名' },
-        { name: 'shard_root', label: 'Shard root', placeholder: '默认 <db_dir>/shard' },
+        { name: 'shard_root', label: 'Shard root', placeholder: '默认 <db_dir>/<uid>/shard' },
         { name: 'format', label: 'Format', type: 'select', value: 'bin', options: [{ value: 'bin', label: 'bin' }, { value: 'tar', label: 'tar' }, { value: 'iso', label: 'iso' }] },
         { name: 'compress', label: 'Compress', type: 'select', value: '', options: [{ value: '', label: 'none' }, { value: 'zstd', label: 'zstd' }, { value: 'xz', label: 'xz' }, { value: 'segment:zstd', label: 'segment:zstd' }, { value: 'segment:xz', label: 'segment:xz' }] },
         { name: 'shard_max_bytes', label: 'Shard max bytes', type: 'number', value: '1073741824', min: 1 },
@@ -480,6 +484,183 @@
         close();
         toast('Dataset 计划已创建');
         await renderDatasetsPage();
+      },
+    });
+  }
+
+  function openPipelineModal() {
+    const yesNo = [{ value: 'true', label: 'yes' }, { value: 'false', label: 'no' }];
+    openFormModal({
+      title: 'New Pipeline',
+      desc: '串行执行 dataset/arcset 流程。full_pipeline 需要 PostgreSQL；data-plane 步骤由服务端 packfs CLI 执行。',
+      submitText: 'Start',
+      wide: true,
+      fields: [
+        { name: 'type', label: 'Job type', type: 'select', value: 'full_pipeline', options: [
+          { value: 'full_pipeline', label: 'full pipeline (dataset + arcset)' },
+          { value: 'dataset_pipeline', label: 'dataset only' },
+        ] },
+        { name: 'root_dir', label: 'Source root', required: true, wide: true, placeholder: '/data/source' },
+        { name: 'name', label: 'Dataset name', placeholder: '默认取目录名' },
+        { name: 'shard_root', label: 'Shard root', placeholder: '默认 <db_dir>/<uid>/shard' },
+        { name: 'format', label: 'Format', type: 'select', value: 'bin', options: [{ value: 'bin', label: 'bin' }, { value: 'tar', label: 'tar' }, { value: 'iso', label: 'iso' }] },
+        { name: 'compress', label: 'Compress', type: 'select', value: '', options: [{ value: '', label: 'none' }, { value: 'zstd', label: 'zstd' }, { value: 'xz', label: 'xz' }, { value: 'segment:zstd', label: 'segment:zstd' }, { value: 'segment:xz', label: 'segment:xz' }] },
+        { name: 'shard_max_bytes', label: 'Shard max bytes', type: 'number', value: '1073741824', min: 1 },
+        { name: 'group_regex', label: 'Group regex', placeholder: 'optional, e.g. ch([0-9]+)' },
+        { name: 'group_index', label: 'Group index', type: 'number', value: '1', min: 0 },
+        { name: 'group_size', label: 'Group size', type: 'number', value: '0', min: 0 },
+        { name: 'shard_sort_regex', label: 'Sort regex', placeholder: 'optional' },
+        { name: 'shard_sort_index', label: 'Sort index', placeholder: 'optional, e.g. 1,2' },
+        { name: 'verify_checksum', label: 'Verify checksum', type: 'select', value: 'true', options: yesNo },
+        { name: 'export', label: 'Export arcset.json', type: 'select', value: 'false', options: [{ value: 'false', label: 'no' }, { value: 'true', label: 'yes' }] },
+        { name: 'arcset_name', label: 'Arcset name', placeholder: 'full pipeline only' },
+        { name: 'arcset_target_root', label: 'Arcset target root', placeholder: '/data/arcset' },
+        { name: 'arcset_ec', label: 'Arcset EC', type: 'select', value: '4+2', options: [
+          { value: '4+2', label: '4+2' }, { value: '8+2', label: '8+2' }, { value: '8+4', label: '8+4' },
+          { value: '12+4', label: '12+4' }, { value: '16+6', label: '16+6' }, { value: '8', label: '8 (no EC)' },
+        ] },
+        { name: 'arcset_groups', label: 'Arcset groups', type: 'number', value: '1', min: 1 },
+        { name: 'arcset_layout', label: 'Arcset layout', type: 'select', value: 'raid3', options: [{ value: 'raid3', label: 'raid3' }, { value: 'raid5', label: 'raid5' }] },
+        { name: 'arcset_partition_capacity', label: 'Partition capacity', value: '10GB', placeholder: 'e.g. 10GB' },
+        { name: 'arcset_shard_max_bytes', label: 'Arcset shard max bytes', type: 'number', value: '1073741824', min: 1 },
+      ],
+      onSubmit: async (v, close) => {
+        const num = (s, fallback) => {
+          const n = parseInt(s, 10);
+          return Number.isFinite(n) ? n : (fallback || 0);
+        };
+        const type = v.type;
+        const body = {
+          type,
+          root_dir: v.root_dir.trim(),
+          name: v.name.trim(),
+          shard_root: v.shard_root.trim(),
+          format: v.format,
+          compress: v.compress,
+          shard_max_bytes: num(v.shard_max_bytes),
+          shard_sort_regex: v.shard_sort_regex.trim(),
+          shard_sort_index: v.shard_sort_index.trim(),
+          group_regex: v.group_regex.trim(),
+          group_index: num(v.group_index, 1),
+          group_size: num(v.group_size),
+          verify_checksum: v.verify_checksum === 'true',
+          export: v.export === 'true',
+        };
+        if (type === 'full_pipeline') {
+          if (!v.arcset_name.trim() || !v.arcset_target_root.trim() || !v.arcset_partition_capacity.trim()) {
+            throw new Error('full_pipeline requires arcset name, target root and partition capacity');
+          }
+          body.arcset = {
+            name: v.arcset_name.trim(),
+            target_root: v.arcset_target_root.trim(),
+            ec: v.arcset_ec,
+            groups: num(v.arcset_groups, 1),
+            layout: v.arcset_layout,
+            partition_capacity: v.arcset_partition_capacity.trim(),
+            shard_max_bytes: num(v.arcset_shard_max_bytes),
+          };
+        }
+        const res = await api('/api/jobs', { method: 'POST', body });
+        close();
+        toast('Pipeline 已启动');
+        openJobDrawer(res.job_id);
+      },
+    });
+  }
+
+  function jobStepsTable(steps) {
+    if (!steps || !steps.length) return emptyBlock('没有步骤', '∅');
+    return `<div class="table-wrap"><table class="compact-table">
+      <thead><tr><th>Step</th><th>Status</th><th>Started</th><th>Finished</th><th>Result / error</th></tr></thead>
+      <tbody>${steps.map(s => {
+        let text = '-';
+        if (s.error) text = s.error;
+        else if (s.result && Object.keys(s.result).length) text = JSON.stringify(s.result);
+        return `<tr><td class="mono">${esc(s.name)}</td><td>${statusTag(s.status)}</td>
+          <td>${esc(fmtTime(s.started_at))}</td><td>${esc(fmtTime(s.finished_at))}</td>
+          <td class="path"><span class="cell-main mono" title="${esc(text)}">${esc(text)}</span></td></tr>`;
+      }).join('')}</tbody></table></div>`;
+  }
+
+  function openJobDrawer(jobID) {
+    let timer = null;
+    let closed = false;
+    let logOffset = 0;
+    let logLines = [];
+
+    async function render(body, ctx) {
+      clearTimeout(timer);
+      if (closed) return;
+      let v;
+      try {
+        v = await api(`/api/jobs/${encodeURIComponent(jobID)}`);
+      } catch (err) {
+        body.innerHTML = alertBlock('error', err && err.message ? err.message : String(err));
+        return;
+      }
+      try {
+        const data = await api(`/api/jobs/${encodeURIComponent(jobID)}/logs?offset=${logOffset}`);
+        if (data.dropped) { logLines = []; logOffset = 0; }
+        if (data.lines && data.lines.length) logLines.push(...data.lines);
+        logOffset = data.next_offset || logOffset;
+      } catch (_) { /* keep the last logs */ }
+
+      ctx.setTitle(`Job ${shortId(jobID)}`, `${esc(v.type)} · ${esc(v.status)}`);
+      const result = v.result || {};
+      const summary = descGrid([
+        descItem('Status', statusTag(v.status)),
+        descItem('Type', esc(v.type)),
+        descItem('Current step', esc(safe(v.current_step))),
+        descItem('Created', esc(fmtTime(v.created_at))),
+        descItem('Finished', esc(fmtTime(v.finished_at))),
+        descItem('Dataset', result.dataset_uid ? esc(shortId(result.dataset_uid)) : '-', { mono: true }),
+      ]);
+      const actions = `<button class="btn btn-sm" id="job-refresh"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>` +
+        (v.status === 'running' ? `<button class="btn btn-sm btn-danger" id="job-cancel">Cancel</button>` : '');
+      body.innerHTML = card('Job', '内存 job；WebUI 重启后状态丢失。', summary, actions)
+        + (v.error ? alertBlock('error', v.error) : '')
+        + card('Steps', '按顺序执行；失败后的步骤为 skipped。', jobStepsTable(v.steps || []))
+        + card('Logs', '最多保留最近 2000 行。', `<pre class="code-block" id="job-log" style="max-height:360px;overflow:auto">${esc(logLines.length ? logLines.join('\n') : 'No logs yet.')}</pre>`)
+        + `<div class="wrap-actions" style="margin-top:14px">
+          ${result.dataset_uid ? '<button class="btn" id="job-view-dataset">View dataset</button>' : ''}
+          ${result.arcset_id ? '<button class="btn" id="job-view-arcset">View arcset</button>' : ''}
+        </div>`;
+
+      const log = $('#job-log', body);
+      if (log) log.scrollTop = log.scrollHeight;
+      $('#job-refresh', body).addEventListener('click', () => ctx.refresh());
+      const cancel = $('#job-cancel', body);
+      if (cancel) cancel.addEventListener('click', () => confirmModal(
+        'Cancel job?', '尽力终止当前步骤；已完成步骤不回滚。', async () => {
+          await api(`/api/jobs/${encodeURIComponent(jobID)}/cancel`, { method: 'POST' });
+          toast('已请求取消');
+          await ctx.refresh();
+        }, { submitText: 'Cancel job', danger: true }));
+      const viewDataset = $('#job-view-dataset', body);
+      if (viewDataset) viewDataset.addEventListener('click', () => {
+        ctx.close();
+        openDatasetDrawer(result.dataset_uid);
+      });
+      const viewArcset = $('#job-view-arcset', body);
+      if (viewArcset) viewArcset.addEventListener('click', () => {
+        ctx.close();
+        openArcsetDrawer(result.arcset_id);
+      });
+
+      if (!closed && v.status === 'running') {
+        timer = setTimeout(() => render(body, ctx), 1200);
+      }
+    }
+
+    openDrawer({
+      title: `Job ${shortId(jobID)}`,
+      subtitle: 'serial workflow',
+      tabs: [{ key: 'job', label: 'Job', render }],
+      onClose: () => {
+        closed = true;
+        clearTimeout(timer);
+        if (state.page === 'datasets') renderDatasetsPage();
+        else if (state.page === 'arcsets') renderArcsetsPage();
       },
     });
   }

@@ -30,6 +30,8 @@ services:
       PACKFS_WEBUI_ADDR: ":8080"
       PACKFS_PG_URL: postgres://packfs:${POSTGRES_PASSWORD:-changeme}@postgres:5432/packfs?sslmode=disable
       PACKFS_DATASET_DB_DIR: ${PACKFS_STORE_ROOT:-/data/packfs}/datasets
+      PACKFS_WEBUI_JOB_DIR: ${PACKFS_STORE_ROOT:-/data/packfs}/jobs
+      PACKFS_BIN: /usr/local/bin/packfs
     ports:
       - "127.0.0.1:${PACKFS_WEBUI_PORT:-8080}:8080"
     volumes:
