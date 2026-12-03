@@ -48,7 +48,69 @@ bash full-pipeline.sh --with-ec
 bash full-pipeline.sh --clean
 ```
 
-### 3. FUSE 挂载（可选）
+### 3. Docker 镜像（保留现有脚本调用）
+
+镜像以 `packfs/cli:latest` 为基础，容器内仍执行原来的 `bash full-pipeline.sh`，不增加新的 CLI 参数层。
+
+```sh
+cd examples/astro
+make build          # 先构建 build/cli，再构建 packfs/astro:latest
+```
+
+仅 dataset 流程：
+
+```sh
+make run
+# 等价于：
+# docker run --rm -v "$PWD:/work" \
+#   -e DATA_ROOT=/work/data packfs/astro:latest bash full-pipeline.sh
+```
+
+完整 arcset/EC/recover 流程：
+
+```sh
+export PACKFS_PG_URL='postgres://packfs:changeme@host.docker.internal:5432/packfs?sslmode=disable'
+make run-ec
+```
+
+也可以直接调用原脚本：
+
+```sh
+docker run --rm --add-host=host.docker.internal:host-gateway \
+  -v "$PWD:/work" \
+  -e DATA_ROOT=/work/data \
+  -e PACKFS_PG_URL="$PACKFS_PG_URL" \
+  packfs/astro:latest bash full-pipeline.sh --with-ec
+```
+
+`full-pipeline.sh` 会清理并重建 `DATA_ROOT`；挂载目录下的 `data/` 必须是可丢弃目录。
+
+Docker 测试脚本 `docker-test.sh` 通过环境变量控制：
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `PACKFS_TEST_IMAGE` | `packfs/astro:latest` | 被测镜像 |
+| `PACKFS_TEST_WORK` | 临时目录 | 挂载到容器 `/work`，实际数据在 `$PACKFS_TEST_WORK/data`；显式指定时保留 |
+| `PACKFS_TEST_PG_URL` | — | 设置时追加 `--with-ec`，跑完整流程 |
+| `PACKFS_TEST_EC` | `4+2` | 传给 `full-pipeline.sh --ec` |
+| `PACKFS_TEST_SHARD_MAX_BYTES` | — | 映射为 `SHARD_MAX_BYTES` |
+| `PACKFS_TEST_PARTITION_CAPACITY` | — | 映射为 `PARTITION_CAPACITY` |
+| `PACKFS_TEST_KEEP_WORK` | `0` | 设为 `1` 保留默认临时工作目录 |
+| `PACKFS_TEST_SKIP_BUILD` | `0` | 设为 `1` 跳过镜像构建 |
+
+```sh
+# dataset-only
+./docker-test.sh
+
+# 完整流程；PG 地址必须是容器可访问的地址
+PACKFS_TEST_PG_URL='postgres://packfs:changeme@host.docker.internal:5432/packfs?sslmode=disable' \
+  ./docker-test.sh
+
+# 或由 make 先构建镜像再测试
+make test
+```
+
+### 4. FUSE 挂载（可选）
 
 ```sh
 # dataset：从含 *.db 的目录自动发现
@@ -85,6 +147,9 @@ packfs fs umount --mount-point=/tmp/packfs-mnt
 | `full-pipeline.sh` | dataset + arcset + EC + recover 全流程 |
 | `MANUAL.md` | 纯手工 CLI 操作步骤（推荐按此验收） |
 | `unpack.sh` | 解包辅助（转发 `shard unpack`） |
+| `Dockerfile` / `.dockerignore` | 基于 `packfs/cli` 的 astro 示例镜像 |
+| `Makefile` | `build` / `run` / `run-ec` / `test` / `shell` / `clean` |
+| `docker-test.sh` | 环境变量控制的 Docker 测试入口 |
 
 旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除；分布式调度由外部流水线直接调用 `shard pack/ec/pad/recover/copy`。
 

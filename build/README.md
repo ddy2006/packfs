@@ -79,3 +79,15 @@ make build                 # hub.cstcloud.cn/packfs/database
 make push
 make clean
 ```
+
+## 单独构建 CLI 镜像
+
+`build/cli` 把 `packfs` CLI 编进镜像，并在镜像内提供数据面/元数据面脚本；脚本通过结果目录（默认 `$PACKFS_WORK_ROOT/results`）下的文件传递数据面产物。
+
+```sh
+cd build/cli
+make build                 # packfs/cli:latest 与 packfs/cli:0.1.0
+make shell
+```
+
+调用方式与目录约定见 [`cli/README.md`](cli/README.md)。
