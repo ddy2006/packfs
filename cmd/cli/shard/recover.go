@@ -28,6 +28,7 @@ func recoverCmd() *cobra.Command {
 			target, _ := cmd.Flags().GetString("target")
 			outputDir, _ := cmd.Flags().GetString("output-dir")
 			metadataOut, _ := cmd.Flags().GetString("metadata-out")
+			ioMode, _ := cmd.Flags().GetString("io-mode")
 			chunkStr, _ := cmd.Flags().GetString("ec-chunk-size")
 			chunk := 0
 			if chunkStr != "" {
@@ -48,7 +49,7 @@ func recoverCmd() *cobra.Command {
 				ArcsetID: id, ShardFile: shardFile,
 				Group: intFlag(cmd, "group"), Stripe: intFlag(cmd, "stripe-seq"),
 				Pos: intFlag(cmd, "pos"), Target: target, ChunkSize: chunk,
-				OutputDir: outputDir,
+				OutputDir: outputDir, IOMode: ioMode,
 			})
 			if err != nil {
 				return err
@@ -80,5 +81,6 @@ func recoverCmd() *cobra.Command {
 	cmd.Flags().String("ec-chunk-size", "8MiB", "streaming EC chunk size")
 	cmd.Flags().String("output-dir", "", "override recovery output root")
 	cmd.Flags().String("metadata-out", "", "directory for shards.tsv/replicas.tsv")
+	cmd.Flags().String("io-mode", "", "recovery I/O mode: stream (default) or legacy")
 	return cmd
 }

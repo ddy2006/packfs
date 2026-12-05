@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/shard"
 	"github.com/ddy2006/packfs/internal/shardmeta"
@@ -29,6 +30,16 @@ func packCmd() *cobra.Command {
 			}
 			outputDir, _ := cmd.Flags().GetString("output-dir")
 			metadataOut, _ := cmd.Flags().GetString("metadata-out")
+			ioMode, _ := cmd.Flags().GetString("io-mode")
+			chunkStr, _ := cmd.Flags().GetString("io-chunk-size")
+			chunk := 0
+			if chunkStr != "" {
+				v, err := arcsetops.ParseBytes(chunkStr)
+				if err != nil {
+					return errors.NewUsage(fmt.Sprintf("invalid --io-chunk-size: %v", err))
+				}
+				chunk = int(v)
+			}
 
 			absDB, err := filepath.Abs(dbPath)
 			if err != nil {
@@ -45,6 +56,8 @@ func packCmd() *cobra.Command {
 				DatasetDBPath: absDB,
 				Seq:           seq,
 				OutputDir:     outputDir,
+				IOMode:        ioMode,
+				ChunkSize:     chunk,
 			})
 			if err != nil {
 				return err
@@ -77,5 +90,7 @@ func packCmd() *cobra.Command {
 	cmd.Flags().Int("dataset-seq", -1, "dataset-local shard seq")
 	cmd.Flags().String("output-dir", "", "override shard output directory")
 	cmd.Flags().String("metadata-out", "", "directory for shards.tsv/replicas.tsv")
+	cmd.Flags().String("io-mode", "", "bin I/O mode: stream (default) or legacy")
+	cmd.Flags().String("io-chunk-size", "8MiB", "bin streaming chunk size")
 	return cmd
 }

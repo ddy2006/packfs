@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/copyops"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/location"
@@ -31,6 +32,16 @@ func copyCmd() *cobra.Command {
 			fromRoot, _ := cmd.Flags().GetString("from-root")
 			move, _ := cmd.Flags().GetBool("move")
 			metadataOut, _ := cmd.Flags().GetString("metadata-out")
+			ioMode, _ := cmd.Flags().GetString("io-mode")
+			chunkStr, _ := cmd.Flags().GetString("io-chunk-size")
+			chunk := 0
+			if chunkStr != "" {
+				v, err := arcsetops.ParseBytes(chunkStr)
+				if err != nil {
+					return errors.NewUsage(fmt.Sprintf("invalid --io-chunk-size: %v", err))
+				}
+				chunk = int(v)
+			}
 
 			if toRoot == "" {
 				return errors.NewUsage("--to-root is required")
@@ -78,6 +89,7 @@ func copyCmd() *cobra.Command {
 			results, err := copyops.Copy(ctx, copyops.Options{
 				Shards: shards, ToKind: toKind, ToNode: toNode, ToRoot: toRoot,
 				FromKind: fromKind, FromNode: fromNode, FromRoot: fromRoot, Move: move,
+				IOMode: ioMode, ChunkSize: chunk,
 			})
 			if err != nil {
 				return err
@@ -132,5 +144,7 @@ func copyCmd() *cobra.Command {
 	cmd.Flags().String("from-root", "", "source root filter")
 	cmd.Flags().Bool("move", false, "remove source after verified copy")
 	cmd.Flags().String("metadata-out", "", "directory for replicas.tsv")
+	cmd.Flags().String("io-mode", "", "copy I/O mode: stream (default) or legacy")
+	cmd.Flags().String("io-chunk-size", "8MiB", "copy chunk size")
 	return cmd
 }

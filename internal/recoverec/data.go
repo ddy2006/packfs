@@ -9,6 +9,7 @@ import (
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/location"
+	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/ddy2006/packfs/internal/shardmeta"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -23,6 +24,7 @@ type DataOptions struct {
 	Target    string // data | ec | all
 	ChunkSize int
 	OutputDir string
+	IOMode    string // stream / legacy
 }
 
 // DataResult is the recovered shard metadata.
@@ -43,6 +45,10 @@ func RunData(ctx context.Context, pool *pgxpool.Pool, opts DataOptions) (*DataRe
 		opts.ChunkSize = ec.DefaultChunkSize
 	}
 	if err := ec.ValidateChunkSize(opts.ChunkSize); err != nil {
+		return nil, err
+	}
+	ioMode, err := shardio.ResolveMode(opts.IOMode)
+	if err != nil {
 		return nil, err
 	}
 	store := arcset.NewPGStore(pool)
@@ -167,17 +173,33 @@ func RunData(ctx context.Context, pool *pgxpool.Pool, opts DataOptions) (*DataRe
 		files[pos] = ec.StreamFile{Path: path, Size: size, Type: typ}
 	}
 
-	if err := ec.ReconstructStripeStreaming(files, originalSizes, m.k, m.m,
-		padded, opts.ChunkSize, opts.Target); err != nil {
-		return nil, err
-	}
-
-	sum, err := ec.SHA256File(lostPath)
-	if err != nil {
-		return nil, err
-	}
-	if lost.Type == "DATA" && lost.SHA256 != nil && sum != *lost.SHA256 {
-		return nil, fmt.Errorf("recovered DATA shard checksum mismatch")
+	var sum string
+	if ioMode.IsLegacy() {
+		if err := ec.ReconstructStripeStreaming(files, originalSizes, m.k, m.m,
+			padded, opts.ChunkSize, opts.Target); err != nil {
+			return nil, err
+		}
+		sum, err = ec.SHA256File(lostPath)
+		if err != nil {
+			return nil, err
+		}
+		if lost.Type == "DATA" && lost.SHA256 != nil && sum != *lost.SHA256 {
+			return nil, fmt.Errorf("recovered DATA shard checksum mismatch")
+		}
+	} else {
+		expected := map[int]string{}
+		if lost.SHA256 != nil && *lost.SHA256 != "" {
+			expected[*lost.Pos] = *lost.SHA256
+		}
+		sums, err := ec.ReconstructStripeStreamingHashed(files, originalSizes, m.k, m.m,
+			padded, opts.ChunkSize, opts.Target, expected)
+		if err != nil {
+			return nil, err
+		}
+		sum = sums[*lost.Pos]
+		if sum == "" {
+			return nil, fmt.Errorf("recovered shard has no SHA-256")
+		}
 	}
 	if opts.Target == "all" {
 		ok, err := ec.VerifyStripeStreaming(files, m.k, m.m, padded, opts.ChunkSize)

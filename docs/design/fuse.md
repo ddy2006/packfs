@@ -211,6 +211,65 @@ arcset 查询在 dataset 查询基础上增加 `s.seq`，用 `(dataset_ref, seq)
 - `shard pack` 对 tar/iso 的多 segment 定义直接报错。
 - 未实现压缩（如 `zstd_seekable`）在 `dataset create` / `shard pack` 入口直接报错。
 
+### 5.4 百 GB 级随机读与压缩路径（后续实现）
+
+> 当前状态：仍按 5.2 的旧实现；本节是目标设计，不属于 P0.5，不随本次 `unpack/copy` 实现。
+
+#### 5.4.1 原则
+
+- FUSE 是随机读，不能套 `shardio` 的 8 MiB 顺序 chunk pipeline。
+- 随机读以 `ReaderAt` / `RangeReader` 为核心；单次 read 的内存由 FUSE 请求大小和显式缓存预算决定，不能按整个 shard 或整个 segment 分配。
+- 顺序拷贝（挂载后 `cp`/`rsync`）仍由内核发起大量 FUSE read；通过 fd 缓存、readahead 和合理的 read size 优化，不能假设一次 read 就是 8 MiB。
+- 当前 `internal/fuse/fuse.go` 的 `Read` 路径保持只读语义；缺 shard 返回 `ENOENT`，解压失败返回 `EIO`。
+
+#### 5.4.2 未压缩 bin
+
+- 保留 `ReadAt`，不引入顺序 pipeline。
+- 增加有界 fd 缓存：按 shard 路径缓存打开的文件；建议按挂载实例限制数量，文件 release 或淘汰时关闭。
+- 每次 read 使用有界 buffer pool；初始候选 64–256 KiB，按 FUSE 请求和实测调整；不使用 8 MiB 作为随机读 buffer。
+- 顺序拷贝优先依赖内核 readahead；后续可评估显式 readahead 或增大 FUSE read size，但不在第一版引入。
+- 不允许为了满足一次 read 而读取整个 shard。
+
+#### 5.4.3 segment 压缩
+
+- 小 segment：允许“整 segment 解压 + 有界缓存”；缓存 key 使用 shard 路径、offset、csize（必要时加 size/mtime），按挂载实例设置总缓存预算和 LRU 淘汰。
+- 大 segment：zstd/xz 不支持任意 seek；随机读如果每次都从 segment 头解压到目标位置，成本可能接近整段解压。超过阈值时，优先走有界缓存或临时解压文件；没有预算时返回明确错误，不静默按整段分配。
+- 顺序读取：可以流式解压，不要求缓存整个 segment。
+- segment 大小阈值、缓存预算和淘汰策略必须可配置，初始值由 FUSE 基准实测确定；不要在代码中写死 100 GB 级别的默认值。
+
+#### 5.4.4 shard 级压缩
+
+- 当前 `os.ReadFile` + 全量解压只适用于小 shard；100 GB 级 shard 禁止走该路径。
+- 目标默认策略：对超过阈值的 shard 级压缩 shard，`Open`/`Read` 返回明确错误（如 `EOPNOTSUPP`），提示改用未压缩或 segment 压缩。
+- 可选策略：在显式启用时，将解压结果落到独立 cache 目录的临时文件，按 shard 加锁、设置磁盘预算和清理规则；不使用 tmpfs。
+- 持久化解压缓存、`zstd seekable` 等作为后续独立设计，不与随机 `ReadAt` 混在一起。
+- 不允许在每次 `Read` 时重新读取并解压整个 shard。
+
+#### 5.4.5 挂载后拷贝
+
+- 顺序拷贝的性能主要取决于 FUSE read size、fd 缓存、内核 readahead 和压缩解压成本。
+- 随机读多的工作负载优先 fd 缓存和小请求 buffer；顺序拷贝优先 readahead 和较大的有效请求。
+- 多实例部署时，fd 缓存、segment 缓存和临时解压文件的预算按挂载实例叠加，必须有上限。
+
+#### 5.4.6 观测与验收
+
+需要记录：
+
+- 读请求次数、字节数、平均/最大 read size；
+- fd 缓存命中/未命中、open 次数；
+- segment 缓存命中/未命中、缓存字节数、淘汰次数；
+- 解压字节数、解压耗时、峰值 RSS；
+- 顺序拷贝和随机读的吞吐、延迟。
+
+验收至少包括：
+
+- 100 GB 未压缩 bin 随机读不产生整 shard 分配；
+- 大 segment 压缩随机读不产生无界 `make([]byte, csize)`；
+- 100 GB shard 级压缩默认拒绝，不出现整 shard `os.ReadFile`；
+- 顺序拷贝和随机读的缓存预算可观测、可限制。
+
+待定问题：segment 缓存阈值、总缓存预算、shard 级压缩是否提供临时解压文件、是否引入 `zstd seekable`。
+
 ## 6. 格式与压缩支持矩阵
 
 | 格式 / 压缩 | FUSE 挂载 | 读取方式 | 说明 |
@@ -221,6 +280,8 @@ arcset 查询在 dataset 查询基础上增加 `s.seq`，用 `(dataset_ref, seq)
 | `tar` + 上述压缩 | 支持 | 按 payload offset 读取 | 文件不跨 shard |
 | `iso` | 不支持 | 不适用 | 现有代码保留；`shard unpack` 仍可用 |
 | `zstd_seekable` | 不支持 | 不适用 | 创建 / 打包入口拒绝 |
+
+> 上表描述当前实现。5.4 的目标设计会把超过阈值的 shard 级压缩改为默认拒绝，不再允许每次读全量解压 100 GB shard。
 
 ## 7. 挂载生命周期
 

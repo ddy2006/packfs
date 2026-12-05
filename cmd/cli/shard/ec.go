@@ -35,6 +35,7 @@ func ecCmd() *cobra.Command {
 			}
 			outputDir, _ := cmd.Flags().GetString("output-dir")
 			metadataOut, _ := cmd.Flags().GetString("metadata-out")
+			ioMode, _ := cmd.Flags().GetString("io-mode")
 
 			ctx := context.Background()
 			pool, err := db.OpenPostgres(ctx)
@@ -44,7 +45,7 @@ func ecCmd() *cobra.Command {
 			defer pool.Close()
 			res, err := ecbuild.EC(ctx, pool, ecbuild.Options{
 				ArcsetID: id, Group: intFlag(cmd, "group"), Stripe: intFlag(cmd, "stripe-seq"),
-				ChunkSize: chunk, OutputDir: outputDir,
+				ChunkSize: chunk, OutputDir: outputDir, IOMode: ioMode,
 			})
 			if err != nil {
 				return err
@@ -66,6 +67,7 @@ func ecCmd() *cobra.Command {
 	cmd.Flags().String("ec-chunk-size", "8MiB", "streaming EC chunk size")
 	cmd.Flags().String("output-dir", "", "override arcset output root")
 	cmd.Flags().String("metadata-out", "", "directory for shards.tsv/replicas.tsv")
+	cmd.Flags().String("io-mode", "", "EC I/O mode: stream (default) or legacy")
 	return cmd
 }
 

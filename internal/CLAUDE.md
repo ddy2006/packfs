@@ -18,6 +18,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `arcset` | PG：`t_arcset`、`t_dataset_ref`、`r_arcset_dataset_ref`、`t_shard`、`t_shard_replica` | 多 dataset 的聚合容器，`GenerateSegments` 切分为 `SegmentDesc` |
 | `arcsetops` | PG + dataset SQLite | CLI/API 共享的 create、append、expand |
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
+| `shardio` | 文件 | bin 打包双路径、分块 I/O、buffer 复用、写时 SHA、原子发布 |
 | `builddata` | dataset SQLite + PG | 排序 shard、placement、PAD 复用；目标为只写元数据，不移动文件 |
 | `recoverec` | PG + 文件 | 流式恢复 DATA/EC；旧 `Run` 已删除，保留 `RunData` |
 | `validate` | PG + 文件 | data/ec/all 校验 |

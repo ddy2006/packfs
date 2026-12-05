@@ -58,7 +58,7 @@ type UnpackStore interface {
 	ListUnpackInfo(ctx context.Context, shardID int) ([]UnpackInfo, error)
 }
 
-func UnpackShardFile(ctx context.Context, store UnpackStore, shardID int, shardAbsPath, targetRoot, compress, format string) (int, error) {
+func unpackShardFileLegacy(ctx context.Context, store UnpackStore, shardID int, shardAbsPath, targetRoot, compress, format string) (int, error) {
 	infos, err := store.ListUnpackInfo(ctx, shardID)
 	if err != nil {
 		return 0, err

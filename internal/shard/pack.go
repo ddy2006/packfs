@@ -17,6 +17,8 @@ type PackOneOptions struct {
 	DatasetID     int // 0 = the single dataset in the SQLite file
 	Seq           int
 	OutputDir     string // optional override
+	IOMode        string // stream / legacy; only affects bin
+	ChunkSize     int
 }
 
 // PackOneResult is the data-plane output for one DATA shard.
@@ -87,6 +89,8 @@ func PackOne(ctx context.Context, opts PackOneOptions) (*PackOneResult, error) {
 		Format:     format,
 		Compress:   compress,
 		SourceRoot: ds.currentPath,
+		IOMode:     opts.IOMode,
+		ChunkSize:  opts.ChunkSize,
 	}
 	res, err := PackShardFile(cfg, defs, outputPath)
 	if err != nil {

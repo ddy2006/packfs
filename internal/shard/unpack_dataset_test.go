@@ -62,6 +62,51 @@ func TestUnpackDatasetCrossShardBin(t *testing.T) {
 	}
 }
 
+func TestUnpackDatasetCompressedBin(t *testing.T) {
+	for _, compress := range []string{"segment:zstd", "zstd"} {
+		t.Run(compress, func(t *testing.T) {
+			tmp := t.TempDir()
+			src := filepath.Join(tmp, "src")
+			shardDir := filepath.Join(tmp, "shards")
+			target := filepath.Join(tmp, "unpack")
+			if err := os.MkdirAll(src, 0755); err != nil {
+				t.Fatal(err)
+			}
+			data := make([]byte, 300*1024)
+			for i := range data {
+				data[i] = byte(i % 251)
+			}
+			if err := os.WriteFile(filepath.Join(src, "large.bin"), data, 0644); err != nil {
+				t.Fatal(err)
+			}
+			result, err := datasetops.CreateBuilt(context.Background(), datasetops.CreateOptions{
+				RootDir: src, Name: "compressed-" + compress,
+				DBDir: filepath.Join(tmp, "db"), TargetRoot: shardDir,
+				Format: "bin", Compress: compress, ShardMaxBytes: 64 * 1024,
+			})
+			if err != nil {
+				t.Fatalf("create dataset: %v", err)
+			}
+			dsDB, err := db.OpenDatasetSQLite(result.SQLitePath, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dsDB.Close()
+			if _, err := shard.UnpackDataset(context.Background(), shard.NewDatasetStore(dsDB),
+				result.Dataset.ID, shardDir, target, compress, "bin"); err != nil {
+				t.Fatalf("unpack dataset: %v", err)
+			}
+			got, err := os.ReadFile(filepath.Join(target, "large.bin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, data) {
+				t.Fatalf("unpacked data mismatch")
+			}
+		})
+	}
+}
+
 func TestTarShardSegmentPointsAtPayload(t *testing.T) {
 	tmp := t.TempDir()
 	src := filepath.Join(tmp, "src")

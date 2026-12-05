@@ -15,6 +15,7 @@ import (
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/shard"
+	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/ddy2006/packfs/internal/shardmeta"
 )
 
@@ -33,6 +34,7 @@ type CreateOptions struct {
 	GroupRegex     string
 	GroupIndex     int
 	GroupSize      int
+	IOMode         string
 }
 
 // CreateResult is the outcome of dataset creation.
@@ -110,6 +112,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	ds, err := dataset.CreateFromDirWithOptions(ctx, store, opts.RootDir, name, dataset.CreateOptions{
 		UID:    uid,
 		Status: "building",
+		IOMode: opts.IOMode,
 	})
 	if err != nil {
 		return nil, err
@@ -409,8 +412,22 @@ func ListShards(ctx context.Context, sqlitePath, state string) ([]*shard.Shard, 
 	return out, nil
 }
 
+// MarkBuiltOptions controls dataset finalization.
+type MarkBuiltOptions struct {
+	IOMode string // stream: metadata checks only; legacy: re-read SHA
+}
+
 // MarkBuilt validates all DATA shards and sets status=built.
 func MarkBuilt(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, error) {
+	return MarkBuiltWithOptions(ctx, sqlitePath, MarkBuiltOptions{})
+}
+
+// MarkBuiltWithOptions validates all DATA shards and sets status=built.
+func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuiltOptions) (*dataset.Dataset, int, error) {
+	ioMode, err := shardio.ResolveMode(opts.IOMode)
+	if err != nil {
+		return nil, 0, err
+	}
 	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
 	if err != nil {
 		return nil, 0, fmt.Errorf("open dataset sqlite: %w", err)
@@ -461,12 +478,22 @@ func MarkBuilt(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, e
 		if path == "" {
 			path = filepath.Join(root, sh.FilePath)
 		}
-		sum, err := ec.SHA256File(path)
+		info, err := os.Stat(path)
 		if err != nil {
-			return nil, 0, fmt.Errorf("validate shard %s: %w", sh.FilePath, err)
+			return nil, 0, fmt.Errorf("stat shard %s: %w", sh.FilePath, err)
 		}
-		if sh.Checksum != "" && sum != sh.Checksum {
-			return nil, 0, fmt.Errorf("shard checksum mismatch: %s", sh.FilePath)
+		if sh.FileSize > 0 && info.Size() != sh.FileSize {
+			return nil, 0, fmt.Errorf("shard size mismatch: %s db=%d disk=%d",
+				sh.FilePath, sh.FileSize, info.Size())
+		}
+		if ioMode.IsLegacy() {
+			sum, err := ec.SHA256File(path)
+			if err != nil {
+				return nil, 0, fmt.Errorf("validate shard %s: %w", sh.FilePath, err)
+			}
+			if sh.Checksum != "" && sum != sh.Checksum {
+				return nil, 0, fmt.Errorf("shard checksum mismatch: %s", sh.FilePath)
+			}
 		}
 	}
 	if ds.Metadata == nil {

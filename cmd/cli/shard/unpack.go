@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
 	"github.com/ddy2006/packfs/internal/db"
@@ -28,6 +29,17 @@ func unpackCmd() *cobra.Command {
 				return errors.NewUsage("--target-root is required")
 			}
 			seq, _ := cmd.Flags().GetInt("dataset-seq")
+			ioMode, _ := cmd.Flags().GetString("io-mode")
+			chunkStr, _ := cmd.Flags().GetString("io-chunk-size")
+			chunk := 0
+			if chunkStr != "" {
+				v, err := arcsetops.ParseBytes(chunkStr)
+				if err != nil {
+					return errors.NewUsage(fmt.Sprintf("invalid --io-chunk-size: %v", err))
+				}
+				chunk = int(v)
+			}
+			unpackOpts := shard.UnpackOptions{IOMode: ioMode, ChunkSize: chunk}
 			absDB, err := filepath.Abs(dbPath)
 			if err != nil {
 				return errors.WrapE(err, "resolve dataset sqlite path")
@@ -69,8 +81,8 @@ func unpackCmd() *cobra.Command {
 						}
 					}
 				}
-				count, err := shard.UnpackShardFile(context.Background(), shardStore, sh.ID,
-					path, targetRoot, compress, format)
+				count, err := shard.UnpackShardFileWithOptions(context.Background(), shardStore, sh.ID,
+					path, targetRoot, compress, format, unpackOpts)
 				if err != nil {
 					return err
 				}
@@ -78,8 +90,8 @@ func unpackCmd() *cobra.Command {
 				return nil
 			}
 
-			count, err := shard.UnpackDataset(context.Background(), shardStore, ds.ID,
-				shardRoot, targetRoot, compress, format)
+			count, err := shard.UnpackDatasetWithOptions(context.Background(), shardStore, ds.ID,
+				shardRoot, targetRoot, compress, format, unpackOpts)
 			if err != nil {
 				return err
 			}
@@ -90,5 +102,7 @@ func unpackCmd() *cobra.Command {
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite (default ./dataset.db)")
 	cmd.Flags().Int("dataset-seq", -1, "unpack only one shard")
 	cmd.Flags().String("target-root", "", "target root directory")
+	cmd.Flags().String("io-mode", "", "unpack I/O mode: stream (default) or legacy")
+	cmd.Flags().String("io-chunk-size", "8MiB", "unpack chunk size")
 	return cmd
 }

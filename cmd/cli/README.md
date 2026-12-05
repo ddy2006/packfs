@@ -37,19 +37,26 @@ internal/<domain>/  →  领域模型 + Store 接口 + 业务逻辑
 ```sh
 # 打包 dataset 计划中的一个 DATA shard
 packfs shard pack --dataset-db=./dataset.db --dataset-seq=0 \
-  [--output-dir=DIR] [--metadata-out=DIR]
+  [--output-dir=DIR] [--metadata-out=DIR] \
+  [--io-mode=stream|legacy] [--io-chunk-size=8MiB]
+
+# 对已有 shard 文件做流式 SHA，输出 metadata（不复制）
+packfs shard preload --dataset-db=./dataset.db --dataset-seq=0 \
+  [--source-path=FILE] [--metadata-out=DIR] [--io-chunk-size=8MiB]
 
 # 解包 DATA shard 为原始文件
-packfs shard unpack --dataset-db=./dataset.db [--dataset-seq=N] --target-root=DIR
+packfs shard unpack --dataset-db=./dataset.db [--dataset-seq=N] --target-root=DIR \
+  [--io-mode=stream|legacy] [--io-chunk-size=8MiB]
 
 # 生成 EC / PAD；只写文件与元数据
 packfs shard ec --arcset-id=1 [--group=0 --stripe-seq=0] \
-  [--ec-chunk-size=8MiB] [--metadata-out=DIR]
+  [--ec-chunk-size=8MiB] [--io-mode=stream|legacy] [--metadata-out=DIR]
 packfs shard pad --arcset-id=1 [--group=0 --stripe-seq=0] [--metadata-out=DIR]
 
 # 恢复缺失 shard
 packfs shard recover --arcset-id=1 (--shard-file=00/000D-ds...-0000.bin |
-  --group=0 --stripe-seq=0 --pos=0) [--target=data|ec|all] [--metadata-out=DIR]
+  --group=0 --stripe-seq=0 --pos=0) [--target=data|ec|all] \
+  [--io-mode=stream|legacy] [--metadata-out=DIR]
 
 # 查询副本绝对路径 / 可用性
 packfs shard path (--dataset-db=./dataset.db | --arcset-id=1) \
@@ -60,7 +67,8 @@ packfs shard path (--dataset-db=./dataset.db | --arcset-id=1) \
 packfs shard copy (--dataset-db=./dataset.db | --arcset-id=1) \
   (--dataset-seq=N | --partition=P --stripe-seq=S --pos=P) \
   --to-kind=global|node [--to-node=IP] --to-root=DIR \
-  [--from-kind=...] [--move] [--metadata-out=DIR]
+  [--from-kind=...] [--move] [--io-mode=stream|legacy] \
+  [--io-chunk-size=8MiB] [--metadata-out=DIR]
 
 # 只读校验
 packfs shard verify (--dataset-db=./dataset.db | --arcset-id=1) \
@@ -68,6 +76,8 @@ packfs shard verify (--dataset-db=./dataset.db | --arcset-id=1) \
 ```
 
 `shard path` / `shard copy` / `shard verify` 指定 `--arcset-id` 时走 PG；否则按 dataset 作用域使用 `--dataset-db`。
+
+`--io-mode=stream` 是默认值；`legacy` 复现旧实现，用于性能对比。`pack` / `unpack` 的 stream 只影响 bin，tar/iso 保持传统实现。
 
 ## dataset 元数据面
 
@@ -77,7 +87,7 @@ packfs dataset create --root-dir=/data/source [--dataset-db=./dataset.db] \
   [--name=astro] [--shard-root=/data/shards] \
   [--format=bin] [--compress=zstd] [--shard-max-bytes=1073741824] \
   [--group-regex=...] [--group-index=1] [--group-size=N] \
-  [--shard-sort-regex=...] [--shard-sort-index=...]
+  [--shard-sort-regex=...] [--shard-sort-index=...] [--io-mode=stream|legacy]
 
 # 导入 shard pack 的 shards.tsv + replicas.tsv
 packfs dataset import-shard [--dataset-db=./dataset.db] --metadata-dir=DIR
@@ -88,7 +98,7 @@ packfs dataset remove-replica [--dataset-db=./dataset.db] --dataset-seq=N \
   [--kind=...] [--node=IP] [--root=DIR]
 
 # 全部 packed 后置 built 并冻结 SQLite
-packfs dataset mark-built [--dataset-db=./dataset.db]
+packfs dataset mark-built [--dataset-db=./dataset.db] [--io-mode=stream|legacy]
 
 # 查询计划 / packed 状态
 packfs dataset list-shards [--dataset-db=./dataset.db] [--state=planned|packed|failed]
@@ -97,10 +107,10 @@ packfs dataset list [--dataset-dir=DIR] [--name=astro] [--status=built]
 
 | 子命令 | 主要参数 |
 |--------|----------|
-| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--group-regex`、`--group-index`、`--group-size`、`--shard-sort-regex`、`--shard-sort-index` |
+| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--group-regex`、`--group-index`、`--group-size`、`--shard-sort-regex`、`--shard-sort-index`、`--io-mode` |
 | `import-shard` | `--dataset-db`、`--metadata-dir` |
 | `add-replica` / `remove-replica` | `--dataset-db`、`--metadata-dir` / `--dataset-seq`、`--kind`、`--node`、`--root` |
-| `mark-built` | `--dataset-db` |
+| `mark-built` | `--dataset-db`、`--io-mode` |
 | `list-shards` | `--dataset-db`、`--state` |
 | `list` | `--dataset-dir`、`--name`、`--status` |
 

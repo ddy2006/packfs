@@ -32,6 +32,7 @@ func createCmd() *cobra.Command {
 			groupRegex, _ := cmd.Flags().GetString("group-regex")
 			groupIndex, _ := cmd.Flags().GetInt("group-index")
 			groupSize, _ := cmd.Flags().GetInt("group-size")
+			ioMode, _ := cmd.Flags().GetString("io-mode")
 
 			result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
 				RootDir:        rootDir,
@@ -46,6 +47,7 @@ func createCmd() *cobra.Command {
 				GroupRegex:     groupRegex,
 				GroupIndex:     groupIndex,
 				GroupSize:      groupSize,
+				IOMode:         ioMode,
 			})
 			if err != nil {
 				return err
@@ -68,6 +70,7 @@ func createCmd() *cobra.Command {
 	cmd.Flags().String("group-regex", "", "regex grouping files into shards (e.g. ch([0-9]+))")
 	cmd.Flags().Int("group-index", 1, "capture group index used as group key")
 	cmd.Flags().Int("group-size", 0, "max files per shard within a group (0=unlimited)")
+	cmd.Flags().String("io-mode", "", "stream (default, no source SHA) or legacy (compute source SHA)")
 	return cmd
 }
 

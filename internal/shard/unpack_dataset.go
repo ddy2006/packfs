@@ -19,7 +19,7 @@ type DatasetUnpackStore interface {
 // UnpackDataset extracts all files of one dataset. Bin datasets may store a
 // large file across multiple shards; segments are ordered by file_offset when
 // available, with append order as a fallback for old metadata.
-func UnpackDataset(ctx context.Context, store DatasetUnpackStore, datasetID int,
+func unpackDatasetLegacy(ctx context.Context, store DatasetUnpackStore, datasetID int,
 	shardRoot, targetRoot, compress, format string) (int, error) {
 	if format == "" {
 		format = "bin"
@@ -39,7 +39,7 @@ func UnpackDataset(ctx context.Context, store DatasetUnpackStore, datasetID int,
 	if format != "bin" {
 		total := 0
 		for _, sh := range shards {
-			n, err := UnpackShardFile(ctx, store, sh.ID,
+			n, err := unpackShardFileLegacy(ctx, store, sh.ID,
 				filepath.Join(shardRoot, sh.FilePath), targetRoot, compress, format)
 			if err != nil {
 				return total, errors.WrapE(err, "unpack shard", "path", sh.FilePath)

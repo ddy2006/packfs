@@ -22,6 +22,7 @@
 | 命令 | 作用域 | 必须的元数据 | 作用 |
 |------|--------|--------------|------|
 | `shard pack` | dataset DATA | `--dataset-db` | 打包一个 DATA shard，输出 shard 文件和元数据 |
+| `shard preload` | dataset DATA | `--dataset-db` | 对已有 shard 文件流式 SHA，输出元数据 |
 | `shard unpack` | dataset DATA | `--dataset-db` | 解包 DATA shard 为原始文件 |
 | `shard ec` | arcset | `--arcset-id` | 按 stripe 生成 EC |
 | `shard pad` | arcset | `--arcset-id` | 为最后的不满 stripe 生成 0 字节 PAD |
@@ -37,7 +38,7 @@
 | `dataset create` | 创建 SQLite，扫描文件，写 `t_file` + `t_shard(planned)` + `t_segment`；不打包 |
 | `dataset import-shard` | 消费 `shard pack` 结果，更新 packed 状态和 dataset 副本 |
 | `dataset add-replica` / `remove-replica` | 构建期副本登记/删除 |
-| `dataset mark-built` | 校验全部 packed，置 `built`，冻结 SQLite |
+| `dataset mark-built` | 检查全部 packed、存在性和大小，置 `built`，冻结 SQLite |
 | `dataset list-shards` | 只读查询计划/packed 状态 |
 | `dataset list` | 扫描 dataset 目录，列出现有 dataset |
 
@@ -65,35 +66,53 @@
 
 ```sh
 packfs shard pack [--dataset-db=./dataset.db] --dataset-seq=N \
-  [--output-dir=DIR] [--metadata-out=DIR]
+  [--output-dir=DIR] [--metadata-out=DIR] \
+  [--io-mode=stream|legacy] [--io-chunk-size=8MiB]
 ```
 
 - 读取 `t_shard`（planned/packed/failed 均可重跑）和 `t_segment`；生成一个 DATA shard。
 - 默认输出 `<dataset_dir>/shard/<shard_name>`；`--output-dir` 覆盖。
+- bin 默认 `stream`：分块读写、buffer 复用、写时 SHA；`legacy` 复现整 segment 读入内存的旧路径。
+- tar/iso 保持传统实现，`--io-mode` 不影响。
 - 输出 `shards.tsv` + `replicas.tsv` 到 `--metadata-out`；不写 SQLite。
 - 源文件缺失、segment 越界时直接报错。
-- 可重复执行；当前每次都重新生成并覆盖输出。已 packed 记录的 checksum 不一致时由 `dataset import-shard` 拒绝；首次入库的最终 checksum 校验由 `dataset mark-built` 执行。
+- 可重复执行；当前每次都重新生成并覆盖输出。已 packed 记录的 checksum 不一致时由 `dataset import-shard` 拒绝。
+
+### 2.1.1 `shard preload`
+
+```sh
+packfs shard preload [--dataset-db=./dataset.db] --dataset-seq=N \
+  [--source-path=FILE] [--metadata-out=DIR] [--io-chunk-size=8MiB]
+```
+
+- 只支持未压缩 bin shard；读取 dataset 计划，按 `--dataset-seq` 定位逻辑路径。
+- 默认读取 `<shard_root>/<logical_path>`；`--source-path` 只能指向同一计划路径，不能指向其他目录。
+- 流式计算已有 shard 文件的 SHA-256，输出 `shards.tsv` + `replicas.tsv`；不复制文件、不写 SQLite。
+- 文件大小必须等于计划中的 segment 总大小；预置路径必须在 shard root 下，后续 `arcset import-data` 才能按 dataset 逻辑路径定位。
 
 ### 2.2 `shard unpack`
 
 ```sh
-packfs shard unpack [--dataset-db=./dataset.db] [--dataset-seq=N] --target-root=DIR
+packfs shard unpack [--dataset-db=./dataset.db] [--dataset-seq=N] --target-root=DIR \
+  [--io-mode=stream|legacy] [--io-chunk-size=8MiB]
 ```
 
 - 读取 dataset SQLite 与 shard 文件，按 segment 还原原始文件。
-- 不写数据库；shard 缺失时报数据不可用。
+- 默认 `stream`：bin 按 segment 分块读写，不把整个 shard 读入内存；segment 压缩流式解压；shard 压缩先解压到临时文件。
+- `legacy` 保留整 shard `os.ReadFile` 的旧实现，仅用于基线对比。
+- tar/iso 暂保持传统实现；不写数据库；shard 缺失时报数据不可用。
 
 ### 2.3 `shard ec`
 
 ```sh
 packfs shard ec --arcset-id=ID [--group=G] [--stripe-seq=S] \
-  [--ec-chunk-size=8MiB] [--metadata-out=DIR]
+  [--ec-chunk-size=8MiB] [--io-mode=stream|legacy] [--metadata-out=DIR]
 ```
 
 - 从 PG 读取 placement 和副本，按 stripe 生成 EC 文件。
 - 只处理已满 k 个 DATA 的 stripe；最后不满 stripe 先用 `shard pad` 补齐。
 - DATA 不在本节点且没有可访问副本时返回 `NEED_STAGE`；需要先 `shard copy` 或由下游取回。
-- 使用 [ec-streaming.md](ec-streaming.md) 的分块流式编码；不写 PG。
+- 使用 [ec-streaming.md](ec-streaming.md) 的分块流式编码；`stream` 复用 buffer 并在写时计算每个 EC SHA，`legacy` 保留旧编码路径且 EC SHA 为空；不写 PG。
 - 输出 EC 文件 + `shards.tsv`/`replicas.tsv`，交 `arcset import-ec` 入库。
 
 ### 2.4 `shard pad`
@@ -109,12 +128,13 @@ packfs shard pad --arcset-id=ID [--group=G] [--stripe-seq=S] [--metadata-out=DIR
 
 ```sh
 packfs shard recover --arcset-id=ID [--group=G] [--stripe-seq=S] \
-  [--target=data|ec|all] [--ec-chunk-size=8MiB] [--metadata-out=DIR]
+  [--target=data|ec|all] [--ec-chunk-size=8MiB] \
+  [--io-mode=stream|legacy] [--metadata-out=DIR]
 ```
 
 - 从条带中至少 k 个可用 shard 重建缺失 DATA/EC。
-- 重建后逐个校验 SHA-256，必须与 PG 记录一致；不写 PG。
-- 输出重建文件和元数据；DATA 用 `arcset import-shard` 入库，EC/PAD 用 `arcset import-ec`。
+- `stream` 在写时计算 SHA，DATA 与期望值一致后才 rename；`legacy` 写完后重读计算 SHA。
+- 不写 PG；输出重建文件和元数据，DATA 用 `arcset import-shard` 入库，EC/PAD 用 `arcset import-ec`。
 
 ### 2.6 `shard verify`
 
@@ -145,11 +165,13 @@ packfs shard path (--dataset-db=./dataset.db | --arcset-id=ID) \
 packfs shard copy (--dataset-db=./dataset.db | --arcset-id=ID) \
   (--dataset-seq=N | --partition=P --stripe-seq=S --pos=P) \
   --to-kind=global|node [--to-node=IP] --to-root=DIR \
-  [--from-kind=...] [--from-node=...] [--from-root=...] [--move] [--metadata-out=DIR]
+  [--from-kind=...] [--from-node=...] [--from-root=...] [--move] \
+  [--io-mode=stream|legacy] [--io-chunk-size=8MiB] [--metadata-out=DIR]
 ```
 
 - 只支持当前进程可见的 POSIX 目录（本地盘或已挂载共享文件系统）。
-- 复制后校验大小和 SHA-256；`--move` 在目标校验通过后删除源文件。
+- 默认 `stream`：8 MiB 分块拷贝，写时计算 SHA，`.tmp` 校验通过后 rename；`legacy` 保留 `io.Copy` 旧路径。
+- 复制后校验 SHA-256；`--move` 在目标校验通过后删除源文件。
 - 输出目标副本元数据；由 `dataset add-replica` 或 `arcset add-replica` 入库。
 - 不做 SSH、对象存储、离线介质传输；这些由下游使用 `shard path` 的输出完成。
 
@@ -162,12 +184,13 @@ packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
   [--name=NAME] [--shard-root=DIR] \
   [--format=bin] [--compress=...] [--shard-max-bytes=N] \
   [--group-regex=...] [--group-index=N] [--group-size=N] \
-  [--shard-sort-regex=...] [--shard-sort-index=...]
+  [--shard-sort-regex=...] [--shard-sort-index=...] [--io-mode=stream|legacy]
 ```
 
 - 默认在当前目录创建 `dataset.db`；`--dataset-db` 覆盖。
 - “空 dataset”指已有计划（`t_file` + `t_shard(planned)` + `t_segment`）、尚无 packed shard；不提供没有文件清单的空 dataset。
 - 扫描 `--root-dir`，写 `t_file`、`t_shard(state=planned)`、`t_segment`；`status=building`。
+- 默认 `stream` 不计算源文件 SHA；`legacy` 保留旧的逐文件 SHA，用于基线复现。
 - 不生成 shard 文件；不访问 PG。
 - 默认 shard 输出目录为 `<dataset_dir>/shard/`；`--shard-root` 覆盖。
 - `--group-regex` / `--group-index` / `--group-size` 按文件名分组；`shard_sort_regex` / `shard_sort_index` 写入 dataset metadata，用于 arcset 导入排序。
@@ -197,10 +220,11 @@ packfs dataset remove-replica [--dataset-db=./dataset.db] --dataset-seq=N --kind
 ### 3.4 `dataset mark-built`
 
 ```sh
-packfs dataset mark-built [--dataset-db=./dataset.db]
+packfs dataset mark-built [--dataset-db=./dataset.db] [--io-mode=stream|legacy]
 ```
 
-- 检查所有 planned shard 已 packed、checksum 通过。
+- 检查所有 shard 已 packed、文件存在、大小与记录一致。
+- 默认 `stream` 不重读 shard 算 SHA；`legacy` 保留全量 checksum 校验。
 - 写 `metadata.shard_count`；置 `status=built`；冻结 SQLite（只读）。
 - 已 built 幂等；不访问 PG。
 

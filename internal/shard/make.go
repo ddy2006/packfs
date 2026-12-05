@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/ddy2006/packfs/internal/shardio"
 )
 
 // MakeConfig holds configuration for making a shard file.
@@ -11,6 +13,8 @@ type MakeConfig struct {
 	Format     string // bin / tar / iso
 	Compress   string // empty / zstd / xz / segment:zstd / segment:xz
 	SourceRoot string // root directory for source files
+	IOMode     string // stream / legacy; only affects bin
+	ChunkSize  int    // bin streaming chunk size; 0 = shardio default
 }
 
 // SegmentInfo is the physical placement of one segment inside a packed shard.
@@ -70,10 +74,42 @@ func PackShardFile(cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeR
 	case "iso":
 		return makeIso(cfg, segs, outputPath)
 	case "bin":
-		return makeBin(cfg, segs, outputPath)
+		return packBin(cfg, segs, outputPath)
 	default:
 		return nil, fmt.Errorf("unknown shard format: %s", cfg.Format)
 	}
+}
+
+func packBin(cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult, error) {
+	mode, err := shardio.ResolveMode(cfg.IOMode)
+	if err != nil {
+		return nil, err
+	}
+	segments := make([]shardio.Segment, len(segs))
+	for i, seg := range segs {
+		segments[i] = shardio.Segment{
+			Path: seg.Path, Offset: seg.Offset, Size: seg.Size,
+			FileID: seg.FileID, FileSize: seg.FileSize,
+		}
+	}
+	res, err := shardio.PackBin(shardio.PackConfig{
+		Compress: cfg.Compress, SourceRoot: cfg.SourceRoot,
+		Mode: mode, ChunkSize: cfg.ChunkSize,
+	}, segments, outputPath)
+	if err != nil {
+		return nil, err
+	}
+	infos := make([]SegmentInfo, len(res.SegmentInfos))
+	for i, si := range res.SegmentInfos {
+		infos[i] = SegmentInfo{
+			Offset: si.Offset, Size: si.Size, Csize: si.Csize,
+			FileID: si.FileID, FileOffset: si.FileOffset, FileSize: si.FileSize,
+		}
+	}
+	return &MakeResult{
+		Path: res.Path, Size: res.Size, Checksum: res.Checksum,
+		Segments: res.Segments, SegmentInfos: infos,
+	}, nil
 }
 
 // ValidateFormat checks a dataset shard format.
@@ -89,12 +125,7 @@ func ValidateFormat(format string) error {
 // ValidateCompress checks a supported compression mode. Unsupported modes are
 // rejected instead of being silently treated as uncompressed.
 func ValidateCompress(compress string) error {
-	switch compress {
-	case "", "zstd", "xz", "segment:zstd", "segment:xz":
-		return nil
-	default:
-		return fmt.Errorf("unsupported compress mode %q", compress)
-	}
+	return shardio.ValidateCompress(compress)
 }
 
 // readSourceSegment reads size bytes at offset from f. size <= 0 means read
@@ -132,16 +163,4 @@ func validateSegmentForFormat(format string, seg SegmentDef, fileSize int64) err
 			format, seg.Size, fileSize)
 	}
 	return nil
-}
-
-// parseCompressMode splits compress config into component flags.
-func parseCompressMode(compress string) (isSegment, isShard, isXZ bool) {
-	switch compress {
-	case "segment:zstd", "segment:xz":
-		isSegment = true
-	case "zstd", "xz":
-		isShard = true
-	}
-	isXZ = compress == "xz" || compress == "segment:xz"
-	return
 }

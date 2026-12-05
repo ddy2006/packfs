@@ -16,6 +16,8 @@
 | [storage-architecture.md](storage-architecture.md) | 两层数据库：dataset SQLite + 全局 PostgreSQL | P0 | 已确认 |
 | [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 部分实现（核心）；固定目录/默认根为目标 |
 | [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认 |
+| [shard-io.md](shard-io.md) | 百 GB 级 shard 分块流式 I/O、SHA 生命周期、设备自适应、tmpfs 与基准扩展 | P0 | P0 代码完成，待 dcu 验证；bin 双路径/EC/recover/preload/unpack/copy 已接入 |
+| [ec-shard-benchmark.md](ec-shard-benchmark.md) | 8+4 shard EC 生成/校验/恢复的测试口径、SOP 和优化基线 | P1 | 初稿；旧/新实现对比口径已补 |
 | [glossary.md](glossary.md) | 分区/分区组/条带等术语统一 | P0 | 已确认 |
 | [arcset-lifecycle.md](arcset-lifecycle.md) | arcset 定义、容量模型、构建/校验/恢复状态机、命名 | P0 | 已实现（核心） |
 | [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 已实现（核心） |
@@ -34,6 +36,7 @@
 |------|----------|------|
 | 两层存储总览、schema 清单 | [storage-architecture.md](storage-architecture.md) | DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准 |
 | 固定目录、规范路径、partition、副本、定位、交接、增量 | [shard-location.md](shard-location.md) | 与旧文档相关章节冲突时以本文为准 |
+| 百 GB 级数据面 I/O、SHA 生命周期、I/O profile | [shard-io.md](shard-io.md) | |
 | 命令语义、状态矩阵 | [commands-db.md](commands-db.md) | |
 | arcset 生命周期、容量、EC/PAD、状态机 | [arcset-lifecycle.md](arcset-lifecycle.md) | |
 | 命名契约、`arcset.json` | [downstream-handoff.md](downstream-handoff.md) | |
@@ -47,7 +50,7 @@
 
 - dataset：`dataset create` 计划、`shard pack`、`dataset import-shard`、`dataset mark-built`、`dataset list-shards`、副本登记。
 - arcset：`create`、`append`（不冻结）、`import-shard`、`import-data`、`import-ec`、`validate`、`expand`、`export`、`list/show`。
-- 数据面：`shard pack/unpack/ec/pad/recover/copy/verify/path`；EC/PAD/recover 只输出文件和 TSV。
+- 数据面：`shard pack/preload/unpack/ec/pad/recover/copy/verify/path`；EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
 - FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表；Linux FUSE3 实测通过。
 - `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 通过全流程验收。
 - WebUI 已拆为独立 `packfs-webui` 并切换到新 API（分页、shard 详情、副本、import-recovered）；旧 API、`makeec`、`recoverec.Run`、旧 astro 示例已删除。

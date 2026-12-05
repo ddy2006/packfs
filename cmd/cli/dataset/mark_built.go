@@ -24,7 +24,9 @@ func markBuiltCmd() *cobra.Command {
 			if err != nil {
 				return errors.WrapE(err, "resolve dataset sqlite path")
 			}
-			ds, count, err := datasetops.MarkBuilt(context.Background(), absPath)
+			ioMode, _ := cmd.Flags().GetString("io-mode")
+			ds, count, err := datasetops.MarkBuiltWithOptions(context.Background(), absPath,
+				datasetops.MarkBuiltOptions{IOMode: ioMode})
 			if err != nil {
 				return err
 			}
@@ -36,5 +38,6 @@ func markBuiltCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite")
+	cmd.Flags().String("io-mode", "", "stream (default, metadata checks) or legacy (re-read SHA)")
 	return cmd
 }

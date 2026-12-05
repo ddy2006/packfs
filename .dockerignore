@@ -4,3 +4,4 @@ tmp
 examples
 docs
 .DS_Store
+/Makefile

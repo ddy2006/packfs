@@ -13,6 +13,7 @@ func Command() *cobra.Command {
 	}
 
 	cmd.AddCommand(packCmd())
+	cmd.AddCommand(preloadCmd())
 	cmd.AddCommand(unpackCmd())
 	cmd.AddCommand(ecCmd())
 	cmd.AddCommand(padCmd())

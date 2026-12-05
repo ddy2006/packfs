@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/sirupsen/logrus"
 )
@@ -17,6 +18,7 @@ import (
 type CreateOptions struct {
 	UID    string
 	Status string
+	IOMode string // stream: no source SHA; legacy: compute source SHA
 }
 
 // CreateFromDirWithOptions recursively scans a directory and creates a dataset
@@ -27,6 +29,10 @@ func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath,
 		return nil, errors.WrapE(err, "resolve absolute path", "dir", dirPath)
 	}
 
+	ioMode, err := shardio.ResolveMode(opts.IOMode)
+	if err != nil {
+		return nil, err
+	}
 	status := opts.Status
 	if status == "" {
 		status = "building"
@@ -65,10 +71,13 @@ func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath,
 			return nil
 		}
 
-		checksum, err := fileChecksum(path)
-		if err != nil {
-			logrus.Warnf("skip %s: %v", path, err)
-			return nil
+		var checksum string
+		if ioMode.IsLegacy() {
+			checksum, err = fileChecksum(path)
+			if err != nil {
+				logrus.Warnf("skip %s: %v", path, err)
+				return nil
+			}
 		}
 
 		files = append(files, &File{

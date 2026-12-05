@@ -13,6 +13,7 @@ import (
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/location"
+	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/ddy2006/packfs/internal/shardmeta"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -24,6 +25,7 @@ type Options struct {
 	Stripe    *int
 	ChunkSize int
 	OutputDir string
+	IOMode    string
 }
 
 // Result is the data-plane output for EC/PAD generation.
@@ -118,6 +120,10 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 		opts.ChunkSize = ec.DefaultChunkSize
 	}
 	if err := ec.ValidateChunkSize(opts.ChunkSize); err != nil {
+		return nil, err
+	}
+	ioMode, err := shardio.ResolveMode(opts.IOMode)
+	if err != nil {
 		return nil, err
 	}
 	store := arcset.NewPGStore(pool)
@@ -231,7 +237,13 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 			})
 		}
 
-		padded, err := ec.EncodeStripeStreaming(dataPaths, dataSizes, ecPaths, m.k, m.m, opts.ChunkSize)
+		var padded int64
+		var ecSums []string
+		if ioMode.IsLegacy() {
+			padded, err = ec.EncodeStripeStreaming(dataPaths, dataSizes, ecPaths, m.k, m.m, opts.ChunkSize)
+		} else {
+			padded, ecSums, err = ec.EncodeStripeStreamingHashed(dataPaths, dataSizes, ecPaths, m.k, m.m, opts.ChunkSize)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -245,6 +257,9 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 					out.Shards[j].StripeSeq == key.stripe && out.Shards[j].Pos == m.k+i {
 					out.Shards[j].FileSize = info.Size()
 					out.Shards[j].PaddedSize = padded
+					if i < len(ecSums) {
+						out.Shards[j].SHA256 = ecSums[i]
+					}
 				}
 			}
 		}

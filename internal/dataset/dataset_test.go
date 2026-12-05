@@ -53,3 +53,48 @@ func TestCreateFromDir(t *testing.T) {
 		t.Errorf("expected 3 files, got %d", len(gotFiles))
 	}
 }
+
+func TestCreateFromDirIOModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		wantHash bool
+	}{
+		{mode: "", wantHash: false},
+		{mode: "stream", wantHash: false},
+		{mode: "legacy", wantHash: true},
+	} {
+		t.Run("mode="+tc.mode, func(t *testing.T) {
+			sqlDB, err := db.OpenDatasetSQLite(filepath.Join(t.TempDir(), "dataset.db"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sqlDB.Close()
+			store := dataset.NewDatasetStore(sqlDB)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dataset.CreateFromDirWithOptions(context.Background(), store, dir, "io-mode",
+				dataset.CreateOptions{IOMode: tc.mode}); err != nil {
+				t.Fatal(err)
+			}
+			ds, err := store.FindByName(context.Background(), "io-mode")
+			if err != nil {
+				t.Fatal(err)
+			}
+			files, err := store.ListFiles(context.Background(), ds.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 1 {
+				t.Fatalf("files=%d", len(files))
+			}
+			if tc.wantHash && files[0].Checksum == "" {
+				t.Fatalf("legacy checksum is empty")
+			}
+			if !tc.wantHash && files[0].Checksum != "" {
+				t.Fatalf("stream checksum=%q, want empty", files[0].Checksum)
+			}
+		})
+	}
+}
