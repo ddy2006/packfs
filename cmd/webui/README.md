@@ -40,7 +40,7 @@ WebUI 镜像同时包含 `packfs` 和 `packfs-webui`；job 使用 `PACKFS_WEBUI_
 - **Dashboard**：dataset/arcset 数量、DATA/EC shard 统计、待处理元数据状态。
 - **Datasets**：创建计划；`New Pipeline` 启动串行 job；dataset 详情含 Files、Shards、副本和 CLI 命令；支持 import-shard、add-replica、mark-built。
 - **Job 抽屉**：显示步骤时间线、状态、日志、取消、dataset/arcset 跳转；job 只保存在内存。
-- **Arcsets**：创建、append、import-data/import-shard/import-ec/import-recovered、副本、validate、expand、export；EC 布局只读展示。
+- **Arcsets**：创建、append、import-data/import-shard/import-ec/import-recovered、副本、validate、complete、expand、export；EC 布局只读展示。
 - **Shards**：按 dataset UID 或 arcset ID 查询逻辑 shard、状态和副本。
 - **Filesystem**：挂载列表和 fsck；挂载/卸载只展示 CLI 命令。
 

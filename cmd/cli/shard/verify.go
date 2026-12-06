@@ -8,16 +8,20 @@ import (
 	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/db"
-	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/location"
+	"github.com/ddy2006/packfs/internal/shardverify"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
 
 type verifyIssue struct {
 	LogicalPath string `json:"logical_path"`
-	Kind        string `json:"kind"`
-	Detail      string `json:"detail"`
+	Type        string `json:"type,omitempty"`
+	Pos         int    `json:"pos,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Status      string `json:"status"`
+	Detail      string `json:"detail,omitempty"`
 }
 
 func verifyCmd() *cobra.Command {
@@ -55,35 +59,29 @@ func verifyCmd() *cobra.Command {
 			}
 
 			issues := make([]verifyIssue, 0)
+			failedShards := 0
 			for _, sh := range shards {
-				path := ""
-				for _, r := range sh.Replicas {
-					if r.Available {
-						path = r.Path
-						break
-					}
+				res := shardverify.Check(sh, checksum)
+				if !res.OK {
+					failedShards++
 				}
-				if path == "" {
-					issues = append(issues, verifyIssue{sh.LogicalPath, "missing_shard", "no available replica"})
-					continue
-				}
-				if checksum && sh.SHA256 != "" {
-					sum, err := ec.SHA256File(path)
-					if err != nil {
-						issues = append(issues, verifyIssue{sh.LogicalPath, "checksum", err.Error()})
-					} else if sum != sh.SHA256 {
-						issues = append(issues, verifyIssue{sh.LogicalPath, "checksum", "sha256 mismatch"})
-					}
+				for _, replica := range res.Failures() {
+					issues = append(issues, verifyIssue{
+						LogicalPath: sh.LogicalPath, Type: sh.Type, Pos: sh.Pos,
+						Kind: replica.Kind, Path: replica.Path,
+						Status: replica.Status, Detail: replica.Detail,
+					})
 				}
 			}
 			report := map[string]any{
-				"ok": len(issues) == 0, "shards": len(shards), "issues": issues,
+				"ok": failedShards == 0, "shards": len(shards),
+				"failed_shards": failedShards, "issues": issues,
 			}
 			if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
 				return err
 			}
-			if len(issues) > 0 {
-				return fmt.Errorf("%d verification issue(s)", len(issues))
+			if failedShards > 0 {
+				return fmt.Errorf("%d shard(s) failed verification", failedShards)
 			}
 			return nil
 		},
@@ -91,7 +89,7 @@ func verifyCmd() *cobra.Command {
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite (default ./dataset.db)")
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID (use PG instead of dataset SQLite)")
 	cmd.Flags().Int("dataset-seq", -1, "dataset-local shard seq")
-	cmd.Flags().Bool("checksum", false, "recompute SHA-256")
+	cmd.Flags().Bool("checksum", false, "recompute SHA-256 for DATA/EC shards")
 	cmd.Flags().Bool("json", true, "output JSON")
 	return cmd
 }

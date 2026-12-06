@@ -30,17 +30,23 @@ packfs arcset append --id=1
 # 5) 导入 DATA placement（只写元数据，不移动文件）
 packfs arcset import-data --id=1
 
-# 6) 生成 EC/PAD（数据面），导入 EC 元数据
-packfs shard ec --arcset-id=1 --metadata-out=/data/ec
-packfs arcset import-ec --id=1 --metadata-dir=/data/ec
+# 6) 生成 PAD/EC（数据面），导入 EC 元数据
 packfs shard pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/pad
 packfs arcset import-ec --id=1 --metadata-dir=/data/pad
+packfs shard ec --arcset-id=1 --metadata-out=/data/ec
+packfs arcset import-ec --id=1 --metadata-dir=/data/ec
 
-# 7) 校验、导出、恢复
-packfs arcset validate --id=1 --stage=all
+# 7) 按 stripe 校验 DATA；失败时按 stripe 恢复
+packfs arcset validate --id=1 --group=0 --stripe-seq=0
+packfs arcset recover --id=1 --group=0 --stripe-seq=0 --metadata-out=/data/recover
+packfs arcset import-shard --id=1 --metadata-dir=/data/recover
+
+# 8) 布局完整性检查后导出
+packfs arcset complete --id=1
 packfs arcset export --id=1
-packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
 ```
+
+`arcset complete` 只检查 PG 布局完整性并置 `status=completed`，不读取 shard 文件，也不代表全量 SHA/EC 校验通过。`arcset export` 要求 `status=completed`，manifest 会带出 `health` 和 `parity_degraded`。
 
 环境变量：
 

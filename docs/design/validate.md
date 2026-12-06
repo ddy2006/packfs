@@ -1,6 +1,6 @@
 # Validate 完整性校验设计
 
-> 状态：目标设计（2026-12-06）；当前代码仍是旧的整 arcset + RS 校验，待按本文修改。
+> 状态：2026-12-07：stripe 级 DATA 校验、`shard verify`、`arcset recover`、`arcset complete`、`fsck --ec` 已实现；export 只要求 `status=completed`。
 > 范围：stripe 级 DATA 校验、dataset 级 shard 校验流水线、失败后的 EC 加载与恢复。
 > 关联：[arcset-lifecycle.md](arcset-lifecycle.md)、[ec-streaming.md](ec-streaming.md)、[fuse.md](fuse.md)、[../data-plane/workloads.md](../data-plane/workloads.md)、[../data-plane/profiles.md](../data-plane/profiles.md)、[../data-plane/benchmark.md](../data-plane/benchmark.md)。
 
@@ -11,6 +11,7 @@
 - 命令参数：`--id`、`--group`（缺省 0）、`--stripe-seq`（必填）。
 - 校验失败返回失败的 shard 数量和位置；整个 arcset 的校验由外部流水线按 stripe 循环调用。
 - EC shard 不在 `arcset validate` 中预校验；恢复时按需从 offline 介质取回，用 `shard verify` 校验 EC SHA，集齐 k 个有效 survivor 后启动恢复。
+- `completed` 由 `arcset complete` 的元数据完整性检查显式设置；validate 不更新全局状态。
 - RS 只用于 `shard ec` 编码和 `shard recover` 重建；validate 不做 RS，也没有 `--deep`。
 
 ## 2. 不变量
@@ -39,6 +40,7 @@ packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 - 不更新 arcset 的全局 `status` / `health` / `parity_degraded`；只返回本 stripe 结果。
 - 失败时返回失败 shard 数量、位置和原因；成功返回 `failed=0`。
 - 整个 arcset 是流水线：外部按 group/stripe 循环调用，汇总每个 stripe 的 `failed`。
+- 全量 DATA 校验完成后，由 `arcset complete` 检查布局完整性并置 `completed`；validate 本身不改变状态。
 
 结果示例：
 
@@ -63,10 +65,28 @@ packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 2. 如果有效 DATA 已 ≥ k，直接恢复缺失 DATA。
 3. 如果有效 DATA < k，按需从 offline 介质取回 EC shard；每次取回后调用 `shard verify` 校验 EC SHA。
 4. 丢弃 SHA 失败或不可读的 EC；继续取回，直到有效 survivor（有效 DATA + 有效 EC）≥ k。
-5. 调用 `shard recover`（或 arcset 恢复编排）重建缺失 DATA；输出 SHA 与期望值比较，失败不发布。
+5. 调用 `arcset recover` 按 stripe 重建缺失 DATA；输出 SHA 与期望值比较，失败不发布。
 6. 如果所有可获取 EC 都无效，有效 survivor < k，恢复失败。
 
 这样 EC 的校验成本只在真正需要恢复时发生；正常 DATA 完整时完全不读 EC。
+
+### 4.1 `arcset recover`
+
+`arcset recover` 是上述流水线的条带级数据面入口，参数与 `arcset validate` 对齐：
+
+```sh
+packfs arcset recover --id=ID [--group=0] --stripe-seq=N \
+  [--ec-chunk-size=8MiB] [--output-dir=DIR] [--metadata-out=DIR]
+```
+
+- 以该 stripe 的 k+m 个位置为基本单元；`--group` 缺省 0，`--stripe-seq` 必填。
+- 对 DATA/EC 校验大小和 SHA-256，对 PAD 校验 `size=0`；无效 DATA 不作为 survivor。
+- 选出 k 个有效 survivor，一次重建该 stripe 所有坏 DATA；输出 SHA 与元数据不一致时不发布。
+- 只重建 DATA。EC 修复用 `shard ec --group/--stripe-seq` 重新生成，再 `arcset import-ec`。
+- 不写 PG；输出 `shards.tsv` + `replicas.tsv`，由 `arcset import-shard --metadata-dir` 导入。
+- 不更新全局 `status`/`health`。
+
+成本：恢复前先校验 k+m 个位置（读一遍 D+E），再用 k 个 survivor 重建（再读一遍 k 个）。恢复是低频路径，优先正确性；正常校验路径仍只读 DATA。
 
 ## 5. `shard verify`
 
@@ -97,17 +117,20 @@ packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 - 多副本按 `priority` 选择；`t_shard_replica.priority` 已存在，不需要新增排序字段。
 - 一个 shard 至少一个 online replica 通过才有效；失败副本逐个报告。
 
-## 7. health/status 的边界
+## 7. completed、health 与 export
 
-`arcset validate` 只校验 DATA，不能据此宣称整个 arcset 的冗余已验证：
+`arcset validate` 只校验 DATA，不宣称整个 arcset 的冗余已验证，也不更新全局状态：
 
-- DATA 全有效：只能表示 `data_valid=true`，不能表示 EC 全部有效。
-- EC 状态由 `parity_degraded`（EC 缺失/已知损坏）和恢复时的 `shard verify` 表达。
-- `status=completed` 的语义需要拆分：
-  - 方案 A：`completed` 只表示 DATA 完整；EC 验证状态单独记录；
-  - 方案 B：`completed` 仍要求 EC 已验证，需要单独的 parity 校验/恢复验收步骤。
-- 在方案确定前，`arcset validate` 不应更新全局 `status=completed` 或 `health=ok`。
-- 全量汇总由外部流水线完成；单 stripe 校验只返回本 stripe 结果。
+- DATA 全有效只表示本 stripe 的 DATA 有效；EC 状态由 `parity_degraded` 和恢复时的 `shard verify` 表达。
+- 单 stripe `validate` 不更新 `status` / `health`；全量汇总由外部流水线完成。
+- `completed` 表示**布局完整、可导出**，由 `arcset complete --id` 显式设置，不表示全量 SHA/EC 校验通过。
+- `arcset complete` 只读 PG 元数据，不读 shard 文件：
+  - 至少一个 stripe；每个 dataset 的 DATA 行数与 relation 的 `shard_count` 一致；
+  - DATA 行有 SHA 和 group/stripe/pos；
+  - `m>0` 时每个 stripe 的 k+m 位置齐全，DATA/EC SHA 非空，PAD `file_size=0`；
+  - `m=0` 时只检查现有 DATA 行，不要求最后 stripe 填满。
+- `complete` 不修改 `health` / `parity_degraded`；`health` 由全量校验/恢复编排维护。
+- `arcset export` 只要求 `status=completed`；manifest 带出 `health`/`parity_degraded`，export 是快照，不是验收。
 
 ## 8. 成本
 
@@ -120,21 +143,18 @@ arcset validate 每个 stripe：读 D=800GB，不读 E
 
 正常路径不产生 EC 读取；只有 DATA 失败且有效 DATA < k 时才加载 EC。
 
-## 9. 代码差距（待改）
+## 9. 实现状态
 
-- `arcset validate` 仍接受 `--stage=data|ec|all` 和 `--ec-chunk-size`，并按整个 arcset 循环。
-- `stage=ec` 仍读 `D+E` 做 RS；`stage=all` 仍读 `D+E` 做 DATA SHA + RS。
-- validate 遇到第一个错误即返回，无法返回失败 shard 数量。
-- validate 仍更新全局 `health`/`status`。
-- `shard verify` 默认 `--checksum=false`，只取第一个 available replica，且不检查大小。
-- `fsck --ec` 仍调用 `VerifyStripeStreaming`。
-- 没有按 stripe 的 `--group` / `--stripe-seq` 校验入口。
+已实现：
 
-代码修改顺序建议：
+- `arcset validate` 只接受 `--id`、`--group`（缺省 0）、`--stripe-seq`（必填）；无 `--stage`、无 `--ec-chunk-size`。
+- 只读该 stripe 的 DATA/PAD 位置，返回失败 shard 数量和位置，不写 PG。
+- `shard verify` 支持 DATA/EC/PAD、大小、PAD `size=0`、多副本 priority 回退和逐 replica 结果。
+- `arcset recover` 按 stripe 恢复全部坏 DATA，输出元数据供 `arcset import-shard` 导入。
+- `fsck --ec` 改为 EC SHA + PAD 大小，不再调用 `VerifyStripeStreaming`。
+- WebUI 的 `arcset.validate` 步骤和 REST 端点改为 stripe 级；pipeline 内按 stripe 汇总。
 
-1. `arcset validate` 收敛为 stripe 级 DATA-only，增加 `--group`/`--stripe-seq`，去掉 `--stage`/`--ec-chunk-size`；
-2. 返回失败 shard 数量，不更新全局 health/status；
-3. `shard verify` 支持 EC/PAD、大小、多副本回退和逐 replica 结果；
-4. 恢复流水线按需取 EC、用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复；
-5. `fsck --ec` 改为 EC SHA + PAD 大小；
-6. 再确定 `completed` / `health` 的拆分语义。
+已实现：
+
+- `arcset complete`：PG 元数据完整性检查后置 `status=completed`、`build_phase=none`，不读 shard、不改 `health`/`parity_degraded`。
+- `arcset export` 只要求 `status=completed`；WebUI pipeline 在 validate 后调用 `complete`，再执行可选 export。

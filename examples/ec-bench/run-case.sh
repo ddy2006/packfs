@@ -4,7 +4,8 @@
 # For one source size:
 #   1. prepare dataset + DATA shards + arcset placement
 #   2. run shard ec with GOMAXPROCS=1 and default, import EC metadata
-#   3. run arcset validate --stage=all with GOMAXPROCS=1 and default
+#   3. run the old whole-arcset RS validate with GOMAXPROCS=1 and default
+#      (historical; the current CLI requires --group/--stripe-seq)
 #   4. delete one DATA shard, run shard recover with GOMAXPROCS=1 and default,
 #      import each recovered shard, then validate again
 #

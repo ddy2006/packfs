@@ -20,6 +20,8 @@ func Command() *cobra.Command {
 	cmd.AddCommand(addReplicaCmd())
 	cmd.AddCommand(removeReplicaCmd())
 	cmd.AddCommand(validateCmd())
+	cmd.AddCommand(recoverCmd())
+	cmd.AddCommand(completeCmd())
 	cmd.AddCommand(expandCmd())
 	cmd.AddCommand(exportCmd())
 	cmd.AddCommand(listCmd())

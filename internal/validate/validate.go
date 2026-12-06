@@ -1,141 +1,128 @@
-// Package validate checks arcset DATA and EC shards in PostgreSQL placement.
+// Package validate checks one stripe of arcset DATA shards in PostgreSQL
+// placement. It never reads EC shards and never updates global health/status.
 package validate
 
 import (
 	"context"
 	"fmt"
-	"os"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/ddy2006/packfs/internal/arcset"
-	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/location"
+	"github.com/ddy2006/packfs/internal/shardverify"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Options controls validation.
+// Options selects one stripe.
 type Options struct {
 	ArcsetID  int64
-	Stage     string // data | ec | all
-	ChunkSize int
+	Group     int
+	StripeSeq int
 }
 
-// Run validates an arcset and updates health/status on success.
-func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
-	if opts.Stage == "" {
-		opts.Stage = "all"
+// Failure is one failed DATA position.
+type Failure struct {
+	Pos         int    `json:"pos"`
+	LogicalPath string `json:"logical_path,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Status      string `json:"status"`
+	Detail      string `json:"detail,omitempty"`
+}
+
+// Report is the result for one stripe.
+type Report struct {
+	ArcsetID   int64     `json:"arcset_id"`
+	Group      int       `json:"group"`
+	StripeSeq  int       `json:"stripe_seq"`
+	DataShards int       `json:"data_shards"`
+	Failed     int       `json:"failed"`
+	Failures   []Failure `json:"failures"`
+}
+
+// Summary is the result of validating every stripe in an arcset.
+type Summary struct {
+	ArcsetID      int64 `json:"arcset_id"`
+	Stripes       int   `json:"stripes"`
+	FailedStripes int   `json:"failed_stripes"`
+	FailedShards  int   `json:"failed_shards"`
+}
+
+type checker struct {
+	arcsetID int64
+	meta     stripeMeta
+	rows     []*arcset.ShardRow
+	resolved []location.ShardPath
+}
+
+// Run validates one stripe and returns failures without writing metadata.
+func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Report, error) {
+	if opts.ArcsetID <= 0 {
+		return nil, fmt.Errorf("arcset ID is required")
 	}
-	if opts.Stage != "data" && opts.Stage != "ec" && opts.Stage != "all" {
-		return fmt.Errorf("stage must be data, ec, or all")
-	}
-	if opts.ChunkSize == 0 {
-		opts.ChunkSize = ec.DefaultChunkSize
-	}
-	if err := ec.ValidateChunkSize(opts.ChunkSize); err != nil {
-		return err
+	if opts.Group < 0 || opts.StripeSeq < 0 {
+		return nil, fmt.Errorf("group and stripe-seq must be non-negative")
 	}
 	store := arcset.NewPGStore(pool)
 	a, err := store.FindByID(ctx, opts.ArcsetID)
 	if err != nil {
-		return fmt.Errorf("find arcset: %w", err)
+		return nil, fmt.Errorf("find arcset: %w", err)
 	}
 	meta, err := parseMeta(a.Metadata)
 	if err != nil {
-		return err
-	}
-	if opts.Stage == "ec" && meta.m == 0 {
-		return fmt.Errorf("arcset has no EC (m=0)")
+		return nil, err
 	}
 	rows, err := store.ListShards(ctx, opts.ArcsetID)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("list shards: %w", err)
 	}
-	relations, err := store.ListRelations(ctx, opts.ArcsetID)
+	group, stripe := opts.Group, opts.StripeSeq
+	resolved, err := location.ResolveArcset(ctx, pool, opts.ArcsetID,
+		location.Filter{GroupNo: &group, StripeSeq: &stripe})
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	paths, err := loadPaths(ctx, pool, opts.ArcsetID)
-	if err != nil {
-		return err
-	}
-	if opts.Stage == "data" || opts.Stage == "all" {
-		checkDataSHA := opts.Stage == "data" || (opts.Stage == "all" && meta.m == 0)
-		if err := validateData(rows, paths, checkDataSHA); err != nil {
-			return err
-		}
-		if opts.Stage == "data" {
-			return store.SetHealth(ctx, opts.ArcsetID, "ok")
-		}
-	}
-	if opts.Stage == "all" {
-		if err := validateShardCounts(rows, relations); err != nil {
-			return err
-		}
-	}
-	if meta.m > 0 && (opts.Stage == "ec" || opts.Stage == "all") {
-		if err := validateEC(meta, rows, paths, opts.Stage == "all", opts.ChunkSize); err != nil {
-			return err
-		}
-	}
-	if opts.Stage == "all" {
-		return store.CompleteBuild(ctx, opts.ArcsetID)
-	}
-	if err := store.SetParityDegraded(ctx, opts.ArcsetID, false); err != nil {
-		return err
-	}
-	return store.SetHealth(ctx, opts.ArcsetID, "ok")
+	c := &checker{arcsetID: opts.ArcsetID, meta: meta, rows: rows, resolved: resolved}
+	report := c.check(opts.Group, opts.StripeSeq)
+	return &report, nil
 }
 
-func validateData(rows []*arcset.ShardRow, paths map[string]string, checksum bool) error {
-	for _, row := range rows {
-		if row.Type != "DATA" {
-			continue
-		}
-		path := paths[dataKey(row)]
-		if path == "" {
-			return fmt.Errorf("NEED_STAGE: DATA shard %s has no available replica", row.FilePath)
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return fmt.Errorf("DATA shard %s: %w", row.FilePath, err)
-		}
-		if row.FileSize > 0 && info.Size() != row.FileSize {
-			return fmt.Errorf("DATA shard %s size mismatch: db=%d disk=%d",
-				row.FilePath, row.FileSize, info.Size())
-		}
-		// stage=all 时，带 stripe placement 的 DATA 在 validateEC 的同一次
-		// 读取中计算 SHA；这里只补算没有 placement、无法进入 stripe 的 DATA。
-		hasPlacement := row.GroupNo != nil && row.StripeSeq != nil && row.Pos != nil
-		if (checksum || !hasPlacement) && row.SHA256 != nil && *row.SHA256 != "" {
-			sum, err := ec.SHA256File(path)
-			if err != nil {
-				return err
-			}
-			if sum != *row.SHA256 {
-				return fmt.Errorf("DATA shard %s checksum mismatch", row.FilePath)
-			}
+// RunArcset validates every stripe that has placement rows. The CLI exposes
+// only the single-stripe form; this helper is for external orchestration such
+// as the WebUI pipeline.
+func RunArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Summary, error) {
+	if arcsetID <= 0 {
+		return nil, fmt.Errorf("arcset ID is required")
+	}
+	store := arcset.NewPGStore(pool)
+	a, err := store.FindByID(ctx, arcsetID)
+	if err != nil {
+		return nil, fmt.Errorf("find arcset: %w", err)
+	}
+	meta, err := parseMeta(a.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := store.ListShards(ctx, arcsetID)
+	if err != nil {
+		return nil, fmt.Errorf("list shards: %w", err)
+	}
+	resolved, err := location.ResolveArcset(ctx, pool, arcsetID, location.Filter{})
+	if err != nil {
+		return nil, err
+	}
+	c := &checker{arcsetID: arcsetID, meta: meta, rows: rows, resolved: resolved}
+	keys := stripeKeys(rows)
+	summary := &Summary{ArcsetID: arcsetID, Stripes: len(keys)}
+	for _, key := range keys {
+		report := c.check(key.group, key.stripe)
+		if report.Failed > 0 {
+			summary.FailedStripes++
+			summary.FailedShards += report.Failed
 		}
 	}
-	return nil
-}
-
-func validateShardCounts(rows []*arcset.ShardRow, relations []arcset.RelationDatasetRow) error {
-	counts := map[int64]int{}
-	for _, row := range rows {
-		if row.Type == "DATA" && row.DatasetRef != nil {
-			counts[*row.DatasetRef]++
-		}
-	}
-	for _, rel := range relations {
-		expected := metaInt64(rel.Metadata, "shard_count")
-		if expected > 0 && int64(counts[rel.DatasetRef]) < expected {
-			return fmt.Errorf("dataset %s shard_count incomplete: expected=%d actual=%d",
-				rel.UID, expected, counts[rel.DatasetRef])
-		}
-	}
-	return nil
+	return summary, nil
 }
 
 type stripeKey struct {
@@ -143,130 +130,97 @@ type stripeKey struct {
 	stripe int
 }
 
-func validateEC(meta stripeMeta, rows []*arcset.ShardRow, paths map[string]string,
-	verifyData bool, chunkSize int) error {
-	stripes := map[stripeKey]map[int]*arcset.ShardRow{}
+func stripeKeys(rows []*arcset.ShardRow) []stripeKey {
+	seen := map[stripeKey]bool{}
+	var keys []stripeKey
 	for _, row := range rows {
-		if row.GroupNo == nil || row.StripeSeq == nil || row.Pos == nil {
+		if row.GroupNo == nil || row.StripeSeq == nil {
 			continue
 		}
 		key := stripeKey{*row.GroupNo, *row.StripeSeq}
-		if stripes[key] == nil {
-			stripes[key] = map[int]*arcset.ShardRow{}
-		}
-		stripes[key][*row.Pos] = row
-	}
-	for key, positions := range stripes {
-		padded := int64(0)
-		for _, row := range positions {
-			if n := metaInt64(row.Metadata, "padded_size"); n > padded {
-				padded = n
-			}
-			if row.Type == "EC" && row.FileSize > padded {
-				padded = row.FileSize
-			}
-		}
-		if padded <= 0 {
-			return fmt.Errorf("stripe group=%d seq=%d has no padded_size", key.group, key.stripe)
-		}
-		files := make([]ec.StreamFile, meta.k+meta.m)
-		for pos := 0; pos < meta.k+meta.m; pos++ {
-			row := positions[pos]
-			if row == nil {
-				return fmt.Errorf("stripe group=%d seq=%d missing pos=%d", key.group, key.stripe, pos)
-			}
-			typ := byte('D')
-			if pos >= meta.k {
-				typ = 'E'
-			} else if row.Type == "PAD" {
-				typ = 'P'
-			}
-			path := paths[placementKey(key.group, key.stripe, pos)]
-			if path == "" {
-				return fmt.Errorf("NEED_STAGE: shard %s at group=%d seq=%d pos=%d has no available replica",
-					row.FilePath, key.group, key.stripe, pos)
-			}
-			files[pos] = ec.StreamFile{Path: path, Size: row.FileSize, Type: typ}
-		}
-		if verifyData {
-			expected := map[int]string{}
-			for pos, row := range positions {
-				if pos < meta.k && row.Type == "DATA" && row.SHA256 != nil && *row.SHA256 != "" {
-					expected[pos] = *row.SHA256
-				}
-			}
-			sums, ok, err := ec.VerifyStripeStreamingHashed(files, meta.k, meta.m,
-				padded, chunkSize)
-			if err != nil {
-				return err
-			}
-			for pos, want := range expected {
-				if sums[pos] != want {
-					return fmt.Errorf("DATA shard %s checksum mismatch", positions[pos].FilePath)
-				}
-			}
-			if !ok {
-				return fmt.Errorf("stripe group=%d seq=%d verification failed", key.group, key.stripe)
-			}
+		if seen[key] {
 			continue
 		}
-		ok, err := ec.VerifyStripeStreaming(files, meta.k, meta.m, padded, chunkSize)
-		if err != nil {
-			return err
+		seen[key] = true
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].group != keys[j].group {
+			return keys[i].group < keys[j].group
 		}
-		if !ok {
-			return fmt.Errorf("stripe group=%d seq=%d verification failed", key.group, key.stripe)
+		return keys[i].stripe < keys[j].stripe
+	})
+	return keys
+}
+
+func (c *checker) check(group, stripe int) Report {
+	report := Report{
+		ArcsetID: c.arcsetID, Group: group, StripeSeq: stripe,
+		DataShards: c.meta.k, Failures: []Failure{},
+	}
+	rows := map[int]*arcset.ShardRow{}
+	for _, row := range c.rows {
+		if row.GroupNo == nil || row.StripeSeq == nil || row.Pos == nil {
+			continue
+		}
+		if *row.GroupNo == group && *row.StripeSeq == stripe {
+			rows[*row.Pos] = row
 		}
 	}
-	return nil
+	shards := map[int]location.ShardPath{}
+	for _, sh := range c.resolved {
+		if sh.GroupNo == group && sh.StripeSeq == stripe {
+			shards[sh.Pos] = sh
+		}
+	}
+	for pos := 0; pos < c.meta.k; pos++ {
+		row := rows[pos]
+		if row == nil {
+			report.Failures = append(report.Failures, Failure{Pos: pos, Status: "missing_pos"})
+			continue
+		}
+		if row.Type != "DATA" && row.Type != "PAD" {
+			report.Failures = append(report.Failures, Failure{
+				Pos: pos, LogicalPath: row.FilePath, Type: row.Type,
+				Status: "invalid_type",
+				Detail: fmt.Sprintf("position %d is %s, want DATA or PAD", pos, row.Type),
+			})
+			continue
+		}
+		sh, ok := shards[pos]
+		if !ok {
+			report.Failures = append(report.Failures, Failure{
+				Pos: pos, LogicalPath: row.FilePath, Type: row.Type,
+				Status: shardverify.StatusNoReplica,
+			})
+			continue
+		}
+		res := shardverify.Check(sh, row.Type == "DATA")
+		if res.OK {
+			continue
+		}
+		report.Failures = append(report.Failures, Failure{
+			Pos: pos, LogicalPath: row.FilePath, Type: row.Type,
+			Status: res.Status, Detail: firstFailureDetail(res),
+		})
+	}
+	report.Failed = len(report.Failures)
+	return report
+}
+
+func firstFailureDetail(res shardverify.Result) string {
+	for _, replica := range res.Failures() {
+		detail := replica.Status
+		if replica.Detail != "" {
+			detail += ": " + replica.Detail
+		}
+		return detail
+	}
+	return ""
 }
 
 type stripeMeta struct {
 	k, m int
-}
-
-func loadPaths(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (map[string]string, error) {
-	resolved, err := location.ResolveArcset(ctx, pool, arcsetID, location.Filter{})
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]string{}
-	for _, sh := range resolved {
-		path := firstAvailable(sh)
-		if path == "" {
-			continue
-		}
-		if sh.Type == "DATA" {
-			out[fmt.Sprintf("d:%d/%d", sh.DatasetRef, sh.DatasetSeq)] = path
-		}
-		out[placementKey(sh.GroupNo, sh.StripeSeq, sh.Pos)] = path
-	}
-	return out, nil
-}
-
-func dataKey(row *arcset.ShardRow) string {
-	var ref int64
-	var seq int
-	if row.DatasetRef != nil {
-		ref = *row.DatasetRef
-	}
-	if row.Seq != nil {
-		seq = *row.Seq
-	}
-	return fmt.Sprintf("d:%d/%d", ref, seq)
-}
-
-func placementKey(group, stripe, pos int) string {
-	return fmt.Sprintf("p:%d/%d/%d", group, stripe, pos)
-}
-
-func firstAvailable(sh location.ShardPath) string {
-	for _, r := range sh.Replicas {
-		if r.Available {
-			return r.Path
-		}
-	}
-	return ""
 }
 
 func parseMeta(m map[string]any) (stripeMeta, error) {
@@ -282,6 +236,9 @@ func parseMeta(m map[string]any) (stripeMeta, error) {
 	if err != nil {
 		return stripeMeta{}, fmt.Errorf("invalid ec m")
 	}
+	if k <= 0 || mcount < 0 {
+		return stripeMeta{}, fmt.Errorf("invalid ec parameters %d+%d", k, mcount)
+	}
 	return stripeMeta{k: k, m: mcount}, nil
 }
 
@@ -291,19 +248,4 @@ func metaString(m map[string]any, key string) string {
 	}
 	v, _ := m[key].(string)
 	return v
-}
-
-func metaInt64(m map[string]any, key string) int64 {
-	if m == nil {
-		return 0
-	}
-	switch v := m[key].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	}
-	return 0
 }

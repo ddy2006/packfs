@@ -10,7 +10,7 @@
 - **解包**：从 shard 恢复原始文件，自动处理压缩；支持 bin、tar 和 iso。
 - **挂载**：通过 FUSE 只读挂载 dataset 或 arcset；arcset 挂载跨 PG 与 dataset SQLite 读取。bin/tar 支持挂载，iso 不纳入 FUSE 新功能。
 - **校验**：重算 SHA-256 checksum 与 DB 记录对比；recover 不改变 checksum。
-- **导出**：`arcset export` 生成 `arcset.json`，不复制 dataset SQLite。
+- **导出**：`arcset complete` 检查布局完整性后，`arcset export` 生成 `arcset.json`；不复制 dataset SQLite。
 
 ## 2. 领域模型
 
@@ -40,11 +40,14 @@ dataset create（计划）
   -> arcset import-data（登记 DATA placement）
   -> shard ec + shard pad -> arcset import-ec
   -> arcset validate --group=0 --stripe-seq=N（外部按 stripe 循环）
+  -> 失败时 arcset recover --group=G --stripe-seq=S -> arcset import-shard
+  -> arcset complete -> arcset export
 ```
 
 - dataset 与 arcset 之间用 `dataset_uid` + `dataset_seq` 逻辑关联，无跨库外键。
 - 元数据面只写 SQLite/PG；数据面命令输出 TSV/文件，元数据面再导入。
 - `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` 检查实际 shard 数；`arcset validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
+- `arcset complete` 只检查 PG 布局完整性并置 `completed`；不读 shard、不更新 `health`。`completed` 表示可导出，不表示全量校验通过。
 - `arcset append` 校验 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes`；不一致直接报错，修改参数需新建 dataset/arcset。
 - 不再使用 `dataset finalize`；首版不提供 `dataset rebuild` / `arcset rebuild`。
 - 目标固定目录、副本与定位模型见 [shard-location.md](shard-location.md)；命令语义与状态矩阵见 [commands-db.md](commands-db.md)。
@@ -111,7 +114,7 @@ arcset:          defined ──> building ──> completed
 
 - dataset SQLite：`dataset import-shard` 按 `(dataset, seq)` 幂等 upsert。
 - PG：`t_shard` 按 `(arcset, logical_path)`、`(arcset, dataset_ref, seq)`、`(arcset, group_no, stripe_seq, pos)` 幂等；`arcset import-shard` / `import-data` / `import-ec` 可按 checksum 重试。
-- 控制面串行：同一 arcset 的 append/import/validate/export 由外部 router 串行调用；packfs 不内置 arcset 锁。
+- 控制面串行：同一 arcset 的 append/import/validate/complete/export 由外部 router 串行调用；packfs 不内置 arcset 锁。
 - 数据面可并行：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 
 细节见 [storage-architecture.md](storage-architecture.md)、[commands-db.md](commands-db.md)、[arcset-lifecycle.md](arcset-lifecycle.md)。

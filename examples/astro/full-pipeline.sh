@@ -3,7 +3,7 @@
 #
 #   simulate -> dataset create -> shard pack/import -> mark-built
 #   -> shard unpack -> arcset create/append/import-data
-#   -> shard pad/import-ec -> shard ec/import-ec -> validate/export
+#   -> shard pad/import-ec -> shard ec/import-ec -> per-stripe validate -> complete/export
 #   -> shard recover/import-shard -> validate
 #
 # Usage:
@@ -146,22 +146,32 @@ if [ -n "$WITH_EC" ]; then
   "$PACKFS" shard ec --arcset-id="$AS_ID" --metadata-out="$EC_META"
   "$PACKFS" arcset import-ec --id="$AS_ID" --metadata-dir="$EC_META"
 
-  echo ">>> arcset validate"
-  "$PACKFS" arcset validate --id="$AS_ID" --stage=all
-
-  echo ">>> arcset export"
+  echo ">>> arcset validate (per stripe)"
+  "$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
+import json,sys
+seen=set()
+for sh in json.load(sys.stdin):
+    key=(sh.get("group_no",0), sh.get("stripe_seq",0))
+    if key in seen or sh.get("type") not in ("DATA","PAD"):
+        continue
+    seen.add(key)
+    print(*key)
+' | while read -r g s; do
+    "$PACKFS" arcset validate --id="$AS_ID" --group="$g" --stripe-seq="$s"
+  done
+  "$PACKFS" arcset complete --id="$AS_ID"
   "$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"
 
   echo ">>> recover test"
-  LOST=$(python3 - "$ARC_DIR/arcset.json" <<'PY'
+  LOST=$(printf '%s' "$(
+    "$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
 import json,sys
-m=json.load(open(sys.argv[1]))
-for s in m["shards"]:
-    if s["type"] == "DATA":
-        print(s["name"], s["sha256"])
+for sh in json.load(sys.stdin):
+    if sh.get("type") == "DATA":
+        print(sh["logical_path"], sh["sha256"])
         break
-PY
-)
+'
+  )")
   LOST_PATH=$(printf '%s' "$LOST" | awk '{print $1}')
   LOST_SUM=$(printf '%s' "$LOST" | awk '{print $2}')
   LOST_FILE=$("$PACKFS" shard path --arcset-id="$AS_ID" --json | python3 -c '
@@ -194,7 +204,20 @@ for sh in json.load(sys.stdin):
   fi
   echo "  recovered=$LOST_PATH"
 
-  "$PACKFS" arcset validate --id="$AS_ID" --stage=all
+  "$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
+import json,sys
+seen=set()
+for sh in json.load(sys.stdin):
+    key=(sh.get("group_no",0), sh.get("stripe_seq",0))
+    if key in seen or sh.get("type") not in ("DATA","PAD"):
+        continue
+    seen.add(key)
+    print(*key)
+' | while read -r g s; do
+    "$PACKFS" arcset validate --id="$AS_ID" --group="$g" --stripe-seq="$s"
+  done
+  "$PACKFS" arcset complete --id="$AS_ID"
+  "$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"
 fi
 
 TOTAL_TIME=$(($(date +%s) - START_TOTAL))

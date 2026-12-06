@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/validate"
 	"github.com/kaichao/gopkg/errors"
@@ -16,38 +15,40 @@ import (
 func validateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "validate",
-		Short: "Validate arcset DATA and EC shards",
+		Short: "Validate DATA shards of one stripe",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, _ := cmd.Flags().GetInt64("id")
 			if id <= 0 {
 				return errors.NewUsage("--id is required")
 			}
-			stage, _ := cmd.Flags().GetString("stage")
-			chunkStr, _ := cmd.Flags().GetString("ec-chunk-size")
-			chunkSize := 0
-			if chunkStr != "" {
-				v, err := arcsetops.ParseBytes(chunkStr)
-				if err != nil {
-					return errors.NewUsage(fmt.Sprintf("invalid --ec-chunk-size: %v", err))
-				}
-				chunkSize = int(v)
+			if !cmd.Flags().Changed("stripe-seq") {
+				return errors.NewUsage("--stripe-seq is required")
 			}
+			group, _ := cmd.Flags().GetInt("group")
+			stripeSeq, _ := cmd.Flags().GetInt("stripe-seq")
 			ctx := context.Background()
 			pool, err := db.OpenPostgres(ctx)
 			if err != nil {
 				return errors.WrapE(err, "open postgres")
 			}
 			defer pool.Close()
-			if err := validate.Run(ctx, pool, validate.Options{
-				ArcsetID: id, Stage: stage, ChunkSize: chunkSize,
-			}); err != nil {
+			report, err := validate.Run(ctx, pool, validate.Options{
+				ArcsetID: id, Group: group, StripeSeq: stripeSeq,
+			})
+			if err != nil {
 				return errors.WrapE(err, "validate")
 			}
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{"status": "ok", "stage": stage})
+			if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+				return err
+			}
+			if report.Failed > 0 {
+				return fmt.Errorf("%d DATA shard(s) failed", report.Failed)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().Int64("id", 0, "arcset ID")
-	cmd.Flags().String("stage", "all", "validate stage: data | ec | all")
-	cmd.Flags().String("ec-chunk-size", "8MiB", "validate chunk size")
+	cmd.Flags().Int("group", 0, "group number")
+	cmd.Flags().Int("stripe-seq", -1, "stripe sequence (required)")
 	return cmd
 }

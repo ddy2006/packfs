@@ -2,14 +2,14 @@
 
 > 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/ecbuild`、`internal/recoverec.RunData` 使用；validate/fsck 改为 SHA 校验后，不再使用 RS Verify。
 >
-> 2026-12-06 起，validate 只校验 shard SHA，不做 RS；目标设计见 [validate.md](validate.md)。本文第 5 节已按新语义更新，代码待改。
+> 2026-12-06 起，validate 只校验 shard SHA，不做 RS；设计见 [validate.md](validate.md)。本文第 5 节已按新语义更新。
 
 ## 实现状态（2026-12）
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
 - 数据面：`shard ec` / `shard pad` 负责编码和 PAD，`shard recover` 负责恢复；元数据由 `arcset import-ec` 写入。
 - 新 `shard ec` 当前按条带串行处理，尚未提供并行参数；旧 `internal/makeec` 已删除。
-- `VerifyStripeStreaming` / `VerifyStripeStreamingHashed` 仍保留兼容测试；validate/fsck 不再调用，代码待改。
+- `VerifyStripeStreaming` / `VerifyStripeStreamingHashed` 仍保留兼容测试；validate/fsck 不再调用。
 - 旧非流式 API 不再作为新调用路径。
 
 ## 1. 目标与约束
@@ -60,7 +60,7 @@
 4. `--target=data`：只写 DATA 位置；最后一个 chunk 按 `original_size` 截断。
 5. `--target=all`：写 DATA + EC；EC 文件保持 `padded_size`。
 6. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
-7. checksum 不更新；数据面 `shard recover` 只写重建文件，元数据由 `arcset import-shard`/`import-ec` 更新；`arcset validate` 只报告 stripe 级 DATA 结果。
+7. checksum 不更新；数据面 `shard recover` / `arcset recover` 只写重建文件，元数据由 `arcset import-shard`/`import-ec` 更新；`arcset validate` 只报告 stripe 级 DATA 结果。
 
 ## 5. 校验流程
 

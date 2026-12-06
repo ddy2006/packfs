@@ -45,9 +45,10 @@
 | **status** | arcset 生命周期：`defined` / `building` / `completed` | — |
 | **build_phase** | `building` 下的阶段：`data` / `ec` / `none` | — |
 | **health** | arcset 健康状态：`ok` / `degraded` / `failed` | — |
-| **completed** | 当前内容全量校验通过；仍可 append / expand，不是封存态 | — |
-| **parity_degraded** | `--target=data` 恢复后的标记：数据完整但 EC shard 有缺失 | — |
-| **export** | 按需生成 `arcset.json`；不改变 status | — |
+| **completed** | 布局完整、可导出；由 `arcset complete` 设置，不表示全量 SHA/EC 校验通过；仍可 append / expand，不是封存态 | — |
+| **complete** | 元数据面命令：检查 DATA 行数、stripe 位置和 SHA 字段后置 `completed`；不读 shard、不改 health | — |
+| **parity_degraded** | EC/PAD 缺失或已知损坏的标记；与数据完整性分开 | — |
+| **export** | 对 `completed` arcset 生成 `arcset.json` 快照；不改变 status，不做数据校验 | — |
 | **on_media** | 下游存储系统记录的介质写入状态；packfs 不记录 | 已写入介质 |
 | **stripe operation** | 按 stripe 执行的 EC 生成/重算操作，幂等；调用/重试由外部调度器负责 | — |
 

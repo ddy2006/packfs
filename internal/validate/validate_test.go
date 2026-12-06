@@ -8,69 +8,129 @@ import (
 	"testing"
 
 	"github.com/ddy2006/packfs/internal/arcset"
-	"github.com/ddy2006/packfs/internal/ec"
+	"github.com/ddy2006/packfs/internal/location"
 )
 
-func TestValidateECChecksDataSHAInSamePass(t *testing.T) {
-	dir := t.TempDir()
-	k, m := 4, 2
-	sizes := []int{2<<20 + 7, 1 << 20, 1<<20 + 3, 2 << 20}
-	dataPaths := make([]string, k)
-	data := make([][]byte, k)
-	for i := 0; i < k; i++ {
-		dataPaths[i] = filepath.Join(dir, fmt.Sprintf("d%d", i))
-		data[i] = make([]byte, sizes[i])
-		for j := range data[i] {
-			data[i][j] = byte(i + 1)
-		}
-		if err := os.WriteFile(dataPaths[i], data[i], 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ecPaths := make([]string, m)
-	for i := 0; i < m; i++ {
-		ecPaths[i] = filepath.Join(dir, fmt.Sprintf("e%d", i))
-	}
-	dataSizes := make([]int64, k)
-	for i, n := range sizes {
-		dataSizes[i] = int64(n)
-	}
-	padded, err := ec.EncodeStripeStreaming(dataPaths, dataSizes, ecPaths, k, m, ec.MinChunkSize)
-	if err != nil {
+func intPtr(v int) *int { return &v }
+
+func strPtr(v string) *string { return &v }
+
+func writeData(t *testing.T, dir, name string, data []byte) (string, string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Fatal(err)
 	}
+	return path, fmt.Sprintf("%x", sha256.Sum256(data))
+}
 
-	group, stripe := 0, 0
-	paddedMeta := map[string]any{"padded_size": float64(padded)}
-	rows := make([]*arcset.ShardRow, 0, k+m)
-	paths := map[string]string{}
+func stripeFixture(t *testing.T, k, m int) (*checker, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	c := &checker{arcsetID: 1, meta: stripeMeta{k: k, m: m}}
+	dataPaths := make([]string, k)
 	for pos := 0; pos < k; pos++ {
-		sum := fmt.Sprintf("%x", sha256.Sum256(data[pos]))
-		p := pos
-		rows = append(rows, &arcset.ShardRow{
+		data := []byte(fmt.Sprintf("data-%d", pos))
+		path, sum := writeData(t, dir, fmt.Sprintf("d%d", pos), data)
+		dataPaths[pos] = path
+		group, stripe, p := 0, 0, pos
+		c.rows = append(c.rows, &arcset.ShardRow{
 			GroupNo: &group, StripeSeq: &stripe, Pos: &p,
 			Type: "DATA", FilePath: fmt.Sprintf("d%d", pos),
-			FileSize: dataSizes[pos], SHA256: &sum, Metadata: paddedMeta,
+			FileSize: int64(len(data)), SHA256: strPtr(sum),
 		})
-		paths[placementKey(group, stripe, pos)] = dataPaths[pos]
+		c.resolved = append(c.resolved, pathAt(group, stripe, pos, "DATA", int64(len(data)), sum, path))
 	}
 	for pos := k; pos < k+m; pos++ {
-		p := pos
-		rows = append(rows, &arcset.ShardRow{
+		group, stripe, p := 0, 0, pos
+		c.rows = append(c.rows, &arcset.ShardRow{
 			GroupNo: &group, StripeSeq: &stripe, Pos: &p,
 			Type: "EC", FilePath: fmt.Sprintf("e%d", pos-k),
-			FileSize: padded, Metadata: paddedMeta,
+			FileSize: 1024, SHA256: strPtr("ec-sha"),
 		})
-		paths[placementKey(group, stripe, pos)] = ecPaths[pos-k]
 	}
-	if err := validateEC(stripeMeta{k: k, m: m}, rows, paths, true, ec.DefaultChunkSize); err != nil {
-		t.Fatalf("valid stripe should pass: %v", err)
-	}
+	return c, dataPaths
+}
 
-	if err := os.WriteFile(dataPaths[1], []byte{0xff}, 0644); err != nil {
+func pathAt(group, stripe, pos int, typ string, size int64, sum, path string) location.ShardPath {
+	return location.ShardPath{
+		GroupNo: group, StripeSeq: stripe, Pos: pos, Type: typ,
+		LogicalPath: fmt.Sprintf("%s-%d", typ, pos), FileSize: size, SHA256: sum,
+		Replicas: []location.ReplicaPath{{Kind: "global", State: "online", Path: path}},
+	}
+}
+
+func TestCheckStripePassesWithoutReadingEC(t *testing.T) {
+	c, _ := stripeFixture(t, 4, 2)
+	// EC rows intentionally have no resolved paths. DATA-only validation must
+	// not try to read or resolve them.
+	report := c.check(0, 0)
+	if report.Failed != 0 {
+		t.Fatalf("valid stripe failed: %+v", report)
+	}
+	if report.DataShards != 4 {
+		t.Fatalf("data_shards=%d, want 4", report.DataShards)
+	}
+}
+
+func TestCheckStripeReportsSHAFailure(t *testing.T) {
+	c, paths := stripeFixture(t, 4, 2)
+	if err := os.WriteFile(paths[1], []byte("mutated"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateEC(stripeMeta{k: k, m: m}, rows, paths, true, ec.DefaultChunkSize); err == nil {
-		t.Fatal("mutated DATA should fail checksum validation")
+	report := c.check(0, 0)
+	if report.Failed != 1 || len(report.Failures) != 1 {
+		t.Fatalf("failed=%d failures=%+v, want 1", report.Failed, report.Failures)
+	}
+	if report.Failures[0].Pos != 1 || report.Failures[0].Status != "no_usable_replica" {
+		t.Fatalf("unexpected failure: %+v", report.Failures[0])
+	}
+}
+
+func TestCheckStripeMissingPosition(t *testing.T) {
+	c, _ := stripeFixture(t, 4, 2)
+	c.rows = c.rows[:3]
+	report := c.check(0, 0)
+	if report.Failed != 1 || report.Failures[0].Pos != 3 ||
+		report.Failures[0].Status != "missing_pos" {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+}
+
+func TestCheckStripePADMustBeZero(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pad")
+	if err := os.WriteFile(path, []byte("not-empty"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	group, stripe, pos := 0, 0, 0
+	c := &checker{arcsetID: 1, meta: stripeMeta{k: 1, m: 2}}
+	c.rows = []*arcset.ShardRow{{
+		GroupNo: &group, StripeSeq: &stripe, Pos: &pos,
+		Type: "PAD", FilePath: "pad",
+	}}
+	c.resolved = []location.ShardPath{pathAt(group, stripe, pos, "PAD", 0, "", path)}
+	report := c.check(0, 0)
+	if report.Failed != 1 || report.Failures[0].Status != "no_usable_replica" {
+		t.Fatalf("non-zero PAD should fail: %+v", report)
+	}
+}
+
+func TestRunArcsetStripeKeys(t *testing.T) {
+	rows := []*arcset.ShardRow{
+		{GroupNo: intPtr(1), StripeSeq: intPtr(2)},
+		{GroupNo: intPtr(0), StripeSeq: intPtr(5)},
+		{GroupNo: intPtr(0), StripeSeq: intPtr(5)},
+		{GroupNo: intPtr(0), StripeSeq: intPtr(1)},
+	}
+	keys := stripeKeys(rows)
+	want := []stripeKey{{0, 1}, {0, 5}, {1, 2}}
+	if len(keys) != len(want) {
+		t.Fatalf("keys=%+v, want %+v", keys, want)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Fatalf("keys=%+v, want %+v", keys, want)
+		}
 	}
 }

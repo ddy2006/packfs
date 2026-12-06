@@ -390,48 +390,44 @@ func checkStripes(rows []*arcset.ShardRow, k, m int, verify bool,
 		if !verify {
 			continue
 		}
-		padded := int64(0)
-		for _, row := range positions {
-			if n := metaInt64(row.Metadata, "padded_size"); n > padded {
-				padded = n
-			}
-		}
-		if padded <= 0 {
-			report.add("stripe", fmt.Sprintf("group=%d seq=%d", key.group, key.stripe),
-				"missing padded_size")
-			continue
-		}
-		files := make([]ec.StreamFile, k+m)
-		complete := true
-		for pos := 0; pos < k+m; pos++ {
+		for pos := 0; pos < k; pos++ {
 			row := positions[pos]
-			if row == nil {
-				complete = false
-				break
+			if row == nil || row.Type != "PAD" {
+				continue
 			}
-			typ := byte('D')
-			if row.Type == "PAD" {
-				typ = 'P'
-			} else if row.Type == "EC" {
-				typ = 'E'
-			}
-			path, reason := fsckPath(paths, row)
+			path, _ := fsckPath(paths, row)
 			if path == "" {
-				report.add("missing_shard", row.FilePath, reason)
-				complete = false
-				break
+				continue
 			}
-			files[pos] = ec.StreamFile{Path: path, Size: row.FileSize, Type: typ}
+			info, err := os.Stat(path)
+			if err != nil {
+				report.add("missing_shard", row.FilePath, err.Error())
+				continue
+			}
+			if info.Size() != 0 {
+				report.add("pad_size", row.FilePath,
+					fmt.Sprintf("PAD size is %d, want 0", info.Size()))
+			}
 		}
-		if !complete {
-			continue
-		}
-		ok, err := ec.VerifyStripeStreaming(files, k, m, padded, ec.DefaultChunkSize)
-		if err != nil {
-			report.add("stripe_ec", fmt.Sprintf("group=%d seq=%d", key.group, key.stripe), err.Error())
-		} else if !ok {
-			report.add("stripe_ec", fmt.Sprintf("group=%d seq=%d", key.group, key.stripe),
-				"EC verification failed")
+		for pos := k; pos < k+m; pos++ {
+			row := positions[pos]
+			if row == nil || row.Type != "EC" {
+				continue
+			}
+			path, _ := fsckPath(paths, row)
+			if path == "" {
+				continue
+			}
+			if row.SHA256 == nil || *row.SHA256 == "" {
+				report.add("ec_checksum", row.FilePath, "metadata has no SHA-256")
+				continue
+			}
+			sum, err := ec.SHA256File(path)
+			if err != nil {
+				report.add("ec_checksum", row.FilePath, err.Error())
+			} else if sum != *row.SHA256 {
+				report.add("ec_checksum", row.FilePath, "sha256 mismatch")
+			}
 		}
 	}
 	return nil
@@ -452,19 +448,4 @@ func parseEC(metadata map[string]any) (int, int, error) {
 		return 0, 0, fmt.Errorf("invalid ec m in %q", raw)
 	}
 	return k, m, nil
-}
-
-func metaInt64(metadata map[string]any, key string) int64 {
-	if metadata == nil {
-		return 0
-	}
-	switch v := metadata[key].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	}
-	return 0
 }

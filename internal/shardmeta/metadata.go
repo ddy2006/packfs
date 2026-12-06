@@ -223,16 +223,25 @@ func WriteArcset(dir string, shards []ShardRecord, replicas []ReplicaRecord) err
 
 // WriteArcsetData writes recovered DATA metadata for arcset import-shard.
 func WriteArcsetData(dir string, shard ShardRecord, replicas []ReplicaRecord) error {
+	return WriteArcsetDataShards(dir, []ShardRecord{shard}, replicas)
+}
+
+// WriteArcsetDataShards writes multiple recovered DATA rows for one import.
+func WriteArcsetDataShards(dir string, shards []ShardRecord, replicas []ReplicaRecord) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create metadata dir: %w", err)
 	}
-	if err := writeRows(filepath.Join(dir, ShardsFile), [][]string{{
-		shard.DatasetUID, shard.DatasetKey, strconv.Itoa(shard.DatasetSeq),
-		strconv.Itoa(shard.GroupNo), strconv.Itoa(shard.StripeSeq),
-		strconv.Itoa(shard.Partition), strconv.Itoa(shard.Pos), shard.Type,
-		shard.LogicalPath, strconv.FormatInt(shard.FileSize, 10), shard.SHA256,
-		strconv.FormatInt(shard.PaddedSize, 10), strconv.FormatInt(shard.OriginalSize, 10),
-	}}); err != nil {
+	rows := make([][]string, 0, len(shards))
+	for _, shard := range shards {
+		rows = append(rows, []string{
+			shard.DatasetUID, shard.DatasetKey, strconv.Itoa(shard.DatasetSeq),
+			strconv.Itoa(shard.GroupNo), strconv.Itoa(shard.StripeSeq),
+			strconv.Itoa(shard.Partition), strconv.Itoa(shard.Pos), shard.Type,
+			shard.LogicalPath, strconv.FormatInt(shard.FileSize, 10), shard.SHA256,
+			strconv.FormatInt(shard.PaddedSize, 10), strconv.FormatInt(shard.OriginalSize, 10),
+		})
+	}
+	if err := writeRows(filepath.Join(dir, ShardsFile), rows); err != nil {
 		return err
 	}
 	return WriteArcsetReplicas(dir, replicas)

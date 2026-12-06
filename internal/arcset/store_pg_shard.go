@@ -228,6 +228,17 @@ func (s *PGStore) CompleteBuild(ctx context.Context, arcsetID int64) error {
 	return nil
 }
 
+// MarkCompleted sets status=completed without touching health or parity state.
+func (s *PGStore) MarkCompleted(ctx context.Context, arcsetID int64) error {
+	_, err := s.Pool.Exec(ctx,
+		`UPDATE t_arcset SET status='completed', build_phase='none' WHERE id=$1`,
+		arcsetID)
+	if err != nil {
+		return fmt.Errorf("mark arcset completed: %w", err)
+	}
+	return nil
+}
+
 func (s *PGStore) FindShardByPath(ctx context.Context, arcsetID int64, filePath string) (*ShardRow, error) {
 	return scanShard(s.Pool.QueryRow(ctx, shardSelect+` WHERE arcset=$1 AND logical_path=$2`, arcsetID, filePath))
 }

@@ -90,7 +90,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 - `t_arcset.metadata` 记录 `create_time`、`ec`、`group_count`、`layout`、`partition_width`、`seq_width`、`partition_capacity`、`data_capacity` / `raw_capacity`、`shard_max_bytes`、`total_bytes` / `shard_count` / `sum_bytes` / `net_bytes`。
 - `t_shard.metadata` 记录 `padded_size`、`original_size`、`data_bytes`；DATA 的 `original_size` / `padded_size` 供 EC 编码、恢复和 PAD 使用。
 - DATA shard 的 `file_size` / `sha256` 是从 dataset SQLite 复制的快照，供 manifest、容量汇总和下游校验。
-- `missing` / `corrupt` 由 validate 结果和 arcset `health` 表达。
+- `missing` / `corrupt` 由 `shard verify` / `arcset validate` 的逐 shard 结果表达；arcset `health` 的更新由外部编排处理。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合；PAD 为 0。
 - EC/PAD 的 `dataset_ref` 为空；`stripe_seq` 表示条带序号。
 
@@ -121,7 +121,8 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 1. `shard ec` / `shard pad`：生成 EC/PAD 文件和元数据，不写 PG。
 2. `arcset import-ec`：校验后写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`。
-3. `arcset validate`：目标为 stripe 级 DATA SHA；EC 校验在恢复时按需进行。`completed` 语义待定，见 [validate.md](validate.md)。
+3. `arcset validate`：stripe 级 DATA SHA；EC 校验在恢复时按需进行，不更新全局状态。
+4. `arcset complete`：检查 PG 布局完整性后置 `status=completed`；不读 shard、不改 `health`。之后可 `arcset export`，见 [validate.md](validate.md)。
 
 ### 副本迁移
 
@@ -134,7 +135,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 - 没有跨库事务；PG `t_shard` 行是 placement 的记录。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合。
-- **控制面串行**：同一 arcset 的 `append`、`import-shard`、`import-data`、`import-ec`、`expand`、`validate`、`export` 由 router 串行调用。packfs 不内置 arcset 锁。
+- **控制面串行**：同一 arcset 的 `append`、`import-shard`、`import-data`、`import-ec`、`expand`、`validate`、`complete`、`export` 由 router 串行调用。packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 的操作必须幂等。
 - **不再移动文件**：dataset→arcset 的数据导入只写元数据；物理文件留在原副本，按需复制。
 - 重试必须幂等：`(dataset, dataset_seq)` 和 `(arcset, logical_path)` 唯一；checksum 可校验；已有行和文件可复用。

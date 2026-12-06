@@ -52,13 +52,15 @@
 | `arcset import-data` | 批量对账/补漏 DATA placement |
 | `arcset import-ec` | 消费 `shard ec`/`shard pad` 结果，登记 EC/PAD 行和副本 |
 | `arcset add-replica` / `remove-replica` | 交接后副本登记/删除 |
-| `arcset validate` | stripe 级 DATA 校验，返回失败 shard 数量；目标不更新全局 health/status |
+| `arcset validate` | stripe 级 DATA 校验，返回失败 shard 数量；不更新全局 health/status |
+| `arcset recover` | stripe 级 DATA 恢复；校验 k+m 位置，选出 k 个有效 survivor，一次重建全部坏 DATA |
+| `arcset complete` | 元数据完整性检查后置 `completed`；不读 shard、不改 health |
 | `arcset expand` | 显式增加分区组 |
 | `arcset export` / `list` / `show` | 只读查询与导出 |
 
 ### 已移除命令
 
-`shard make`、`shard validate`、`dataset unpack`、`dataset create --gen-only`、`arcset build-data`、`arcset make-ec`、`arcset recover` 全部移除，由上面的数据面/元数据面命令替代。
+`shard make`、`shard validate`、`dataset unpack`、`dataset create --gen-only`、`arcset build-data`、`arcset make-ec` 全部移除，由上面的数据面/元数据面命令替代。旧的整体 `arcset recover` 已删除；条带级 `arcset recover` 见 4.8。
 
 ## 2. 数据面命令
 
@@ -297,7 +299,7 @@ packfs arcset import-ec --id=ID --metadata-dir=DIR
 
 - 消费 `shard ec` / `shard pad` 的 `shards.tsv` + `replicas.tsv`。
 - 登记大小、checksum 和副本元数据；EC 文件存在性与 SHA 由后续 `shard verify` / 恢复流水线校验。
-- 不生成 shard 文件；不改变 `status`。`completed` 与 validate 的关系待定，目标 validate 不直接置 completed。
+- 不生成 shard 文件；不改变 `status`。完成由 `arcset complete` 显式设置，validate 不直接置 completed。
 
 ### 4.6 `arcset add-replica` / `remove-replica`
 
@@ -318,11 +320,41 @@ packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 - DATA：存在、大小、SHA-256；PAD：存在、大小=0；不读 EC，不做 RS。
 - 没有 `--stage`，没有 `--ec-chunk-size`，没有整个 arcset 模式；全量由外部按 stripe 循环。
 - 失败返回失败 shard 数量和位置；成功 `failed=0`。
-- 不更新全局 `status`/`health`；`completed`/`health` 的拆分待定。
+- 不更新全局 `status`/`health`；`completed` 由 `arcset complete` 显式设置。
 - EC 校验属于恢复流水线：按需取回 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。
-- 目标语义见 [validate.md](validate.md)，代码待改。
+- 语义见 [validate.md](validate.md)。
 
-### 4.8 `arcset expand`
+### 4.8 `arcset recover`
+
+```sh
+packfs arcset recover --id=ID [--group=0] --stripe-seq=N \
+  [--ec-chunk-size=8MiB] [--output-dir=DIR] [--metadata-out=DIR]
+```
+
+- 以单个 stripe 的 k+m 位置为基本单元，参数与 `arcset validate` 对齐；`--group` 缺省 0，`--stripe-seq` 必填。
+- 先对 k+m 位置做 DATA/EC SHA 和 PAD 大小校验，选出 k 个有效 survivor；无效 DATA 不作为 survivor。
+- 一次读取 k 个 survivor，重建该 stripe 所有坏 DATA；输出 SHA 与元数据不一致时不发布。
+- 只重建 DATA；EC 修复走 `shard ec --group/--stripe-seq` + `arcset import-ec`。
+- 不写 PG；输出 `shards.tsv` + `replicas.tsv`，由 `arcset import-shard --metadata-dir` 导入。
+- 不更新全局 `status`/`health`。
+
+### 4.9 `arcset complete`
+
+```sh
+packfs arcset complete --id=ID
+```
+
+- 只读 PG 元数据，不读 shard 文件，不计算 SHA。
+- 检查布局完整性：
+  - 至少一个 stripe；每个 dataset 的 DATA 行数与 relation 的 `shard_count` 一致；
+  - DATA 行有 `sha256` 和 group/stripe/pos；
+  - `m>0` 时每个 stripe 的 k+m 个位置齐全，DATA/EC 的 `sha256` 非空，PAD 的 `file_size=0`；
+  - `m=0` 时只检查现有 DATA 行，不要求最后一个 stripe 填满。
+- 成功后置 `status=completed`、`build_phase=none`；不修改 `health`、`parity_degraded`。
+- `m>0` 且 EC 行不完整时直接报错；已 `completed` 时幂等返回。
+- `completed` 表示“布局完整、可导出”，不表示全量 SHA/EC 校验通过。
+
+### 4.10 `arcset expand`
 
 ```sh
 packfs arcset expand --id=ID --add-groups=N
@@ -331,16 +363,18 @@ packfs arcset expand --id=ID --add-groups=N
 - 增加 `group_count` 和 partition；不改变已有 shard、layout。
 - 新 `partition_count` 不得超过 `partition_width` 上限。
 
-### 4.9 `arcset export`
+### 4.11 `arcset export`
 
 ```sh
 packfs arcset export --id=ID [--target-root=DIR]
 ```
 
-- 从 PG 生成 `arcset.json`；要求 `status=completed`、`health=ok`。
+- 从 PG 生成 `arcset.json`；要求 `status=completed`。
 - 不复制 dataset SQLite；不改变状态；可重复执行。
+- export 是快照，不是验收：manifest 原样带出 `health` / `parity_degraded`，下游自行决定是否接收。
+- 不对 shard 文件做存在性、SHA 或 EC 校验。
 
-### 4.10 `arcset list` / `show`
+### 4.12 `arcset list` / `show`
 
 - 查询 PG；输出 status/build_phase/health、容量、dataset relation、stripe 完成度。
 
@@ -409,10 +443,12 @@ create(plan) ──> building ──mark-built──> built + frozen
 | import-shard / import-data | — | ✅ | — | — |
 | import-ec | — | ✅ | ✅ | — |
 | validate | — | ✅ | ✅ | ✅ |
+| complete | — | ✅（m=0 或 EC 已导入） | ✅ | ✅（幂等） |
 | expand | ✅ | ✅ | ✅ | ✅ |
 | export | — | — | — | ✅ |
 
-- `shard ec`/`shard pad`/`shard recover` 是数据命令，不改变状态；`import-ec` 写 EC 元数据。目标 `validate` 只报告 stripe DATA 结果，不改变全局状态。
+- `shard ec`/`shard pad`/`shard recover`/`arcset recover` 是数据命令，不改变状态；`import-ec` 写 EC 元数据。`validate` 只报告 stripe DATA 结果，不改变全局状态。
+- `complete` 只做元数据完整性检查并置 `status=completed`、`build_phase=none`；不读文件、不更新 `health`/`parity_degraded`。
 - 同一 arcset 的控制面元数据写操作由 router 串行；packfs 不内置 arcset 锁。
 
 ## 7. 实现顺序
@@ -426,12 +462,13 @@ create(plan) ──> building ──mark-built──> built + frozen
 7. `shard path` / `shard copy` / `shard verify`。
 8. `shard ec` / `shard pad` + `arcset import-ec`。
 9. `shard recover` + 元数据导入。
-10. 删除旧命令，更新 `examples/astro/` 与 WebUI/API。
+10. `arcset complete` 元数据完整性检查与 `completed` 转换。
+11. 删除旧命令，更新 `examples/astro/` 与 WebUI/API。
 
 ## 8. 待定
 
 1. `t_dataset_ref.sqlite_path` 是否保留绝对路径，还是由 `$STORE_ROOT` + `dataset_key` 推导。
 2. 数据面命令是否额外支持 `--task-file`，供无 DB 权限的数据节点使用。
-3. `arcset validate` 是否拆成 `shard verify` + `arcset update-health`。
+3. 全量 stripe 校验结果如何汇总并更新 `health`（是否新增 `arcset update-health`）。
 4. 对象存储/离线介质取回后的 staging 副本是否写 `t_shard_replica`。
 5. 跨 arcset 迁移（dataset 从一个 arcset 移到另一个）是否纳入后续版本。

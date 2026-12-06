@@ -43,7 +43,7 @@
 
 - packfs CLI 保持单机执行；分布式由外部调度器（如 scalebox）调度。
 - 数据面 worker 执行：`shard pack`、`shard ec`、`shard pad`、`shard recover`、`shard copy`。
-- 元数据面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset validate`、`arcset export`。
+- 元数据面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset validate`、`arcset complete`、`arcset export`。
 - **控制面串行**：同一 arcset 的元数据写操作由 router 串行调用；packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 - **路径可见性**：`--dataset-db` 和 `--arcset-id` 必须对执行节点可见；共享存储或本地副本由外部调度器负责。

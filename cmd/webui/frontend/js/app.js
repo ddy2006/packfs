@@ -1034,6 +1034,7 @@
         <button class="btn" id="as-import-recovered">Import recovered</button>
         <button class="btn" id="as-add-replica">Add replica</button>
         <button class="btn" id="as-validate">Validate</button>
+        <button class="btn" id="as-complete">Complete</button>
         <button class="btn" id="as-expand">Expand</button>
         <button class="btn" id="as-export">Export</button>
       </div>`
@@ -1043,9 +1044,11 @@
         `packfs shard ec --arcset-id=${id} --metadata-out=<dir>`,
         `packfs shard pad --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
         `packfs arcset import-ec --id=${id} --metadata-dir=<dir>`,
-        `packfs shard recover --arcset-id=${id} --group=<g> --stripe-seq=<s> --target=all --metadata-out=<dir>`,
-        `packfs arcset import-recovered --id=${id} --metadata-dir=<dir>`,
+        `packfs arcset validate --id=${id} --group=<g> --stripe-seq=<s>`,
+        `packfs arcset recover --id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
+        `packfs arcset import-shard --id=${id} --metadata-dir=<dir>`,
         `packfs arcset add-replica --id=${id} --metadata-dir=<dir>`,
+        `packfs arcset complete --id=${id}`,
         `packfs arcset export --id=${id} --target-root=<dir>`,
       ]);
 
@@ -1129,15 +1132,23 @@
     });
     $('#as-validate').addEventListener('click', () => {
       openFormModal({
-        title: 'Validate arcset',
-        desc: '只读校验 shard，并更新 health/status。',
+        title: 'Validate stripe',
+        desc: '只读校验一个 stripe 的 DATA shard；不读取 EC，不更新 health/status。',
         submitText: 'Validate',
-        fields: [{ name: 'stage', label: 'Stage', type: 'select', value: 'all', options: [{ value: 'all', label: 'all' }, { value: 'data', label: 'data' }, { value: 'ec', label: 'ec' }] }],
+        fields: [
+          { name: 'group', label: 'Group', type: 'number', value: '0', min: 0, required: true },
+          { name: 'stripe_seq', label: 'Stripe seq', type: 'number', value: '0', min: 0, required: true },
+        ],
         onSubmit: async (v, close) => {
-          await api(`/api/arcsets/${id}/validate`, { method: 'POST', body: { stage: v.stage } });
-          close(); toast(`校验完成：${v.stage}`); await refreshAll(); ctx.refresh();
+          const res = await api(`/api/arcsets/${id}/validate`, { method: 'POST', body: { group: parseInt(v.group, 10), stripe_seq: parseInt(v.stripe_seq, 10) } });
+          close(); toast(res.failed > 0 ? `校验失败：${res.failed} 个 DATA shard` : '校验通过'); await refreshAll(); ctx.refresh();
         },
       });
+    });
+    $('#as-complete').addEventListener('click', async () => {
+      const res = await api(`/api/arcsets/${id}/complete`, { method: 'POST' });
+      toast(`布局检查通过：${res.shards || 0} 个 shard，${res.stripes || 0} 个 stripe`);
+      await refreshAll(); ctx.refresh();
     });
     $('#as-expand').addEventListener('click', () => {
       openFormModal({

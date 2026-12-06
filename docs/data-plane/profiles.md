@@ -6,7 +6,7 @@
 
 本文是决策表，不是通用调参框架。目标是把当前硬件上的操作选择固定下来，避免每个操作各自猜参数。
 
-> 2026-12-06：validate 行按 SHA-only 目标设计，代码待改；旧 RS validate 的实测值标注为历史。
+> 2026-12-06：validate 行为 SHA-only stripe 级 DATA 校验；旧 RS validate 的实测值标注为历史。
 
 ## 1. 当前 Profile
 
@@ -150,7 +150,7 @@ buffer ≈ (k+m) × chunk × stages
 | 档位 | 操作 | 频次 | 单次数据量 | 当前状态 | 优先级 |
 |---|---|---|---|---|---|
 | 核心 | EC gen | 每个 arcset | 读 `D`，写 `E` | 25GB 201MB/s，2:1 包络 72% | P1 |
-| 核心 | validate | 周期/发布前 | 读 `D` | stripe 级 DATA SHA；不读 EC；代码待改 | P2 |
+| 核心 | validate | 周期/发布前 | 读 `D` | stripe 级 DATA SHA；不读 EC | P2 |
 | 核心 | pack | 每个 dataset | 读源，写 DATA | 未测；单 SHA 链约 190MB/s | P2 |
 | 核心 | copy | 迁移/跨盘 | 读 `D`，写 `D` | 2R+2W/8MiB 病态 114MB/s；16MiB 起恢复 | P3 |
 | 核心 | unpack | 恢复/出口 | 读 shard，写文件 | 未测；无 SHA，预计 I/O 主导 | P3 |

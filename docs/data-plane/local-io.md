@@ -19,7 +19,7 @@
 6. `shard recover`：恢复输出写时计算 SHA；不再写完后重读。旧恢复路径保留为 `legacy`。
 7. 新增最小 `internal/shardio`：bin 打包双路径、分块 Reader/Writer、HashWriter、固定大小 BufferPool、同步 `ReadAt`/`WriteAt`；默认 chunk 8 MiB。tar/iso 暂不纳入。
 8. 数据命令可以只读 SQLite/PG 定位 shard；**绝不能写元数据**。当前不引入 plan/result 文件格式。
-9. `arcset validate` 暂保持现有兼容入口；`validate-plan` / `shard verify` / `import-validation` 拆分后置。
+9. `arcset validate` 已收敛为 stripe 级 DATA SHA；`shard verify` 负责 DATA/EC/PAD 逐 shard 校验；`validate-plan` / `import-validation` 拆分后置。
 10. 测试仍以 `examples/ec-bench` 为主；先跑 8+4；25/50/100 GB 用 preload，200 GB 用流式 pack。
 
 ### 0.2 后续需要，当前不实现
@@ -206,9 +206,9 @@ dataset import-shard（元数据面消费 TSV）
 
 `preload` 不复制文件；预置 shard 路径与 shard root 在同一文件系统时可用硬链接。200 GB 文件拆成两个 100 GB shard 的场景不能直接硬链接，需要预先生成两个 shard 文件，或仍走 `shard pack`。
 
-### 2.3 `arcset validate` 的拆分（后续目标，当前保留兼容入口）
+### 2.3 `arcset validate` 的拆分（历史设想）
 
-旧的整 arcset `validate --stage=all` 同时做元数据检查和数据校验，不是一个单一数据操作；2026-12-06 起目标收敛为 stripe 级 DATA SHA，EC 校验移到恢复流水线。旧的拆分设想保留如下：
+旧的整 arcset `validate --stage=all` 同时做元数据检查和数据校验，不是一个单一数据操作；2026-12-06 起已收敛为 stripe 级 DATA SHA，EC 校验移到恢复流水线。旧的拆分设想保留如下，未实现：
 
 1. **`arcset validate-plan`（元数据）**
    - 检查 arcset 状态、shard 数量、stripe/pos、partition、副本可用性。
@@ -225,7 +225,7 @@ dataset import-shard（元数据面消费 TSV）
    - 消费结果 TSV，更新 `health`、`status`、`last_check`。
    - 不读取 shard 内容。
 
-性能测试中的“校验”应只统计第 2 步数据面执行；第 1、3 步是毫秒/秒级元数据操作，单独记录，不混入 EC 校验吞吐。`arcset validate` 可以保留为编排入口，但内部应调用上述三步，不能继续在同一个函数里既查 PG 又读百 GB 数据。
+性能测试中的“校验”只统计数据面执行；元数据操作单独记录，不混入校验吞吐。当前 `arcset validate` 对单个 stripe 既查 PG 又读该 stripe 的 DATA；全量编排由外部按 stripe 循环。
 
 ## 3. `shardio` 抽象
 

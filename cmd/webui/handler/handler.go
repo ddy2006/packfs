@@ -79,6 +79,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/arcsets/{id}/add-replica", s.addArcsetReplica)
 	mux.HandleFunc("DELETE /api/arcsets/{id}/shards/{shardID}/replicas/{replicaID}", s.deleteArcsetReplica)
 	mux.HandleFunc("POST /api/arcsets/{id}/validate", s.validateArcset)
+	mux.HandleFunc("POST /api/arcsets/{id}/complete", s.completeArcset)
 	mux.HandleFunc("POST /api/arcsets/{id}/expand", s.expandArcset)
 	mux.HandleFunc("POST /api/arcsets/{id}/export", s.exportArcset)
 	mux.HandleFunc("GET /api/arcsets/{id}/shards", s.listArcsetShards)

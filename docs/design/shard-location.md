@@ -239,7 +239,7 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 
 数据操作与元数据操作分开：
 
-- 数据操作：`shard pack`、`shard ec`、`shard pad`、`shard recover`、`shard copy` 等，只读元数据、写 shard 文件，不写库。
+- 数据操作：`shard pack`、`shard ec`、`shard pad`、`shard recover`、`arcset recover`、`shard copy` 等，只读元数据、写 shard 文件，不写库。
 - 元数据操作：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec` 等，写 dataset SQLite 或 PG。
 - 串行环境由脚本直接调用这些命令；分布式环境由数据面 worker 执行 shard 命令，router 执行元数据命令，构建节点不写库。
 
@@ -462,6 +462,10 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
    ```sh
    packfs arcset validate --id=1 --group=0 --stripe-seq=N
+   # 失败时先收集有效 DATA/EC，再按 stripe 恢复坏 DATA
+   packfs arcset recover --id=1 --group=0 --stripe-seq=N --metadata-out=...
+   packfs arcset import-shard --id=1 --metadata-dir=...
+   packfs arcset complete --id=1
    packfs arcset export --id=1
    ```
 
@@ -471,14 +475,14 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 ### 7.2 命令面
 
-- 数据面：`shard pack`、`shard unpack`、`shard ec`、`shard pad`、`shard recover`、`shard copy`、`shard verify`、`shard path`。
-- 元数据面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset validate`、`arcset export`。
+- 数据面：`shard pack`、`shard unpack`、`shard ec`、`shard pad`、`shard recover`、`arcset recover`、`shard copy`、`shard verify`、`shard path`。
+- 元数据面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset validate`、`arcset complete`、`arcset export`。
 - 数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。
 
 ### 7.3 待确认
 
 - EC staging 是写 `t_shard_replica(state=staging)`，还是只用 `tmp/` 临时文件。
-- `shard recover` 的结果用 `import-shard`/`import-ec` 哪条路径入库。
+- `arcset recover` 只输出 DATA，用 `import-shard` 导入；`shard recover --target=ec` 的输出用 `import-ec` 导入。
 - `arcset validate` 是否拆成 `shard verify` + `arcset update-health`。
 - `t_dataset_ref.sqlite_path` 是否保留绝对路径，还是由 `$STORE_ROOT` + key 推导。
 - 数据面命令是否额外支持 `--task-file`，供无 DB 权限的数据节点使用。

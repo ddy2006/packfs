@@ -294,22 +294,35 @@ cat "$WORK/meta/ec/replicas.tsv"
 - `imported=24`
 - EC 文件位于 `$ARC_DIR/<partition>/<seq>E.tar.zst`
 
-## 11. validate 与 export
+## 11. validate
 
 ```sh
-"$PACKFS" arcset validate --id="$AS_ID" --stage=all
+"$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
+import json,sys
+seen=set()
+for sh in json.load(sys.stdin):
+    key=(sh.get("group_no",0), sh.get("stripe_seq",0))
+    if key in seen or sh.get("type") not in ("DATA","PAD"):
+        continue
+    seen.add(key)
+    print(*key)
+' | while read -r g s; do
+  "$PACKFS" arcset validate --id="$AS_ID" --group="$g" --stripe-seq="$s"
+done
+```
 
-"$PACKFS" arcset export \
-  --id="$AS_ID" \
-  --target-root="$ARC_DIR"
+完成并导出：
 
-cat "$ARC_DIR/arcset.json" | head -40
+```sh
+"$PACKFS" arcset complete --id="$AS_ID"
+"$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"
 ```
 
 预期：
-- validate 输出 `{"stage":"all","status":"ok"}`
-- arcset 状态变为 `completed`
-- 生成 `$ARC_DIR/arcset.json`
+- 每个 stripe 输出 `failed=0` 和 `failures=[]`
+- 不读取 EC；`validate` 不改变 arcset 的 `status`/`health`
+- `arcset complete` 只检查元数据，输出 `status=completed`
+- `arcset export` 生成 `$ARC_DIR/arcset.json`，可重复执行
 
 ## 12. 副本查询与 fsck
 
@@ -368,7 +381,8 @@ cat "$WORK/meta/recover/replicas.tsv"
   --id="$AS_ID" \
   --metadata-dir="$WORK/meta/recover"
 
-"$PACKFS" arcset validate --id="$AS_ID" --stage=all
+# 用 shard path 查该 shard 的 group_no / stripe_seq 后执行
+"$PACKFS" arcset validate --id="$AS_ID" --group=<g> --stripe-seq=<s>
 ```
 
 手工校验恢复后的文件：

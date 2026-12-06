@@ -113,17 +113,29 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("import ec: code=%d body=%+v", code, env)
 	}
-	for _, tc := range []struct {
-		path string
-		body any
-	}{
-		{"/api/arcsets/" + itoa(arc.ID) + "/validate", map[string]any{"stage": "all"}},
-		{"/api/arcsets/" + itoa(arc.ID) + "/export", map[string]any{}},
-	} {
-		code, env := doJSON(t, mux, http.MethodPost, tc.path, tc.body)
-		if code != http.StatusOK || !env.OK {
-			t.Fatalf("%s: code=%d body=%+v", tc.path, code, env)
-		}
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/validate",
+		map[string]any{"group": 0, "stripe_seq": 0})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("validate: code=%d body=%+v", code, env)
+	}
+	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID), nil)
+	var afterValidate struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(env.Data, &afterValidate); err != nil {
+		t.Fatal(err)
+	}
+	if afterValidate.Status != "building" {
+		t.Fatalf("validate must not change status, got %q", afterValidate.Status)
+	}
+	// Export requires completed; stripe validation alone must not set it.
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/complete", map[string]any{})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("complete: code=%d body=%+v", code, env)
+	}
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/export", map[string]any{})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("export: code=%d body=%+v", code, env)
 	}
 
 	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/datasets", nil)

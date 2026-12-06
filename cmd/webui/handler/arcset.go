@@ -436,7 +436,8 @@ func (s *Server) addArcsetReplica(w http.ResponseWriter, r *http.Request) {
 }
 
 type validateRequest struct {
-	Stage string `json:"stage"`
+	Group     int  `json:"group"`
+	StripeSeq *int `json:"stripe_seq"`
 }
 
 func (s *Server) validateArcset(w http.ResponseWriter, r *http.Request) {
@@ -453,14 +454,35 @@ func (s *Server) validateArcset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	if req.Stage == "" {
-		req.Stage = "all"
+	if req.StripeSeq == nil {
+		writeError(w, http.StatusBadRequest, "stripe_seq is required")
+		return
 	}
-	if err := validate.Run(r.Context(), s.Pool, validate.Options{ArcsetID: id, Stage: req.Stage}); err != nil {
+	report, err := validate.Run(r.Context(), s.Pool, validate.Options{
+		ArcsetID: id, Group: req.Group, StripeSeq: *req.StripeSeq,
+	})
+	if err != nil {
 		writeOpError(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"status": "ok", "stage": req.Stage})
+	writeOK(w, report)
+}
+
+func (s *Server) completeArcset(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	result, err := arcsetops.Complete(r.Context(), s.Pool, id)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, result)
 }
 
 type expandRequest struct {

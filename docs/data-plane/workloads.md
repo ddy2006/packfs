@@ -176,8 +176,18 @@ packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 **失败后的恢复**
 
 - 有效 DATA 已 ≥ k：直接恢复缺失 DATA。
-- 有效 DATA < k：按需从 offline 介质取回 EC，逐个用 `shard verify --checksum` 校验；有效 survivor ≥ k 后启动 `shard recover`。
+- 有效 DATA < k：按需从 offline 介质取回 EC，逐个用 `shard verify --checksum` 校验；有效 survivor ≥ k 后启动恢复。
+- 条带级入口：
+
+  ```sh
+  packfs arcset recover --id=ID [--group=0] --stripe-seq=N --metadata-out=DIR
+  packfs arcset import-shard --id=ID --metadata-dir=DIR
+  ```
+
+- `arcset recover` 校验 k+m 个位置，选出 k 个有效 survivor，一次重建该 stripe 全部坏 DATA；只写文件，元数据由 `import-shard` 导入。
+- EC 修复用 `shard ec --group/--stripe-seq` 重新生成，再 `arcset import-ec`。
 - EC 校验只在恢复需要时发生；正常 DATA 完整时不读 EC。
+- 全量 DATA 校验和恢复完成后，`arcset complete` 只检查 PG 布局并置 `completed`；`arcset export` 要求 `completed`。
 
 **dataset 校验**
 

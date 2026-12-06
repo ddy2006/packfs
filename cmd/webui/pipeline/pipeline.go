@@ -271,10 +271,28 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 		if err := beginStep(j, "arcset.validate"); err != nil {
 			return err
 		}
-		if err := validate.Run(ctx, r.pool, validate.Options{ArcsetID: arcsetID, Stage: "all"}); err != nil {
+		summary, err := validate.RunArcset(ctx, r.pool, arcsetID)
+		if err != nil {
 			return stepError(j, err)
 		}
-		endStep(j, map[string]any{"stage": "all"})
+		if summary.FailedShards > 0 {
+			return stepError(j, fmt.Errorf("%d DATA shard(s) failed in %d stripe(s)",
+				summary.FailedShards, summary.FailedStripes))
+		}
+		endStep(j, map[string]any{
+			"stripes": summary.Stripes, "failed_shards": summary.FailedShards,
+		})
+
+		if err := beginStep(j, "arcset.complete"); err != nil {
+			return err
+		}
+		complete, err := arcsetops.Complete(ctx, r.pool, arcsetID)
+		if err != nil {
+			return stepError(j, err)
+		}
+		endStep(j, map[string]any{
+			"status": complete.Status, "shards": complete.Shards, "stripes": complete.Stripes,
+		})
 
 		if spec.Export {
 			if err := beginStep(j, "arcset.export"); err != nil {

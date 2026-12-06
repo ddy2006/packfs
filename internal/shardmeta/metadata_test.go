@@ -63,6 +63,35 @@ func TestArcsetRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRecoveredDataShardsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	shards := []ShardRecord{
+		{DatasetUID: "uid-1", DatasetKey: "ds1", DatasetSeq: 0, Type: "DATA",
+			GroupNo: 0, StripeSeq: 0, Partition: 0, Pos: 0, LogicalPath: "p0",
+			FileSize: 10, SHA256: "a", OriginalSize: 10},
+		{DatasetUID: "uid-1", DatasetKey: "ds1", DatasetSeq: 1, Type: "DATA",
+			GroupNo: 0, StripeSeq: 0, Partition: 1, Pos: 1, LogicalPath: "p1",
+			FileSize: 20, SHA256: "b", OriginalSize: 20},
+	}
+	replicas := []ReplicaRecord{
+		{ArcsetID: 1, Partition: 0, StripeSeq: 0, Pos: 0, Kind: "global",
+			Root: "/arc", RelPath: "p0", State: "online"},
+	}
+	if err := WriteArcsetDataShards(dir, shards, replicas); err != nil {
+		t.Fatal(err)
+	}
+	got, reps, err := ReadArcsetData(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].DatasetSeq != 1 || got[1].SHA256 != "b" {
+		t.Fatalf("unexpected recovered data: %+v", got)
+	}
+	if len(reps) != 1 || reps[0].RelPath != "p0" {
+		t.Fatalf("unexpected replicas: %+v", reps)
+	}
+}
+
 func TestRecoveredDataRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	shard := ShardRecord{
