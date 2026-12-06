@@ -121,7 +121,7 @@ PACKFS_SHARDIO_MODE=stream|legacy
 791 GB / 7200 s ≈ 110 MB/s
 ```
 
-如果 HDD RAID 顺序读能达到 200 MB/s，791 GB 的理想时间约 4000 秒（约 66 分钟），不是 500 秒。当前约 110 MB/s 的差距说明读取路径没有优化，但不能只归因于 HDD 并发：
+按 dcu HDD RAID 实测顺序读 314–513 MB/s，791 GB 的理想时间约 1540–2520 秒（26–42 分钟），不是 500 秒。当前约 110 MB/s 的差距说明读取路径/SHA 没有优化，但不能只归因于 HDD 并发：
 
 - `dataset create` 当前是单线程扫描 + 单线程 SHA-256；`mark-built` 实测约 111 MB/s、CPU 98.7%，更像 SHA-256 CPU 限制，而不是磁盘并发限制。
 - `io.Copy` 默认 32 KiB buffer，对百 GB 顺序读偏小；增大 buffer 和并行文件可以改善，但单个 SHA-256 流仍然串行。
@@ -143,7 +143,7 @@ SHA-256 是**元数据字段**，但它的计算属于**数据面**。元数据�
 | `dataset import-shard` | 元数据 | 消费 TSV，写 `packed`、文件大小、SHA、副本 | 只记录 |
 | `arcset import-data` / `import-ec` | 元数据 | 建立 PG placement，记录 SHA | 只记录 |
 | `arcset validate-plan` | 元数据 | 检查 arcset 数量、placement、副本、期望 SHA，输出验证计划 | 不计算 |
-| `shard verify` | 数据面 | 消费验证计划，读取 DATA/EC，校验 SHA 和 RS | 校验 |
+| `shard verify` | 数据面 | 消费验证计划，读取 DATA/EC，校验 SHA；不做 RS | 校验 |
 | `arcset import-validation` | 元数据 | 消费验证结果，更新 health/status | 只记录 |
 | `dataset mark-built` | 元数据 | 检查状态、数量、存在性、大小 | 默认不重读 |
 
@@ -208,7 +208,7 @@ dataset import-shard（元数据面消费 TSV）
 
 ### 2.3 `arcset validate` 的拆分（后续目标，当前保留兼容入口）
 
-`arcset validate --stage=all` 当前同时做元数据检查和数据校验，不是一个单一数据操作。目标拆成：
+旧的整 arcset `validate --stage=all` 同时做元数据检查和数据校验，不是一个单一数据操作；2026-12-06 起目标收敛为 stripe 级 DATA SHA，EC 校验移到恢复流水线。旧的拆分设想保留如下：
 
 1. **`arcset validate-plan`（元数据）**
    - 检查 arcset 状态、shard 数量、stripe/pos、partition、副本可用性。
@@ -218,7 +218,7 @@ dataset import-shard（元数据面消费 TSV）
 2. **`shard verify --plan`（数据面）**
    - 只读计划中的文件。
    - DATA：校验 SHA-256。
-   - EC：校验 SHA-256 并按 stripe 做 RS 校验。
+   - EC：校验 SHA-256；PAD：校验存在性和大小=0；不做 RS 校验。RS 只用于编码和恢复。
    - 输出验证结果 TSV；不写 SQLite/PG。
    - 可按 stripe/group 分片，交给多个 worker 或实例。
 3. **`arcset import-validation`（元数据）**
@@ -276,7 +276,7 @@ shard copy:
 - `shard preload`：已有 shard 文件字节；manifest 中的 SHA 可用于比对，但按本设计仍应独立重算。
 - `shard copy`：目标文件字节；拷贝时同步计算，和期望 SHA 一致后才 rename。
 - `shard unpack`：解包结果不计算 SHA；输出正确性由 shard 元数据和压缩流校验保证。
-- `arcset validate`：可选的 EC/PAD SHA 校验；最好和 RS 校验共用一次读取，避免额外读。
+- `arcset validate`：只校验单 stripe 的 DATA SHA；不读 EC，不做 RS。EC SHA 在恢复流水线中用 `shard verify --checksum` 校验。
 - `dataset create`、`mark-built` 不计算 SHA；`import-shard` 只接收数据面 TSV 中的 SHA。
 
 写完后重新读文件算 SHA 是不可接受的：它把 100 GB 操作变成 200 GB I/O。哈希必须在写路径上完成。
@@ -325,7 +325,7 @@ shard copy:
 - 两种模式的 EC 输出约 19.9GB；按额外 wall 时间折算，写时 SHA-256 约 70MB/s。
 - stream 默认 24 核相对 1 核只快约 4%，说明当前 4 个 EC 输出的 SHA 实际串行执行。
 - dcu 的 Xeon E5-2620 v2 不支持 SHA-NI/AVX2；单线程 SHA-256 约 70MB/s，和上述差值一致。
-- validate 仍走旧路径，两模式基本一致；recover 只写 1 个输出，慢 4%–7%。
+- 旧 RS validate 仍走旧路径，两模式基本一致；recover 只写 1 个输出，慢 4%–7%。
 
 #### 5.4.1 P1 目标
 

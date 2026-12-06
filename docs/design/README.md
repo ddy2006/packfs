@@ -17,10 +17,11 @@
 | [../data-plane/README.md](../data-plane/README.md) | 数据面 I/O、性能、执行模型、基准索引 | P0 | 已重组，逐步补充 |
 | [storage-architecture.md](storage-architecture.md) | 两层数据库：dataset SQLite + 全局 PostgreSQL | P0 | 已确认 |
 | [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 部分实现（核心）；固定目录/默认根为目标 |
-| [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认 |
+| [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认；validate 改 stripe DATA SHA 待代码 |
+| [validate.md](validate.md) | stripe 级 DATA SHA、dataset 校验流水线、EC 加载与恢复 | P0 | 目标设计（2026-12-06）；代码待改 |
 | [../data-plane/local-io.md](../data-plane/local-io.md) | 百 GB 级 shard 分块流式 I/O、SHA 生命周期、设备自适应、tmpfs 与基准扩展 | P0 | P0 代码完成，待 dcu 验证；bin 双路径/EC/recover/preload/unpack/copy 已接入 |
 | [../data-plane/ec-benchmark.md](../data-plane/ec-benchmark.md) | 8+4 shard EC 生成/校验/恢复的测试口径、SOP 和优化基线 | P1 | 初稿；P1a 5GB/25GB 已完成，P1b 暂不触发 |
-| [../data-plane/benchmark.md](../data-plane/benchmark.md) | validate/recover/pack/unpack/copy 与原始数据加载实验计划 | P1 | 初稿；validate 去重读已实测，默认 HDD 未通过；chunk/读顺序实验待做 |
+| [../data-plane/benchmark.md](../data-plane/benchmark.md) | validate/recover/pack/unpack/copy 与原始数据加载实验计划 | P1 | 初稿；validate 改为 stripe 级 DATA SHA（代码待改）；pack/unpack/copy 基准待做 |
 | [glossary.md](glossary.md) | 分区/分区组/条带等术语统一 | P0 | 已确认 |
 | [arcset-lifecycle.md](arcset-lifecycle.md) | arcset 定义、容量模型、构建/校验/恢复状态机、命名 | P0 | 已实现（核心） |
 | [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 已实现（核心） |
@@ -48,6 +49,7 @@
 | EC 生成/校验/恢复专项基准 | [../data-plane/ec-benchmark.md](../data-plane/ec-benchmark.md) | |
 | 命令语义、状态矩阵 | [commands-db.md](commands-db.md) | |
 | arcset 生命周期、容量、EC/PAD、状态机 | [arcset-lifecycle.md](arcset-lifecycle.md) | |
+| stripe 级 DATA 校验、EC 加载与恢复 | [validate.md](validate.md) | |
 | 命名契约、`arcset.json` | [downstream-handoff.md](downstream-handoff.md) | |
 | 打包格式、分组、并行 | [packaging.md](packaging.md) | 旧 shard 分组 `.def` 已移除，分组计划落在 `t_shard`/`t_segment`；`examples/astro/dataset.def` 仅为仿真配置 |
 | 总览 | [overview.md](overview.md) | 只保留概要，细节链接到专题 |
@@ -58,7 +60,7 @@
 已实现并验收：
 
 - dataset：`dataset create` 计划、`shard pack`、`dataset import-shard`、`dataset mark-built`、`dataset list-shards`、副本登记。
-- arcset：`create`、`append`（不冻结）、`import-shard`、`import-data`、`import-ec`、`validate`、`expand`、`export`、`list/show`。
+- arcset：`create`、`append`（不冻结）、`import-shard`、`import-data`、`import-ec`、`validate`、`expand`、`export`、`list/show`。validate 当前仍是旧 RS 实现，目标改为 stripe 级 DATA SHA，代码待改。
 - 数据面：`shard pack/preload/unpack/ec/pad/recover/copy/verify/path`；EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
 - FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表；Linux FUSE3 实测通过。
 - `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 通过全流程验收。

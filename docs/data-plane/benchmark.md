@@ -1,9 +1,11 @@
 # 数据面加载与搬运基准
 
-> 状态：初稿；validate 去重读、pack/unpack/copy 基准待执行；外部研究参考已补。
+> 状态：初稿；HDD RAID/NVMe 包络已测；pack/unpack/copy 基准待执行；外部研究参考已补。
 > 范围：从原始数据到 DATA shard 的准备、shard 搬运/解包，以及 validate/recover 的后续优化实验。
 > 关联：[local-io.md](local-io.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/commands-db.md](../design/commands-db.md)。
 > 原则：元数据面只记录，数据面计算；分块流式；单输出 SHA 不能拆段并行；先测瓶颈再优化。
+>
+> **2026-12-06 validate 设计变更**：`arcset validate` 收敛为 stripe 级 DATA SHA 校验；`--group` 缺省 0，`--stripe-seq` 必填；不读 EC，不做 RS，没有 `--stage` / `--deep`。EC 校验属于恢复流水线：按需取回 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。本文中旧的 stage/RS/两阶段/去重读数字保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
 
 ## 1. “快速加载数据”的范围
 
@@ -20,7 +22,7 @@
 shard 已存在后：
   -> shard copy            复制/移动 shard；写时 SHA
   -> shard unpack          shard -> 原始文件；不计算 SHA
-  -> shard verify/validate 读取 shard 做 SHA/RS 校验
+  -> shard verify/validate 读取 shard 做 SHA 校验
   -> shard recover         读取 survivor，重建缺失 shard
 ```
 
@@ -38,8 +40,8 @@ EC 生成/校验/恢复的基线单独见 [ec-benchmark.md](ec-benchmark.md)，�
 | `shard pack` (bin) | stream 分块读、写 shard、写时 SHA；legacy 整 segment 读入内存 | P0 完成 | 代码和等价性测试已有；**没有独立性能数据** |
 | `shard copy` | stream `CopyRange` + `AtomicWriter`；legacy `io.Copy` | P0.5 完成 | 只有功能测试；**没有性能数据** |
 | `shard unpack` (bin) | stream 按 segment 写原始文件；不计算 SHA；legacy 整 shard 读入内存 | P0.5 完成 | 只有功能测试；**没有性能数据** |
-| `shard validate` / `arcset validate` | 读取 DATA/EC 做 SHA/RS 校验 | 已有 | 应用层串行；DATA 被重复读取；**未做去重读优化** |
-| `shard recover` | 读取 survivor，重建一个输出；写时 SHA | 已有 | 单输出、I/O 为主；**未做最小 survivor 选择** |
+| `shard validate` / `arcset validate` | 目标：arcset validate 对单 stripe 读 DATA 做 SHA | 代码待改 | 不读 EC、不做 RS；EC 在恢复时用 `shard verify` 校验 |
+| `shard recover` | 读取 survivor，重建一个输出；写时 SHA | 已有 | 单输出、I/O 为主；`target=data/ec` 已用最小 survivor，`target=all` 仍读全部可用 survivor |
 
 ### 2.2 已有实测结论
 
@@ -52,27 +54,115 @@ EC P1a（5GB，8+4，机械盘 RAID）：
 - 25GB P1a：默认 gen 1485.3s，旧 stream 2724.5s，legacy 1327.4s；5GB 按 5 倍折算 1496s，线性扩展良好。
 - 恢复 SHA 与 manifest 一致。
 
-validate/recover：
+validate/recover（旧 RS validate 历史）：
 
-- validate 应用层没有并发；`validateData` 逐个 DATA 做 SHA，`validateEC` 逐个 stripe 做 RS 校验。
-- 默认相对 1 核约 1.25–1.35x；`reedsolomon.Verify` 内部可能并行，但应用层仍是单流。
-- validate 的主要问题是 DATA 被读两遍：
+- 旧 validate 应用层没有并发；`validateData` 逐个 DATA 做 SHA，`validateEC` 逐个 stripe 做 RS 校验。
+- 旧实现默认相对 1 核约 1.25–1.35x；`reedsolomon.Verify` 内部可能并行，但应用层仍是单流。
+- 旧 validate 的主要问题是 DATA 被读两遍：
   - 5GB 逻辑读约 99GB，最小约 59.5GB。
   - 25GB 逻辑读约 496GB，最小约 297GB。
+- 2026-12-06 起 `arcset validate` 收敛为 stripe 级 DATA SHA；EC 校验移到恢复流水线。上述数字只作历史。
 - recover 默认相对 1 核只有约 1.02–1.03x，基本是 I/O bound。
 - recover 当前读取全部可用 survivor：
   - 5GB 读约 54.4GB，最小约 39.7GB。
   - 25GB 读约 298GB，最小约 198GB。
 
-### 2.3 尚未回答的问题
+### 2.3 硬件 I/O 包络（2026-12-06）
+
+目的：给 preload、EC gen、validate、recover 一个同拓扑、同读写比例的分母，不再用单路峰值或 EC 实测值代替包络。
+
+方法：
+
+- 临时脚本 `tmp/io-envelope.sh`（未入库），每路一个 `dd`，默认 8MiB 块，`O_DIRECT`。
+- 读写使用独立文件 `read.dat` / `write.dat`，避免同 inode 读写锁干扰。
+- 每组固定总字节：dcu 24GiB/组；p419 120GiB/组。8:1 用 dcu 18GiB、p419 180GiB。
+- 记录 wall、聚合 MB/s、CPU busy、iowait、`/proc/diskstats` 读/写带宽。
+- 结果保存在 `tmp/results/dcu`、`tmp/results/p419`。
+
+测试环境：
+
+| 主机 | 存储 | 拓扑 | CPU/内存 | 文件系统 |
+|---|---|---|---|---|
+| dcu | `/dev/sda3` 10.9T | PERC H710P 硬件 RAID 单卷 | 24 核 Xeon E5-2620 v2 / 219GB | XFS，`sunit=0 swidth=0` |
+| p419 | `/opt` 4.8T | `md0` RAID0，2× Intel NVMe | 96 核 EPYC 7443 / 251GB | XFS，`sunit=1024 swidth=2048` |
+
+dcu HDD RAID（MB/s）：
+
+| 流数 | 读 | 写 | 混合 1:1 |
+|---:|---:|---:|---:|
+| 1 | 512.8 | 523.1 | — |
+| 2 | 371.6 | 484.8 | 422.9 |
+| 4 | 326.1 | 474.8 | **113.5** |
+| 6 | — | — | 248.8 |
+| 8 | 314.4 | 422.5 | 298.6 |
+| 12 | 356.3 | 401.0 | 296.1 |
+
+dcu 按操作比例（8MiB）：
+
+| 场景 | 流数 | 聚合 | 读 | 写 | CPU | iowait |
+|---|---|---:|---:|---:|---:|---:|
+| EC gen 2:1 | 12（8R+4W） | 278.9 | 186.0 | 93.0 | 0.9% | 30.3% |
+| recover 8:1 | 9（8R+1W） | 308.0 | 273.8 | 34.2 | 0.7% | 24.3% |
+
+p419 NVMe RAID0（GB/s）：
+
+| 流数 | 读 | 写 | 混合 1:1 |
+|---:|---:|---:|---:|
+| 1 | 7.80 | 7.06 | — |
+| 2 | 10.97 | 7.18 | 9.00 |
+| 4 | 12.87 | 7.26 | 9.35 |
+| 8 | 13.70 | 7.23 | 9.45 |
+| 12 | 13.72 | 7.24 | 9.45 |
+
+p419 按操作比例（8MiB）：
+
+| 场景 | 流数 | 聚合 | 读 | 写 | CPU | iowait |
+|---|---|---:|---:|---:|---:|---:|
+| EC gen 2:1 | 12（8R+4W） | 10.59 | 7.06 | 3.53 | 2.0% | 8.1% |
+| recover 8:1 | 9（8R+1W） | 12.58 | 11.18 | 1.40 | 1.1% | 7.7% |
+
+**dcu 8MiB 病态点**：2 读 + 2 写、1:1、24GiB 时聚合仅 113.5MB/s；同一场景改为：
+
+| 块大小 | wall | 聚合 MB/s |
+|---:|---:|---:|
+| 8MiB | 227.1s | 113.5 |
+| 16MiB | 75.2s | 342.8 |
+| 32MiB | 72.8s | 353.8 |
+| 64MiB | 64.6s | 398.9 |
+
+该点用独立读写文件、4GiB 小数据量均可复现，排除同 inode 锁和缓存因素，属于请求大小/队列深度相关。结论：
+
+1. dcu 上不要用 2 路并行 copy（2 读 + 2 写）配 8MiB；优先 1 路、3 路，或把块提高到 ≥16MiB。
+2. EC gen 2:1、12 流和 recover 8:1、9 流在 8MiB 下正常，不受该病态点影响。
+3. p419 NVMe RAID0 没有该问题，混合 1:1 从 2 流起稳定在约 9.4GB/s。
+
+**与当前操作对照**：
+
+- EC gen 25GB：1485.3s，约 201MB/s；对 dcu 2:1 包络 278.9MB/s，约 72%，带宽仍有约 39% 提升空间。
+- recover 25GB（冷缓存）：旧实现 1523s，读 273GB，约 179MB/s；最小 survivor 串行 1273.7s，读 198.4GB，约 155.8MB/s；并行 reader 8MiB 1039.6s，读 198.4GB，读带宽 190.8MB/s，读写合计 214.9MB/s。相对旧实现 wall -31.7%，相对串行 -18.4%。
+- recover chunk 16/32/64MiB：1022.3/1014.4/1013.2s；64MiB 相对 8MiB 仅快 2.5%，读写合计 220.4MB/s，约为 8:1 包络 308MB/s 的 71.6%。此前写的 62% 是拿只读带宽除以聚合包络，分母不一致；按读写合计应为 70%–72%。
+- 每 survivor 双缓冲（队列深度 2）64MiB：993.8s，读写合计 224.7MB/s，约 73.0%；相对 64MiB 单缓冲只快 1.9%，没有保留。
+- p419 NVMe recover 25GB（冷缓存）：64MiB 33.0s，读 197.6GB、写 24.5GB，合计约 6.73GB/s，为 8:1 包络 12.58GB/s 的 53.5%；8MiB 约 38.9s，64MiB 相对 8MiB 快约 14%。队列深度 2 无稳定收益。CPU 约 5%–6%，iowait 1.4%，NVMe 上瓶颈已转向 RS/流水线，不是原始 I/O。
+- `enc.ReconstructSome` 只比全量重建快 1.5%；并行 reader 又降 18.4%，iowait 从 1.9% 升到 18.5%，说明 HDD 恢复仍有 I/O 等待。HDD 上 64MiB 的 2.5% 收益不足以改默认，NVMe 可以显式用 64MiB。
+- `arcset validate` 只做单 stripe 的 DATA SHA，不读 EC，不做 RS；旧 RS 两阶段 validate 的 137MB/s 只作历史。EC 校验在恢复时按需进行。
+
+边界：
+
+- dcu 为硬件 RAID，RAID 级别和 cache policy 未读取（无 storcli）；结果只代表该卷。
+- p419 是 2 块 NVMe 的 RAID0，不是单盘；`dd` 每进程同步 I/O，深队列/io_uring 未测。
+- 包络用每方向一个文件；真实操作是多 shard/多文件，placement 和 XFS 分配组影响未覆盖。
+- 原始 I/O 的 CPU 不是瓶颈；EC gen/recover 的 SHA/RS 计算成本仍要单独测。
+
+### 2.4 尚未回答的问题
 
 - `pack`/`copy` 单文件 SHA 是否是主要瓶颈？还没有独立基准。
 - `pack` 从大量小文件构建时，元数据和文件打开开销占多少？
-- `copy` 多 shard 并行是否有收益？HDD RAID 可承受几个并发流？
+- HDD RAID 的 2 路 copy 在 8MiB 下会掉到约 114MB/s；真实 preload/copy 是否复现？是否统一改用 ≥16MiB 或避免 2 路并行？
 - `unpack` 没有 SHA，是否已经接近磁盘上限？是否值得并行文件/segment？
-- validate 合并 DATA SHA 与 RS 校验后，实际 wall 降低多少？
-- recover 最小 survivor 选择是否对所有丢失类型都成立？
+- stripe 级 DATA validate 在 HDD/JBOD/NVMe 上的并发默认值和失败 shard 汇总方式；旧的 RS 两阶段/去重读问题作废。
+- recover 最小 survivor 已在 dcu/p419 实测；HDD 64MiB 约 1013s，NVMe 64MiB 约 33s。队列深度 2 无稳定收益，已回退。
 - 从原始数据到 EC 的端到端时间如何拆分？不能只报总时间。
+- NVMe 深队列/io_uring 是否能超过当前 `dd` 包络？
 
 ## 3. 实验设计
 
@@ -103,9 +193,8 @@ raw source -> dataset create -> shard pack -> import-shard
 | copy-multi | 8 个 25GB shard | copy | 串行；后续 2–3 并行 | 多 shard 并发收益 |
 | unpack | 25GB bin shard | unpack | stream/legacy | 无 SHA 的 I/O 路径 |
 | preload | 25GB shard | preload | 单流 hash | 单文件 SHA 基准 |
-| validate-data | 5GB/25GB arcset | `--stage=data` | 1 核/默认 | DATA SHA 成本 |
-| validate-ec | 5GB/25GB arcset | `--stage=ec` | 1 核/默认 | RS 校验成本 |
-| validate-all | 5GB/25GB arcset | `--stage=all` | 去重读前后 | DATA 重复读成本 |
+| validate-stripe | 5GB/25GB arcset | `arcset validate --group=0 --stripe-seq=N` | 1 核/默认 | 单 stripe DATA SHA 成本 |
+| verify-ec | 恢复时取回的 EC shard | `shard verify --arcset-id --checksum` | 1 核/默认 | EC SHA 成本 |
 | recover | 5GB/25GB arcset | 丢 1 个 DATA | 最小 survivor 前后 | 读放大和并发收益 |
 | end-to-end | 5GB/25GB raw | create→pack→import→mark-built→EC | 默认 | 阶段拆分和总时间 |
 
@@ -121,9 +210,11 @@ raw source -> dataset create -> shard pack -> import-shard
 
 ## 4. 优化顺序
 
-### P2.1 validate 去重读（25GB 跑完后第一项）
+### P2.1 validate 去重读（历史，已被 SHA-only 设计取代）
 
-实现状态：已完成 `VerifyStripeStreamingHashed`；`stage=all` 在 RS 校验的同一次读取中计算 DATA SHA，`stage=data` 保持独立 SHA 行为。
+> 2026-12-06 起 `arcset validate` 收敛为 stripe 级 DATA SHA；EC 校验移到恢复流水线。本节记录旧 RS 实现的两阶段/去重读实验，不再作为目标。新设计见 [../design/validate.md](../design/validate.md)。
+
+实现状态：旧实现 `stage=all` 在 RS 校验的同一次读取中计算 DATA SHA，`stage=data` 保持独立 SHA 行为。
 
 5GB 实测（2026-12-05）：
 
@@ -142,12 +233,7 @@ raw source -> dataset create -> shard pack -> import-shard
 - 默认磁盘读带宽从约 125MB/s 降到约 95MB/s。原因假设：旧实现先按 DATA 文件顺序读一遍，`validateEC` 再读 12 个 shard 时 DATA 已在 page cache；新实现只保留 12 shard 交错的 8MiB 读取，HDD RAID 上顺序性变差。
 - 因此 validate 去重读**逻辑上正确，但默认并发 HDD 性能未通过**。下一步应先测更大的 chunk（16/32/64MiB）或保留 DATA 顺序读、避免 EC 交错读取破坏 HDD 顺序性，再决定是否接受该优化。
 
-下一步：
-
-1. 给 validate 增加可配置 chunk size，先测 8/16/32/64MiB。
-2. 对比“去重读 + 大 chunk”和“旧两阶段 + page cache”两种路径。
-3. 只有 wall 不低于旧默认并发，才保留去重读。
-4. 去重读的 1 核收益保留；默认并发按实测决定。
+以下旧步骤已作废：`arcset validate` 不再走 RS 两阶段/去重读，改为 stripe 级 DATA SHA；新的 validate 基准只测单 stripe DATA SHA，EC SHA 在恢复流水线里单独测。
 
 ### P2.2 pack/copy/unpack 基准
 
@@ -178,7 +264,7 @@ raw source -> dataset create -> shard pack -> import-shard
 
 ## 5. 验收标准
 
-- validate `stage=all` 的 DATA 只读一次；5GB 逻辑读从约 99GB 降到约 59.5GB，25GB 从约 496GB 降到约 297GB。
+- `arcset validate` 每个 stripe 只读 k 个 DATA；不读 EC，不做 RS。EC SHA 在恢复流水线里用 `shard verify` 校验。旧 RS 两阶段/去重读的读放大只作历史。
 - recover 丢失 1 个 DATA 时，读取量接近 k 个 survivor，而不是全部 k+m。
 - pack/copy 有单文件基线和多 shard 基线；结果包含 stream/legacy、1 核/默认。
 - unpack 有无 SHA 的独立基线，不把 pack 的 SHA 结论外推。
@@ -189,7 +275,7 @@ raw source -> dataset create -> shard pack -> import-shard
 
 1. 生产环境的原始数据是小文件为主还是大文件为主？这决定 `pack-small` 是否值得优先。
 2. `shard copy` 的主要用途是副本迁移、冷备还是恢复 staging？不同用途对并发和校验要求不同。
-3. HDD RAID 实际可承受几个并发顺序读/写流？需要 1/2/3/4 流对比。
+3. HDD RAID 的 2 路 copy 在 8MiB 下会掉到约 114MB/s；真实 preload/copy 是否复现？是否统一改用 ≥16MiB 或避免 2 路并行？
 4. 单文件 SHA 的纯吞吐上限是多少？需要独立 microbenchmark。
 5. 100GB 档是否必须重跑 pack/copy，还是 25GB 结论足够？
 6. 端到端实验是否需要纳入 WebUI/作业调度开销？当前只测 CLI 数据面。

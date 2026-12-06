@@ -461,7 +461,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 6. **收尾**
 
    ```sh
-   packfs arcset validate --id=1 --stage=all
+   packfs arcset validate --id=1 --group=0 --stripe-seq=N
    packfs arcset export --id=1
    ```
 

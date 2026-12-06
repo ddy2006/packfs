@@ -13,10 +13,11 @@ Reed-Solomon 纠删码的流式编码、恢复和校验。k 为数据块数，m 
 | `ParseConfig` | 解析 `k` / `k+m` |
 | `EncodeStripeStreaming` | 旧编码路径，按 chunk 从 k 个 DATA 文件生成 m 个 EC 文件 |
 | `EncodeStripeStreamingHashed` | 新编码路径，复用 buffer 并在写时计算每个 EC SHA |
-| `VerifyStripeStreaming` | 按 chunk 校验条带 |
-| `VerifyStripeStreamingHashed` | 同一次读取中校验条带并计算 DATA SHA-256，供 validate 去重读使用 |
+| `VerifyStripeStreaming` | 旧 RS 条带校验；validate/fsck 目标不再使用 |
+| `VerifyStripeStreamingHashed` | 旧 RS 校验 + DATA SHA；仅供历史测试兼容，validate 目标改为逐 shard SHA |
 | `ReconstructStripeStreaming` | 旧重建路径，按 chunk 重建缺失 DATA/EC |
 | `ReconstructStripeStreamingHashed` | 新重建路径，写时 SHA，期望值一致后才发布 |
+| `ReconstructStripeStreamingHashedSelected` | 按显式 survivor 集合重建指定输出；只读 k 个 survivor，只写目标位置 |
 | `ValidateChunkSize` | 校验 chunk 大小，默认 8MiB |
 
 流式 API 不把整条带读入内存，内存约 `(k+m) × chunk`。`legacy` 路径保留用于性能对比；新代码默认使用 `Hashed` 版本。
@@ -25,7 +26,8 @@ Reed-Solomon 纠删码的流式编码、恢复和校验。k 为数据块数，m 
 
 - `internal/ecbuild`：`shard ec` / `shard pad` 数据面，输出文件和 TSV。
 - `internal/recoverec.RunData`：`shard recover` 数据面。
-- `internal/validate`、`internal/fsck`：条带校验。
+- `internal/validate`：目标改为 stripe 级 DATA SHA，不读 EC、不做 RS。
+- `internal/fsck`：目标改为 DATA/EC SHA + PAD 大小，不做 RS；当前代码仍走旧 RS 路径，待改。
 
 ## 旧 API
 

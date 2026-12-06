@@ -121,7 +121,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 1. `shard ec` / `shard pad`：生成 EC/PAD 文件和元数据，不写 PG。
 2. `arcset import-ec`：校验后写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`。
-3. `arcset validate --stage=all`：通过后置 `completed`。
+3. `arcset validate`：目标为 stripe 级 DATA SHA；EC 校验在恢复时按需进行。`completed` 语义待定，见 [validate.md](validate.md)。
 
 ### 副本迁移
 

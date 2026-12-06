@@ -173,8 +173,30 @@ func RunData(ctx context.Context, pool *pgxpool.Pool, opts DataOptions) (*DataRe
 		files[pos] = ec.StreamFile{Path: path, Size: size, Type: typ}
 	}
 
+	// target=data/ec produce a single output, so read only k survivors.
+	// legacy and target=all keep the previous all-available-survivor path.
 	var sum string
-	if ioMode.IsLegacy() {
+	if !ioMode.IsLegacy() && (opts.Target == "data" || opts.Target == "ec") {
+		survivors := minimalSurvivors(files, *lost.Pos, m.k)
+		if len(survivors) < m.k {
+			return nil, fmt.Errorf("need at least %d available survivors, got %d", m.k, len(survivors))
+		}
+		expected := map[int]string{}
+		if lost.SHA256 != nil && *lost.SHA256 != "" {
+			expected[*lost.Pos] = *lost.SHA256
+		}
+		sums, err := ec.ReconstructStripeStreamingHashedSelected(
+			survivors,
+			[]ec.PositionedFile{{Pos: *lost.Pos, File: files[*lost.Pos]}},
+			m.k, m.m, padded, opts.ChunkSize, expected)
+		if err != nil {
+			return nil, err
+		}
+		sum = sums[*lost.Pos]
+		if sum == "" {
+			return nil, fmt.Errorf("recovered shard has no SHA-256")
+		}
+	} else if ioMode.IsLegacy() {
 		if err := ec.ReconstructStripeStreaming(files, originalSizes, m.k, m.m,
 			padded, opts.ChunkSize, opts.Target); err != nil {
 			return nil, err
@@ -244,6 +266,23 @@ func RunData(ctx context.Context, pool *pgxpool.Pool, opts DataOptions) (*DataRe
 			State: "online",
 		}},
 	}, nil
+}
+
+// minimalSurvivors returns exactly k available shards, preferring DATA
+// positions. DATA positions come first in files, so a lost DATA shard selects
+// the other DATA shards plus the first EC shard; a lost EC shard selects k DATA.
+func minimalSurvivors(files []ec.StreamFile, lostPos, k int) []ec.PositionedFile {
+	out := make([]ec.PositionedFile, 0, k)
+	for pos, sf := range files {
+		if pos == lostPos || sf.Path == "" {
+			continue
+		}
+		out = append(out, ec.PositionedFile{Pos: pos, File: sf})
+		if len(out) == k {
+			break
+		}
+	}
+	return out
 }
 
 func findLostShard(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,

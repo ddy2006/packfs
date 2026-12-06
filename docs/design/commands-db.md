@@ -52,7 +52,7 @@
 | `arcset import-data` | 批量对账/补漏 DATA placement |
 | `arcset import-ec` | 消费 `shard ec`/`shard pad` 结果，登记 EC/PAD 行和副本 |
 | `arcset add-replica` / `remove-replica` | 交接后副本登记/删除 |
-| `arcset validate` | 校验并更新 health/status |
+| `arcset validate` | stripe 级 DATA 校验，返回失败 shard 数量；目标不更新全局 health/status |
 | `arcset expand` | 显式增加分区组 |
 | `arcset export` / `list` / `show` | 只读查询与导出 |
 
@@ -144,7 +144,7 @@ packfs shard verify (--dataset-db=./dataset.db | --arcset-id=ID) \
 ```
 
 - dataset/arcset 作用域：检查逻辑 shard 是否有可用副本；`--checksum` 时重算 DATA shard SHA-256。
-- 当前不提供 `--group`/`--stripe-seq`/EC 校验参数，也不做条带完整性、padded_size 或 EC 校验；这些由 `arcset validate` 执行。
+- 目标：`shard verify` 是 DATA/EC/PAD 的 shard 级校验原语；EC 校验在恢复流水线中使用。`arcset validate` 只做 stripe 级 DATA 校验。
 - 只读；不更新 health。
 
 ### 2.7 `shard path`
@@ -296,8 +296,8 @@ packfs arcset import-ec --id=ID --metadata-dir=DIR
 ```
 
 - 消费 `shard ec` / `shard pad` 的 `shards.tsv` + `replicas.tsv`。
-- 登记大小、checksum 和副本元数据；文件存在性与内容校验由 `arcset validate` 执行。
-- 不生成 shard 文件；不改变 `status`；`validate` 通过后置 `completed`。
+- 登记大小、checksum 和副本元数据；EC 文件存在性与 SHA 由后续 `shard verify` / 恢复流水线校验。
+- 不生成 shard 文件；不改变 `status`。`completed` 与 validate 的关系待定，目标 validate 不直接置 completed。
 
 ### 4.6 `arcset add-replica` / `remove-replica`
 
@@ -311,14 +311,16 @@ packfs arcset remove-replica --id=ID --partition=P --stripe-seq=S --pos=P --kind
 ### 4.7 `arcset validate`
 
 ```sh
-packfs arcset validate --id=ID [--stage=data|ec|all]
+packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 ```
 
-- `data`：DATA 存在、大小、sha256；允许 `building/data`。
-- `ec`：条带完整、padded_size、EC 校验；允许 `building/ec` / `completed`。
-- `all`：数据 + EC + 各 dataset `shard_count`；通过后 `status=completed`、`health=ok`。
-- 失败按每组可用 shard 数置 `degraded` / `failed`。
-- 当前仍是“读 shard + 写 health”的混合命令；后续可拆 `shard verify` + `arcset update-health`。
+- 只校验一个 stripe 的 DATA 位置；`--group` 缺省 0，`--stripe-seq` 必填。
+- DATA：存在、大小、SHA-256；PAD：存在、大小=0；不读 EC，不做 RS。
+- 没有 `--stage`，没有 `--ec-chunk-size`，没有整个 arcset 模式；全量由外部按 stripe 循环。
+- 失败返回失败 shard 数量和位置；成功 `failed=0`。
+- 不更新全局 `status`/`health`；`completed`/`health` 的拆分待定。
+- EC 校验属于恢复流水线：按需取回 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。
+- 目标语义见 [validate.md](validate.md)，代码待改。
 
 ### 4.8 `arcset expand`
 
@@ -410,7 +412,7 @@ create(plan) ──> building ──mark-built──> built + frozen
 | expand | ✅ | ✅ | ✅ | ✅ |
 | export | — | — | — | ✅ |
 
-- `shard ec`/`shard pad`/`shard recover` 是数据命令，不改变状态；真正改状态的是 `import-ec`/`validate`。
+- `shard ec`/`shard pad`/`shard recover` 是数据命令，不改变状态；`import-ec` 写 EC 元数据。目标 `validate` 只报告 stripe DATA 结果，不改变全局状态。
 - 同一 arcset 的控制面元数据写操作由 router 串行；packfs 不内置 arcset 锁。
 
 ## 7. 实现顺序

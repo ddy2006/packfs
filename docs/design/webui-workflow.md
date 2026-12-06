@@ -23,7 +23,7 @@
 - 多节点调度、并行 shard pack、EC 并行、失败自动重试、断点续跑。
 - WebUI 重启后的 job 恢复。
 - 生产级认证、多租户、审计、配额。
-- 真正的 `arcset freeze`；本设计以 `arcset validate` 的 `completed` 作为流程终点。
+- 真正的 `arcset freeze`；当前实现以 `arcset validate` 的 `completed` 作为流程终点；目标 stripe 级 DATA 校验下终点语义待定。
 - `object` / `offline` 副本的自动 staging；这些仍由下游或 scalebox 处理。
 
 ## 2. 架构
@@ -241,14 +241,14 @@ HTTP 状态：
 | `arcset.import_pad` | `arcsetops.ImportEC` | 导入 PAD 元数据 |
 | `shard.ec` | CLI `shard ec` | 仅在 `m>0` 时执行 |
 | `arcset.import_ec` | `arcsetops.ImportEC` | 导入 EC 元数据 |
-| `arcset.validate` | `validate.Run`，`stage=all` | 成功即 `status=completed`；这是流程终点 |
+| `arcset.validate` | 当前 `validate.Run`，`stage=all`；目标 stripe 级 DATA SHA | 当前成功即 `status=completed`；目标不更新全局 health/status，流程终点语义待定 |
 | `arcset.export` | CLI `arcset export` | 可选；请求 `export=true` 时执行，默认不执行 |
 
 注意：
 
 - `arcset.append` 会检查 dataset 的 `format`、`compress`、`shard_max_bytes` 与 arcset 现有配置是否一致；不一致时该步骤失败，不做自动覆盖。
-- `m=0` 时跳过 `shard.pad`、`arcset.import_pad`、`shard.ec` 和 `arcset.import_ec`，`arcset.validate --stage=all` 只做数据校验。
-- `arcset.validate` 的 `completed` 不是封存；仍允许 append/expand。UI 文案应显示“完成校验”，不要写“冻结”。
+- `m=0` 时跳过 `shard.pad`、`arcset.import_pad`、`shard.ec` 和 `arcset.import_ec`；当前 `arcset.validate --stage=all` 只做数据校验，目标改为 stripe 级 DATA 校验。
+- 当前实现中 `arcset.validate` 的 `completed` 不是封存；仍允许 append/expand。UI 文案应显示“完成校验”，不要写“冻结”。目标设计下该语义待定。
 - 如果需要真正的不可变 arcset，必须另立设计，新增 `frozen` 状态，不在本次实现。
 
 ### 5.3 步骤结果

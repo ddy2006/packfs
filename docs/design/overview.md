@@ -39,12 +39,12 @@ dataset create（计划）
   -> arcset append（注册 relation，不冻结 dataset）
   -> arcset import-data（登记 DATA placement）
   -> shard ec + shard pad -> arcset import-ec
-  -> arcset validate --stage=all
+  -> arcset validate --group=0 --stripe-seq=N（外部按 stripe 循环）
 ```
 
 - dataset 与 arcset 之间用 `dataset_uid` + `dataset_seq` 逻辑关联，无跨库外键。
 - 元数据面只写 SQLite/PG；数据面命令输出 TSV/文件，元数据面再导入。
-- `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` / `arcset validate` 检查：实际等于预期为 OK；实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
+- `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` 检查实际 shard 数；`arcset validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
 - `arcset append` 校验 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes`；不一致直接报错，修改参数需新建 dataset/arcset。
 - 不再使用 `dataset finalize`；首版不提供 `dataset rebuild` / `arcset rebuild`。
 - 目标固定目录、副本与定位模型见 [shard-location.md](shard-location.md)；命令语义与状态矩阵见 [commands-db.md](commands-db.md)。

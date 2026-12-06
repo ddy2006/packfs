@@ -20,8 +20,8 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
 | `shardio` | 文件 | bin 打包双路径、分块 I/O、buffer 复用、写时 SHA、原子发布 |
 | `builddata` | dataset SQLite + PG | 排序 shard、placement、PAD 复用；目标为只写元数据，不移动文件 |
-| `recoverec` | PG + 文件 | 流式恢复 DATA/EC；旧 `Run` 已删除，保留 `RunData` |
-| `validate` | PG + 文件 | data/ec/all 校验 |
+| `recoverec` | PG + 文件 | 流式恢复 DATA/EC；`target=data/ec` 只读 k 个 survivor；旧 `Run` 已删除，保留 `RunData` |
+| `validate` | PG + 文件 | 目标：stripe 级 DATA SHA；不读 EC、不做 RS（见 `docs/design/validate.md`） |
 | `export` | PG | 生成 arcset.json |
 | `fuse` | dataset SQLite + PG + 文件 | 只读 FUSE 索引、目录树、segment 读取 |
 | `fsops` | dataset SQLite + PG + OS 挂载表 | CLI/API 共享的挂载准备、OS 挂载表、卸载 |

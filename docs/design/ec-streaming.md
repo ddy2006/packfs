@@ -1,12 +1,15 @@
 # EC 流式编解码
 
-> 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/ecbuild`、`internal/recoverec.RunData`、`internal/validate`、`internal/fsck` 使用；旧 `EncodeStripe` / `ReconstructStripe` / `VerifyStripe` 仅供测试兼容。
+> 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/ecbuild`、`internal/recoverec.RunData` 使用；validate/fsck 改为 SHA 校验后，不再使用 RS Verify。
+>
+> 2026-12-06 起，validate 只校验 shard SHA，不做 RS；目标设计见 [validate.md](validate.md)。本文第 5 节已按新语义更新，代码待改。
 
 ## 实现状态（2026-12）
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
 - 数据面：`shard ec` / `shard pad` 负责编码和 PAD，`shard recover` 负责恢复；元数据由 `arcset import-ec` 写入。
 - 新 `shard ec` 当前按条带串行处理，尚未提供并行参数；旧 `internal/makeec` 已删除。
+- `VerifyStripeStreaming` / `VerifyStripeStreamingHashed` 仍保留兼容测试；validate/fsck 不再调用，代码待改。
 - 旧非流式 API 不再作为新调用路径。
 
 ## 1. 目标与约束
@@ -47,26 +50,28 @@
 
 输入：同一条带 k+m 个位置，缺失位置为空；至少 k 个可用。
 
-1. 打开所有可用 shard；对缺失位置创建临时文件。
-2. 循环 chunk：
+1. `--target=data|ec`：只打开 k 个 survivor（优先 DATA），对目标位置创建临时文件；其余缺失位置在内存中重建但不写盘。
+2. `--target=all`：打开所有可用 shard；对所有缺失位置创建临时文件。
+3. 循环 chunk：
    - `n = min(chunk, padded_size - offset)`。
-   - 从可用 shard 读取 `n` 字节；缺失位置 buffer 填零；DATA 末尾不足补零。
+   - 从打开的 survivor 读取 `n` 字节；未打开的缺失位置 buffer 填零；DATA 末尾不足补零。
    - 调用 `reedsolomon.Reconstruct` 重建缺失的 `n` 字节块。
-   - 将重建块写入对应临时文件。
-3. `--target=data`：只重建 DATA 位置；最后一个 chunk 按 `original_size` 截断。
-4. `--target=all`：重建 DATA + EC；EC 文件保持 `padded_size`。
-5. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
-6. checksum 不更新；数据面 `shard recover` 只写重建文件，元数据由 `arcset import-shard`/`import-ec` 和 `arcset validate` 更新。
+   - 只将目标位置的块写入临时文件。
+4. `--target=data`：只写 DATA 位置；最后一个 chunk 按 `original_size` 截断。
+5. `--target=all`：写 DATA + EC；EC 文件保持 `padded_size`。
+6. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
+7. checksum 不更新；数据面 `shard recover` 只写重建文件，元数据由 `arcset import-shard`/`import-ec` 更新；`arcset validate` 只报告 stripe 级 DATA 结果。
 
 ## 5. 校验流程
 
-1. 打开 k+m 个 shard；确定 `padded_size`。
-2. 循环 chunk：
-   - `n = min(chunk, padded_size - offset)`。
-   - 读取每个 shard 的 `n` 字节；DATA 末尾补零。
-   - 调用 `reedsolomon.Verify`；任一块不一致即失败。
-3. 校验是只读的；可按 `--sample` 抽样（后续），首版全量按 chunk 校验。
-4. 单 shard checksum 用流式 SHA-256，不加载整文件。
+`arcset validate` 只校验一个 stripe 的 DATA shard，不做 RS，也不读 EC；完整语义见 [validate.md](validate.md)。
+
+1. 按 `--group`（缺省 0）和 `--stripe-seq` 定位一个 stripe。
+2. 对 k 个 DATA 位置流式计算 SHA-256，与 PG 中的期望值比较；PAD 只检查存在和 `size=0`。
+3. 失败返回失败 DATA shard 数量、位置和原因；不更新全局 health/status。
+4. 整个 arcset 由外部按 stripe 循环校验。
+5. EC shard 在恢复时按需取回，用 `shard verify --checksum` 校验 EC SHA；有效 survivor ≥ k 后启动恢复。
+6. validate 不使用 `reedsolomon.Verify`；RS 只用于编码和恢复。`fsck --ec` 目标改为 EC SHA、PAD 大小校验。
 
 ## 6. 与 placement/命名的关系
 
@@ -87,7 +92,7 @@
 ## 8. 代码改造范围
 
 - `internal/ec/stream.go`：流式 API；旧 `internal/ec/encode.go` / `decode.go` 保留兼容测试。
-- 调用方：`internal/ecbuild`、`internal/recoverec.RunData`、`internal/validate`、`internal/fsck` 使用流式 API；旧 `internal/makeec`、`internal/recoverec.Run` 已删除。
+- 调用方：`internal/ecbuild`、`internal/recoverec.RunData` 使用 RS 流式 API；`internal/validate`、`internal/fsck` 目标改为 SHA 校验，不再调用 RS Verify。旧 `internal/makeec`、`internal/recoverec.Run` 已删除。
 - 测试：用 2–4GiB 稀疏/生成文件做内存上限测试；用小文件做正确性测试；100GB 场景用 mock/chunk 计数验证不整文件读取。
 
 ## 9. 待确认

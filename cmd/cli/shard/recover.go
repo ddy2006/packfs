@@ -77,7 +77,7 @@ func recoverCmd() *cobra.Command {
 	cmd.Flags().Int("group", -1, "group_no")
 	cmd.Flags().Int("stripe-seq", -1, "stripe seq")
 	cmd.Flags().Int("pos", -1, "position")
-	cmd.Flags().String("target", "all", "recover target: data / ec / all")
+	cmd.Flags().String("target", "all", "recover target: data / ec / all (data/ec read k survivors)")
 	cmd.Flags().String("ec-chunk-size", "8MiB", "streaming EC chunk size")
 	cmd.Flags().String("output-dir", "", "override recovery output root")
 	cmd.Flags().String("metadata-out", "", "directory for shards.tsv/replicas.tsv")

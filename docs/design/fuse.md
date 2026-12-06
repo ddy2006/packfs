@@ -340,7 +340,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 - PG DATA shard 的 `(dataset_ref, seq)` 能在对应 dataset SQLite 中找到。
 - stripe 完整：`DATA + PAD = k`、`EC = m`；`m=0` 时最后一条带允许不足 k。
 - `--checksum`：校验每个 shard SHA-256。
-- `--ec`：对完整 stripe 调用 `ec.VerifyStripeStreaming`。
+- `--ec`：校验 EC 的 SHA-256，以及 PAD 的存在性和大小=0；不做 RS 校验（目标设计，见 [validate.md](validate.md)；当前代码仍调用 `VerifyStripeStreaming`）。
 
 ### 8.3 输出
 

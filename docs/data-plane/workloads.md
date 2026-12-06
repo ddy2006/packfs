@@ -2,7 +2,7 @@
 
 > 状态：初稿。
 > 范围：preload、EC gen、validate、recover 的读写字节、并发流、缓存、CPU 和拓扑模型。pack/unpack/copy 暂不展开。
-> 关联：[execution.md](execution.md)、[local-io.md](local-io.md)、[benchmark.md](benchmark.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/ec-streaming.md](../design/ec-streaming.md)、[../design/shard-location.md](../design/shard-location.md)。
+> 关联：[execution.md](execution.md)、[local-io.md](local-io.md)、[benchmark.md](benchmark.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/ec-streaming.md](../design/ec-streaming.md)、[../design/validate.md](../design/validate.md)、[../design/shard-location.md](../design/shard-location.md)。
 
 本文回答“每个操作搬多少字节、开几路流、读写比例是什么、缓存能不能帮上忙、CPU 要做什么”，不记录完整测试结果。实测数据见 [benchmark.md](benchmark.md) 和 [ec-benchmark.md](ec-benchmark.md)。
 
@@ -20,7 +20,7 @@
 | `C_eff` | 本操作可用的有效 page cache 预算，不等于机器总内存 |
 | `N` | 并发 I/O 流数 |
 | `R_sha` | 单条 SHA-256 链的吞吐 |
-| `R_rs` | RS 编码/校验/重建的计算吞吐 |
+| `R_rs` | RS 编码/重建的计算吞吐 |
 
 等长 shard 时：
 
@@ -38,7 +38,7 @@ E ≈ 100GB
 W ≈ 298GB
 ```
 
-8+4 的自然流数是 12：8 个 DATA 读 + 4 个 EC 写；validate 是 12 个读；最小 recover 是 8 个读 + 1 个写。
+8+4 的自然流数是 12：8 个 DATA 读 + 4 个 EC 写；validate 是 k 个 DATA 读，EC 在恢复时按需读；最小 recover 是 8 个读 + 1 个写。
 
 ## 2. 通用执行模型
 
@@ -55,7 +55,7 @@ T_op ≈ max(
 ```
 
 - `BW_*` 必须用**同拓扑、同读写比例、同流数**的包络值，不能拿单路顺序读的峰值代替。
-- HDD 上通常是 I/O 项占主导；JBOD/NVMe 上 CPU/SHA/RS 可能先饱和。
+- HDD 上通常是 I/O 项占主导；JBOD/NVMe 上 CPU/SHA/RS（编码/恢复）可能先饱和。
 - 任何操作都应该计算 `操作有效带宽 / 包络带宽`，达到 80%–90% 后停止微调。
 
 ### 2.2 访问模式
@@ -64,7 +64,7 @@ T_op ≈ max(
 
 - `preload`：每个 shard 一条顺序流。
 - `EC gen`：k 条 DATA 顺序读 + m 条 EC 顺序写。
-- `validate`：每个 shard 一条顺序流；两阶段时先 DATA，再 DATA+EC。
+- `validate`：每个 stripe 只读 k 个 DATA；EC 不在 validate 中读，恢复时按需读。
 - `recover`：每个 survivor 一条顺序读 + 一条恢复写。
 
 HDD 上“多路顺序流”仍可能破坏顺序性；JBOD 上多路流可以落到不同物理盘；NVMe 上多路流更适合深队列。
@@ -75,8 +75,7 @@ page cache 只在“同一数据被再次读取”时有用：
 
 - `preload`：读一次，后续是否复用取决于下一步；不能假设一定缓存。
 - `EC gen`：读 DATA、写 EC；写会污染缓存，流式路径不应依赖缓存。
-- `validate` 两阶段：第一遍 DATA 读可以为第二遍预热；这是它和去重读的核心差异。
-- `validate` 去重读：只读一次，不需要缓存复用；更适合 `O_DIRECT`，避免污染。
+- `validate`：每个 shard 只读一次做 SHA，不需要跨 shard 的 cache 复用；`O_DIRECT`/`fadvise` 可按设备选择。
 - `recover`：survivor 只读一次，不需要缓存。
 
 tmpfs 不是通用缓存：它是显式内存盘，会挤占 page cache，且重启丢失；只适合小元数据、临时索引或特殊流水线，不适合百 GB shard。
@@ -84,8 +83,8 @@ tmpfs 不是通用缓存：它是显式内存盘，会挤占 page cache，且重
 ### 2.4 CPU 模型
 
 - SHA-256 是单条链；一个文件不能靠多 goroutine 拆段并行。
-- 多个独立输出可以并行：EC gen 的 m 个 EC 输出、validate 的 k 个 DATA、preload 的多个 shard。
-- RS 编码/校验/重建有自己的并行度；要和 SHA、I/O 分开测。
+- 多个独立输出可以并行：EC gen 的 m 个 EC 输出、validate 的多个 shard SHA、preload 的多个 shard。
+- RS 编码/重建有自己的并行度；要和 SHA、I/O 分开测。validate 不使用 RS。
 - 单输出操作（preload 单 shard、copy、pack）受单条 SHA 链限制，不能套 P1a 的多输出 worker 模型。
 
 dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 gen 慢于 legacy 的主要原因。新 CPU 有 SHA-NI 后，结论会变。
@@ -132,7 +131,7 @@ dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 g
 
 - 自然流数 `k + m`。
 - 8+4：12 路；4+2：6 路；8+2：10 路。
-- HDD RAID 上 12 路可能已经到平台；JBOD 上应让每个 shard 落到不同盘；NVMe 上可多 chunk/stripe。
+- HDD RAID 实测 12 路读 356MB/s、写 401MB/s，8 路读 314MB/s；12 路不是平台。JBOD 上应让每个 shard 落到不同盘；NVMe 上可多 chunk/stripe。
 
 **CPU**
 
@@ -149,78 +148,64 @@ dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 g
 
 **优化方向**
 
-- HDD RAID：当前 25GB 默认 gen 约 1485s、聚合 201MB/s，已接近 200MB/s 量级；先确认包络，不继续加并发。
+- HDD RAID：25GB 默认 gen 1485s、201MB/s；对 2:1 包络 279MB/s 约 72%，仍有约 39% 带宽空间。先查流水线和计算重叠，不先加并发。
 - HDD JBOD：按盘分布 k+m 路；CPU SHA/RS 可能成为新瓶颈。
 - NVMe：异步 I/O、多 chunk/stripe、SHA-NI，单独 profile。
 
 ### 3.3 validate
 
-validate 有三种常用形态：
+`arcset validate` 是 stripe 级 DATA 校验，不做 RS，也不预校验 EC。目标设计见 [validate.md](../design/validate.md)。
 
-1. `stage=data`：只校验 DATA。
-2. `stage=ec`：只做 RS 校验。
-3. `stage=all`：DATA + EC；有两种读法：
-   - 两阶段：先顺序读 DATA 做 SHA，再读 DATA+EC 做 RS。
-   - 去重读：一次读 DATA+EC，同时做 SHA 和 RS。
-
-#### 3.3.1 两阶段
-
-```text
-逻辑读 = D + (D + E) = 2D + E
-实际读盘 ≈ D + max(0, D + E - C_eff)
+```sh
+packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 ```
 
-第一遍 DATA 读可能留在 page cache，第二遍再读 DATA 时命中，所以实际读盘可能明显小于逻辑读。
+- `--group` 缺省 0；`--stripe-seq` 必填。
+- 只读该 stripe 的 DATA 位置：真实 DATA 校验存在、大小、SHA-256；PAD 校验存在、`size=0`。
+- 不读 EC；失败返回失败 DATA shard 数量和位置。
+- 没有 `--stage`，没有 `--ec-chunk-size`，没有整个 arcset 模式；全量由外部按 stripe 循环。
+- 不更新全局 `status`/`health`；单 stripe 结果由编排层汇总。
 
-25GB 校准：
-
-```text
-D=198GB, E=100GB, C_eff≈185GB
-实际读盘 ≈ 198 + (298-185) = 311GB
-```
-
-与实测 311GB 吻合。
-
-#### 3.3.2 去重读
+**字节**
 
 ```text
-逻辑读 = D + E
-实际读盘 = D + E
+每个 stripe: 读 D，不读 E
+全量 arcset: 对所有 stripe 依次读各自的 D
 ```
 
-不依赖缓存，12 路 shard 全部从磁盘读；HDD 上顺序性更差，但工作集大于缓存时总字节更少。
+**失败后的恢复**
 
-25GB 校准：
+- 有效 DATA 已 ≥ k：直接恢复缺失 DATA。
+- 有效 DATA < k：按需从 offline 介质取回 EC，逐个用 `shard verify --checksum` 校验；有效 survivor ≥ k 后启动 `shard recover`。
+- EC 校验只在恢复需要时发生；正常 DATA 完整时不读 EC。
+
+**dataset 校验**
+
+`dataset validate` 不是命令，是流水线：
+
+1. `dataset list-shards` 或 `shard verify --dataset-db` 枚举 DATA shard；
+2. 逐个检查存在、大小、SHA-256；
+3. 汇总结果；dataset 已冻结，不写状态。
+
+**并发与 CPU**
+
+- 每个 DATA shard 一条顺序流；HDD 上每设备 2–3 路，不按 CPU 核数放大。
+- 只有 SHA-256，没有 RS；单 shard 一条 SHA 链，多 shard 可并行。
+
+**成本**
+
+8+4、每个 shard 100GB：
 
 ```text
-去重读实际读盘 = 298GB
+每个 stripe: D=800GB
+EC 读取: 0；只有恢复且 DATA < k 时按需读，最多 m × 100GB
 ```
 
-与实测 298GB 吻合。
-
-#### 3.3.3 选择模型
-
-忽略 CPU 时：
-
-```text
-T_两阶段 ≈ (D + max(0, D + E - C_eff)) / BW_两阶段
-T_去重   ≈ (D + E) / BW_去重
-```
-
-- 工作集能放进缓存时，两阶段占优：25GB 实测两阶段 2270s，去重 2977s。
-- 工作集远大于缓存时，去重占优：两阶段多读一遍 DATA，缓存无法接住。
-- 50GB 附近是交叉区，100GB/200GB 需要用实测确认。
-- 不能只看逻辑读字节，还要看该读法在 HDD 上的实际带宽。
-
-#### 3.3.4 其他 validate 形态
-
-- `stage=data`：读 `D`，SHA `D`，无 RS；适合单独定位 DATA 损坏。
-- `stage=ec`：读 `D+E`，RS 校验；不做 DATA SHA。
-- `stage=all` 可以拆成 data/ec 两个数据面任务，但两者都会读 DATA，不能假设拆开一定更快；只有在不同副本/不同介质上并行才有意义。
+旧 RS validate 读 `D+E`；新模型正常路径只读 `D`，EC 在恢复时按需加载。
 
 ### 3.4 recover
 
-**当前实现**
+**旧实现（legacy / target=all）**
 
 丢失 1 个 shard 时读取全部可用 survivor：
 
@@ -230,7 +215,7 @@ T_去重   ≈ (D + E) / BW_去重
 R:W ≈ 11:1（8+4）
 ```
 
-**最小 survivor**
+**当前实现（target=data/ec）**
 
 RS 只需要 k 个 survivor：
 
@@ -240,22 +225,21 @@ RS 只需要 k 个 survivor：
 
 **收益**
 
-25GB 当前 recover 读约 273GB；最小 survivor 约 198GB，读量减少约 27%。按当前 196MB/s 聚合带宽估算，wall 可从 1523s 降到 1100–1200s。
+25GB 旧 recover 读约 273GB；最小 survivor 读 198GB，减少约 27%。串行实现 wall 1273.7s，并行 reader 8MiB 降至 1039.6s，64MiB 降至 1013.2s；相对旧 1523s 为 -31.7%/-33.5%。64MiB 读写合计 220.4MB/s，约为 8:1 包络 308MB/s 的 71.6%。队列深度 2 为 993.8s，仅再快 1.9%，未保留。p419 NVMe 64MiB 为 33.0s，约 6.73GB/s，约为包络的 53.5%；8→64MiB 提升约 14%，但队列深度 2 无稳定收益。
 
 **约束**
 
 - `target=data` 只写丢失的 DATA；`target=all` 会重建所有缺失输出，读放大和写放大都更大。
 - 写时 SHA 已存在，提交前比较即可；`target=data` 不需要恢复后的全 stripe 二次校验。
-- JBOD 上应让 survivor 分散在不同盘；HDD RAID 上 9 路已接近平台。
+- JBOD 上应让 survivor 分散在不同盘；HDD RAID 8:1 包络 308MB/s 是最小 survivor 后的目标上限。当前 `target=data/ec` 已改为 k 读 + 1 写；11 读 + 1 写只保留在 `legacy` 和 `target=all`。
 
 ## 4. 操作与介质
 
 | 操作 | HDD RAID | HDD JBOD | NVMe |
 |---|---|---|---|
 | preload | 单流 8–16MiB；多 shard 2–3 路 | 每盘一路；跨盘是 copy | 多流异步，SHA-NI |
-| EC gen | k+m 路，8MiB；接近平台就停 | k+m 路按盘分布；CPU 可能先饱和 | 深队列、多 chunk/stripe |
-| validate 两阶段 | 小工作集优先；依赖 cache | 不是首选 | 不是首选 |
-| validate 去重 | 大工作集；64MiB 或更大 | 12 路按盘分布，`O_DIRECT` | 多 worker、异步 |
+| EC gen | k+m 路，8MiB；2:1 包络约 279MB/s | k+m 路按盘分布；CPU 可能先饱和 | 深队列、多 chunk/stripe |
+| validate | 按 shard 读 SHA，2–3 路 | 按盘分布，2–3 路 | 多 worker、异步 |
 | recover | 最小 survivor，9 路 | k+1 路按盘分布 | 异步多流 |
 
 JBOD 的关键判断：
@@ -277,11 +261,12 @@ NVMe 的关键判断：
 
 | 操作 | 读/写 | wall | 有效带宽 | 说明 |
 |---|---|---:|---:|---|
-| gen | 198GB / 100GB | 1485s | 201MB/s 聚合 | 接近 HDD 平台 |
-| validate 两阶段 | 逻辑 496GB / 磁盘 311GB | 2270s | 137MB/s 磁盘 | 约 185GB cache 命中 |
-| validate 去重 64MiB | 298GB / 298GB | 2977s | 100MB/s 磁盘 | 12 路交错读 |
-| recover 当前 | 273GB / 25GB | 1523s | 196MB/s 聚合 | 11 survivor |
-| recover 最小 | 198GB / 25GB | 待测 | 待测 | 预期 -20%–25% |
+| gen | 198GB / 100GB | 1485s | 201MB/s 聚合 | 为 2:1 包络 279MB/s 的 72% |
+| validate 旧 RS 两阶段（历史） | 逻辑 496GB / 磁盘 311GB | 2270s | 137MB/s 磁盘 | 旧实现，已被 SHA-only 取代 |
+| validate 旧 RS 去重 64MiB（历史） | 298GB / 298GB | 2977s | 100MB/s 磁盘 | 旧实现，已被 SHA-only 取代 |
+| recover 旧实现 | 273GB / 25GB | 1523s | 196MB/s 聚合 | 11 survivor |
+| recover 最小+并行 8MiB | 198GB / 25GB | 1039.6s | 214.9MB/s 合计 | 冷缓存；8:1 包络 69.8% |
+| recover 最小+并行 64MiB | 198GB / 25GB | 1013.2s | 220.4MB/s 合计 | 冷缓存；8:1 包络 71.6% |
 
 这些数字只用于校准模型，不是 workload 结论；50GB/100GB 和 JBOD/NVMe 的结论必须重新测。
 
@@ -299,10 +284,12 @@ EC gen:
   NVMe -> 异步、多 chunk/stripe
 
 validate:
-  HDD RAID + 小工作集 -> 两阶段
-  HDD RAID + 大工作集 -> 去重，64MiB+
-  HDD JBOD -> 去重，O_DIRECT
-  NVMe -> 去重，多 worker
+  arcset validate 只做 stripe 的 DATA SHA，不做 RS，不读 EC
+  --group 缺省 0，--stripe-seq 必填
+  HDD RAID -> 2–3 路顺序读
+  HDD JBOD -> 按盘分布，2–3 路
+  NVMe -> 多 worker、异步
+  DATA 失败后，恢复流水线按需取 EC，用 shard verify 校验
 
 recover:
   target=data -> 只读 k 个 survivor
@@ -324,8 +311,8 @@ recover:
 
 1. 生产环境 preload 是否总是同文件系统硬链接？跨盘/JBOD 的比例多少？
 2. preload SHA 能否与 EC gen 合并，元数据契约是否允许延迟？
-3. 自动选择 validate 读法时，`C_eff` 如何取值：`MemAvailable` 比例、配置项还是实测？
-4. 50GB/100GB 的两阶段与去重交叉点。
+3. validate 结果如何表达：只输出 JSON/TSV，还是同时更新 health；多副本失败如何聚合？
+4. validate 在 HDD/JBOD 上的读并发默认值；需要实测确定 2–3 路是否足够。
 5. 4+2、8+2 对流数、CPU 和恢复读放大的影响。
 6. 200GB 多 stripe 是否并行，HDD/JBOD/NVMe 各自怎么选。
 7. network I/O 是否进入数据面；若进入，需要单独的 `network-io.md`。

@@ -2,7 +2,7 @@
 
 > 状态：初稿。
 > 范围：preload、EC gen、validate、recover 的执行流水线、I/O 与计算重叠、worker/队列、背压、缓存模式和观测指标。
-> 关联：[workloads.md](workloads.md)、[local-io.md](local-io.md)、[benchmark.md](benchmark.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/ec-streaming.md](../design/ec-streaming.md)。
+> 关联：[workloads.md](workloads.md)、[local-io.md](local-io.md)、[benchmark.md](benchmark.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/ec-streaming.md](../design/ec-streaming.md)、[../design/validate.md](../design/validate.md)。
 
 本文回答“这些操作在进程内怎么跑”：读、SHA、RS、写如何组织，计算和 I/O 如何重叠，什么时候加 worker，什么时候加并发反而更慢。字节模型见 [workloads.md](workloads.md)；流式原语和 buffer/SHA 细节见 [local-io.md](local-io.md)。
 
@@ -73,8 +73,7 @@ Reader -> Chunk queue -> Compute -> Writer
 |---|---|---|---|
 | preload | 每个 shard 一个 | SHA | 无（硬链接）或 copy |
 | EC gen | k 个 DATA reader | RS encode + EC SHA | m 个 EC writer |
-| validate 两阶段 | 第一遍 k 个；第二遍 k+m 个 | DATA SHA；RS verify | 无 |
-| validate 去重 | k+m 个 | DATA SHA + RS verify | 无 |
+| validate | 每个 DATA shard 一个 | DATA SHA-256 | 无 |
 | recover | k 个 survivor reader | RS reconstruct + SHA | 1 个 writer |
 
 ### 3.2 有界队列与 buffer
@@ -107,14 +106,14 @@ HDD 上背压尤其重要；过多在途请求会增加寻道和缓存抖动。
 ### 4.1 SHA-256
 
 - 单文件 SHA 是单条链，不能拆段并行。
-- 多个独立输出可以并行：EC gen 的 m 个 EC、validate 的 k 个 DATA、preload 的多个 shard。
+- 多个独立输出可以并行：EC gen 的 m 个 EC、validate 的多个 DATA shard、preload 的多个 shard。
 - 单输出操作（preload 单 shard、copy、pack）只能做 I/O 与 hash 重叠，不能靠多 goroutine 提高单文件 hash 吞吐。
 - dcu 的 Xeon E5-2620 v2 无 SHA-NI，单链约 70–90MB/s；新 CPU 有 SHA-NI 时，序列化影响会明显下降。
 
 执行建议：
 
 - EC gen：m 个 EC 输出各一个 hasher，和写并行；P1a 已采用。
-- validate：k 个 DATA 各一个 hasher；可以按 shard 并行，但要受 I/O 和内存约束。
+- validate：每个 DATA shard 一个 hasher；可以按 shard 并行，但要受 I/O 和内存约束。
 - recover：只有一个输出，hash 与写重叠即可。
 - preload：每个 shard 一个 hasher；多 shard 可并行，但 HDD 上限制并发。
 
@@ -150,24 +149,23 @@ read DATA chunk k 个
 - 如果读比计算快，队列会满，背压会自然限制预读。
 - 如果计算比读快，读成为瓶颈，增加 worker 无意义。
 
-以 validate 去重读为例：
+以 `arcset validate` 为例：
 
 ```text
-read DATA+EC chunk
-  -> DATA SHA（k 路）
-  -> RS verify（k+m 路）
-  -> 无写
+k DATA readers -> DATA SHA-256 -> no writer
 ```
 
-SHA 和 RS 可以在同一个 chunk 上并行，也可以分给不同 worker；不要让两者串行排队。
+- 只读该 stripe 的 DATA；不读 EC。
+- shard 可以并行，但 HDD 上按设备限制在 2–3 路，不按 CPU 核数放大。
+- 结果按 shard 收集，返回失败 shard 数量；不更新全局 health。
 
 ### 4.4 什么时候计算会成为瓶颈
 
 用 25GB、8+4 的校准值说明：
 
 - gen 默认 1485s，CPU 166%，I/O 聚合约 201MB/s；I/O 是主瓶颈，但 1 核 gen 2623s，说明 SHA 串行会显著拖慢。
-- validate 两阶段默认 2270s，CPU 106%；1 核 3085s，说明 RS/SHA 的并行仍有价值。
-- recover 默认 1523s，CPU 61%；1 核 1562s，基本是 I/O bound，计算不是主要矛盾。
+- validate 只做 DATA SHA，不做 RS；单 shard 一条 SHA 链，多 shard 可并行。HDD 上通常是读带宽限制，不是 CPU；JBOD/NVMe 上多 shard SHA 可能先饱和。
+- recover 最小 survivor + 并行 reader：HDD 25GB/64MiB 1013s，读写合计约 220MB/s，CPU 4%、iowait 28%，仍是 I/O 主导；p419 NVMe 同规模 33s，CPU 5%–6%、iowait 1.4%，瓶颈已转向 RS/流水线。
 - JBOD 若达到 1.8–2.4GB/s 聚合，8 路 DATA SHA 在 70–90MB/s/链下只有约 560–720MB/s，计算会先于磁盘饱和。
 - NVMe 上更明显；没有 SHA-NI 时，CPU 很容易成为瓶颈。
 
@@ -187,10 +185,10 @@ SHA 和 RS 可以在同一个 chunk 上并行，也可以分给不同 worker；�
 ### 5.1 HDD RAID
 
 - 一个操作内部保持 k/k+m 路顺序流；不要再叠加多个操作实例。
-- 队列深度 1–2；chunk 8MiB 起步，去重读可用 64MiB。
+- 队列深度 1–2；SHA 读取 buffer 8MiB 起步，按设备调整。
 - compute worker 数量以“能覆盖 I/O 等待”为准，不按 24 核放大。
-- validate 两阶段可以利用 page cache；去重读用 `O_DIRECT`/`fadvise` 减少污染。
-- 如果 I/O 已到 200MB/s 量级，优先减少字节，而不是加并发。
+- validate 每个 DATA shard 只读一次，不需要跨 shard cache；`O_DIRECT`/`fadvise` 可按设备选择。
+- 如果 I/O 已接近同比例包络（HDD RAID 约 280–520MB/s），优先减少字节，而不是加并发。
 
 ### 5.2 HDD JBOD
 
@@ -233,28 +231,17 @@ k readers -> RS encode -> m EC hashers -> m writers
 - JBOD 上按盘分布 reader/writer；compute 池独立。
 - DATA SHA 如果用于首次构建校验，和 RS encode 并行，不增加读。
 
-### validate 两阶段
+### validate
 
 ```text
-phase 1: k readers -> DATA SHA
-phase 2: k+m readers -> RS verify
+k DATA readers -> SHA-256 -> no writer
 ```
 
-- phase 1 的 DATA 读为 phase 2 预热 page cache；这是 25GB HDD 的优势。
-- 两阶段之间不要 drop cache；否则退化为两次冷读。
-- 大工作集时两阶段会多读 DATA，应改用去重读。
-- `stage=data` / `stage=ec` 可单独执行，但拆开不一定更快，除非能利用不同副本/介质。
-
-### validate 去重读
-
-```text
-k+m readers -> DATA SHA + RS verify -> no writer
-```
-
-- 一次读 `D+E`；DATA SHA 和 RS verify 可在同一 chunk 上并行。
-- 不依赖 page cache；HDD 用 64MiB 或更大 chunk，JBOD/NVMe 用 `O_DIRECT`。
-- 计算负载比两阶段更集中；JBOD/NVMe 上要确保 SHA/RS worker 足够。
-- 仍要保留 `stage=data`/`stage=ec` 的独立路径，便于定位问题。
+- `arcset validate` 只针对一个 stripe 的 DATA；`--group` 缺省 0，`--stripe-seq` 必填。
+- 每个 DATA shard 只读一次，不做 RS，也不需要跨阶段 page cache。
+- 结果：失败 shard 数量、位置和原因；成功 `failed=0`。
+- 不更新全局 health/status；全量由外部按 stripe 循环。
+- DATA 失败后，恢复流水线按需取 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。
 
 ### recover
 
@@ -273,8 +260,7 @@ k survivor readers -> RS reconstruct -> output SHA -> writer
 |---|---|
 | preload | 顺序读；不需要长期缓存；可 `fadvise(SEQUENTIAL)` |
 | EC gen | HDD RAID 可 buffered；JBOD/NVMe 倾向 `O_DIRECT` |
-| validate 两阶段 | 依赖 page cache，不要 `O_DIRECT` |
-| validate 去重 | 不依赖缓存，HDD 大 chunk，JBOD/NVMe `O_DIRECT` |
+| validate | 每个 DATA shard 只读一次，不依赖跨 shard 缓存；按设备选择 buffered / `O_DIRECT` |
 | recover | 一次性读 survivor，`O_DIRECT`/`fadvise` |
 
 - `O_DIRECT` 需要对齐；chunk 和 offset 按设备块大小对齐。
@@ -298,7 +284,7 @@ k survivor readers -> RS reconstruct -> output SHA -> writer
 ## 9. 调优顺序
 
 1. 先测硬件包络和 CPU 包络（SHA、RS）。
-2. 再减少字节：recover 最小 survivor、validate 读法、避免重复 SHA。
+2. 再减少字节：recover 最小 survivor、validate 每 shard 只读一次、避免重复 SHA。
 3. 再做流水线：buffer 复用、读写重叠、有界队列。
 4. 再加计算并行：EC 输出 hash、RS worker、DATA hash。
 5. 最后调 chunk、`O_DIRECT`、队列深度和多实例。
@@ -308,7 +294,7 @@ k survivor readers -> RS reconstruct -> output SHA -> writer
 
 - 读失败/短读：取消 pipeline，不发布输出。
 - SHA 不一致：不 `Commit`，删除临时文件。
-- RS 校验失败：记录 stripe/offset，停止该条带。
+- validate 的 SHA 不一致：记录 shard/replica，继续检查同组其他 shard，最后汇总。
 - 磁盘满/`fsync` 失败：清理 `.tmp`，返回错误。
 - CPU 被其他任务抢占：降低 worker 或队列深度，避免 I/O 队列抖动。
 - 取消/超时：关闭 reader/writer，等待 worker 退出，避免 goroutine 泄漏。
@@ -319,7 +305,7 @@ k survivor readers -> RS reconstruct -> output SHA -> writer
 2. SHA-NI/AVX 在新 CPU 上的收益；是否需要按 CPU feature 选实现。
 3. HDD JBOD 的每盘队列深度和 placement；当前 dcu 只有 RAID。
 4. `O_DIRECT` 在 HDD RAID、JBOD、NVMe 上的实际收益和对齐要求。
-5. validate 去重读在大工作集下的计算瓶颈；50/100GB 实测。
+5. stripe 级 DATA validate 在 HDD/JBOD/NVMe 上的并发默认值和结果聚合方式。
 6. 200GB 多 stripe 是否并行，以及并行度对 HDD/JBOD/NVMe 的影响。
 7. 单节点多实例的 CPU/内存/磁盘配额；HDD 上是否完全不值得。
 8. network I/O 进入后，执行模型如何增加远端 reader/writer 和重试。
