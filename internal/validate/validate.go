@@ -16,8 +16,9 @@ import (
 
 // Options controls validation.
 type Options struct {
-	ArcsetID int64
-	Stage    string // data | ec | all
+	ArcsetID  int64
+	Stage     string // data | ec | all
+	ChunkSize int
 }
 
 // Run validates an arcset and updates health/status on success.
@@ -27,6 +28,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 	}
 	if opts.Stage != "data" && opts.Stage != "ec" && opts.Stage != "all" {
 		return fmt.Errorf("stage must be data, ec, or all")
+	}
+	if opts.ChunkSize == 0 {
+		opts.ChunkSize = ec.DefaultChunkSize
+	}
+	if err := ec.ValidateChunkSize(opts.ChunkSize); err != nil {
+		return err
 	}
 	store := arcset.NewPGStore(pool)
 	a, err := store.FindByID(ctx, opts.ArcsetID)
@@ -54,7 +61,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 		return err
 	}
 	if opts.Stage == "data" || opts.Stage == "all" {
-		if err := validateData(rows, paths); err != nil {
+		checkDataSHA := opts.Stage == "data" || (opts.Stage == "all" && meta.m == 0)
+		if err := validateData(rows, paths, checkDataSHA); err != nil {
 			return err
 		}
 		if opts.Stage == "data" {
@@ -67,7 +75,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 		}
 	}
 	if meta.m > 0 && (opts.Stage == "ec" || opts.Stage == "all") {
-		if err := validateEC(meta, rows, paths); err != nil {
+		if err := validateEC(meta, rows, paths, opts.Stage == "all", opts.ChunkSize); err != nil {
 			return err
 		}
 	}
@@ -80,7 +88,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) error {
 	return store.SetHealth(ctx, opts.ArcsetID, "ok")
 }
 
-func validateData(rows []*arcset.ShardRow, paths map[string]string) error {
+func validateData(rows []*arcset.ShardRow, paths map[string]string, checksum bool) error {
 	for _, row := range rows {
 		if row.Type != "DATA" {
 			continue
@@ -97,7 +105,10 @@ func validateData(rows []*arcset.ShardRow, paths map[string]string) error {
 			return fmt.Errorf("DATA shard %s size mismatch: db=%d disk=%d",
 				row.FilePath, row.FileSize, info.Size())
 		}
-		if row.SHA256 != nil && *row.SHA256 != "" {
+		// stage=all 时，带 stripe placement 的 DATA 在 validateEC 的同一次
+		// 读取中计算 SHA；这里只补算没有 placement、无法进入 stripe 的 DATA。
+		hasPlacement := row.GroupNo != nil && row.StripeSeq != nil && row.Pos != nil
+		if (checksum || !hasPlacement) && row.SHA256 != nil && *row.SHA256 != "" {
 			sum, err := ec.SHA256File(path)
 			if err != nil {
 				return err
@@ -132,7 +143,8 @@ type stripeKey struct {
 	stripe int
 }
 
-func validateEC(meta stripeMeta, rows []*arcset.ShardRow, paths map[string]string) error {
+func validateEC(meta stripeMeta, rows []*arcset.ShardRow, paths map[string]string,
+	verifyData bool, chunkSize int) error {
 	stripes := map[stripeKey]map[int]*arcset.ShardRow{}
 	for _, row := range rows {
 		if row.GroupNo == nil || row.StripeSeq == nil || row.Pos == nil {
@@ -176,7 +188,29 @@ func validateEC(meta stripeMeta, rows []*arcset.ShardRow, paths map[string]strin
 			}
 			files[pos] = ec.StreamFile{Path: path, Size: row.FileSize, Type: typ}
 		}
-		ok, err := ec.VerifyStripeStreaming(files, meta.k, meta.m, padded, ec.DefaultChunkSize)
+		if verifyData {
+			expected := map[int]string{}
+			for pos, row := range positions {
+				if pos < meta.k && row.Type == "DATA" && row.SHA256 != nil && *row.SHA256 != "" {
+					expected[pos] = *row.SHA256
+				}
+			}
+			sums, ok, err := ec.VerifyStripeStreamingHashed(files, meta.k, meta.m,
+				padded, chunkSize)
+			if err != nil {
+				return err
+			}
+			for pos, want := range expected {
+				if sums[pos] != want {
+					return fmt.Errorf("DATA shard %s checksum mismatch", positions[pos].FilePath)
+				}
+			}
+			if !ok {
+				return fmt.Errorf("stripe group=%d seq=%d verification failed", key.group, key.stripe)
+			}
+			continue
+		}
+		ok, err := ec.VerifyStripeStreaming(files, meta.k, meta.m, padded, chunkSize)
 		if err != nil {
 			return err
 		}

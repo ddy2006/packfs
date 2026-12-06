@@ -3,7 +3,7 @@
 > 状态：初稿，测试结果待填。
 > 范围：第一轮 8+4；每个源文件 25/50/100/200 GB；每档 8 个源文件。5 GB 档只用于代码改动后的功能/趋势预检，不纳入正式基线。后续只做最小追加：25 GB 档的 4+2、8+2，以及必要时 NVMe/并发扩展。400 GB、8+6、m>6 暂不执行。
 > 目标：为 `shard ec`、`arcset validate`、`shard recover` 的流式实现建立可重复基线；确定生成、校验、恢复的 CPU 并发、峰值内存和 I/O；为代码优化、机械盘 RAID/NVMe、不同内存/核数、单节点多实例和 k+m 选型提供依据；最终提高 EC 相关操作吞吐。
-> 数据面分块 I/O、SHA 生命周期、设备自适应和 `shardio` 设计见 [shard-io.md](shard-io.md)。
+> 数据面分块 I/O、SHA 生命周期、设备自适应和 `shardio` 设计见 [local-io.md](local-io.md)；validate/recover/pack/unpack/copy 的后续实验见 [benchmark.md](benchmark.md)。
 
 ## 1. 目的与范围
 
@@ -594,6 +594,54 @@ rchar_gb,wchar_gb,read_bytes_gb,write_bytes_gb,read_mbps,write_mbps,status,notes
 - stream 默认并发相对 1 核只快约 4%，说明 EC 输出 SHA 仍是串行瓶颈；默认 24 核没有带来线性收益。
 - dcu 的 Xeon E5-2620 v2 不支持 SHA-NI/AVX2；按生成差值折算，写时 SHA-256 约 70MB/s，是当前主要瓶颈。
 - 因此 5GB 可作为后续改动的快速回归；正式参数结论仍以 25GB 为准。
+- P1 并行 hash 的目标、P1a/P1b 方案和验收标准见 [local-io.md 5.4](local-io.md#54-哈希并行)。
+
+### 8.0.1 P1a 并行 hash 5GB 实测（2026-12-05，dcu）
+
+同一 5GB 数据、8+4、机械盘 RAID；仅替换 `EncodeStripeStreamingHashed` 为 P1a 并行输出写+hash 路径。
+
+| 模式 | 操作 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读(MB/s) | 写(MB/s) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| P1a | gen | 1 | 526.6 | 73.7 | 114.2 | 75.2 | 37.9 |
+| P1a | gen | 默认 | 299.2 | 161.3 | 130.7 | 132.2 | 66.3 |
+| P1a | validate | 1 | 642.2 | 90.4 | 290.0 | 92.6 | 0.0 |
+| P1a | validate | 默认 | 475.3 | 100.0 | 311.6 | 125.1 | 0.0 |
+| P1a | recover | 1 | 312.1 | 50.7 | 212.3 | 174.5 | 15.9 |
+| P1a | recover | 默认 | 302.6 | 62.1 | 253.1 | 179.7 | 16.4 |
+
+> 说明：默认 gen 的原始 `results.csv` 中 CPU/rchar 为 0，是因为容器退出时产生了一条全零采样，聚合时被当成最后一条；该值已按 `samples-gen-default.csv` 的首尾非零样本重算，`run-case.sh` 已修复该聚合问题。
+
+P1a 结论：
+
+- 默认 gen 从旧 stream 的 541.7s 降到 **299.2s**，降低 **44.8%**；相对 legacy 257.5s 只慢 **16.2%**。
+- 1 核 gen 为 526.6s，与旧 stream 的 563.2s 基本持平；P1a 不改变 1 核的串行 SHA 限制。
+- 默认 gen CPU 从旧 stream 的 82.5% 升到 **161.3%**，说明 4 个 EC 输出 hash 已经实际并行。
+- 峰值 RSS 130.7MiB，低于 legacy 242.9MiB。
+- validate/recover 与旧 stream 基本一致；恢复 SHA 仍与 manifest 一致。
+- P1a 已达到 300–340s 的目标，**P1b 暂不触发**。
+
+### 8.0.2 P1a 25GB 实测（2026-12-05，dcu）
+
+与 5GB 相同的 8+4、机械盘 RAID、preload 准备；25GB 档完整跑完，6 项全部 `ok`，最终 validate `ok`，恢复 SHA `3cfceba61754a3eda9f713c1abf400de8beca5009cc5ef789549f72c7053e35a` 与 manifest 一致。
+
+| 模式 | 操作 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读(MB/s) | 写(MB/s) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| P1a | gen | 1 | 2623.0 | 74.0 | 114.1 | 75.6 | 38.1 |
+| P1a | gen | 默认 | **1485.3** | 166.4 | 132.8 | 133.5 | 67.3 |
+| P1a | validate | 1 | 3084.7 | 92.1 | 289.7 | 106.0 | 0.0 |
+| P1a | validate | 默认 | 2270.0 | 106.0 | 303.4 | 137.1 | 0.0 |
+| P1a | recover | 1 | 1561.8 | 51.8 | 214.3 | 174.9 | 16.0 |
+| P1a | recover | 默认 | 1522.8 | 61.4 | 228.1 | 179.4 | 16.4 |
+
+25GB 结论：
+
+- 默认 gen 从旧 stream 的 2724.5s 降到 **1485.3s**，降低 **45.5%**；相对 legacy 1327.4s 只慢 **11.9%**。
+- 5GB P1a 默认 gen 299.2s，按 5 倍折算约 1496s；25GB 实际 1485.3s，线性扩展良好。
+- 1 核 gen 2623.0s，比旧 stream 2826.3s 略低，属于同一串行路径的波动。
+- 默认 CPU 166.4%，说明多输出 hash 并行；RSS 132.8MiB，低于 legacy。
+- validate 仍包含 DATA 重复读，2270.0s；后续单独做去重读。
+- recover 1561.8/1522.8s，默认并发相对 1 核提升有限，符合单输出 I/O bound 判断。
+- P1a 25GB 达标，**P1b 暂不触发**。
 
 ### 8.1 生成 `shard ec`
 

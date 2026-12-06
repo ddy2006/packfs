@@ -41,6 +41,7 @@ CLEANUP=0
 DROP_CACHES="${PACKFS_EC_DROP_CACHES:-1}"
 IO_MODE="${PACKFS_EC_IO_MODE:-stream}"
 PRELOAD="${PACKFS_EC_PRELOAD:-auto}"
+VALIDATE_CHUNK="${PACKFS_EC_VALIDATE_CHUNK:-8MiB}"
 RUN_ID=""
 RUN_LOGS=""
 CASE=""
@@ -77,6 +78,7 @@ usage_run() {
   --io-mode       数据面实现：stream（默认）或 legacy
   --preload       5/25/50/100GB 用硬链接 + shard preload 准备 DATA shard
   --no-preload    强制使用 shard pack（200GB 默认）
+  --validate-chunk-size  validate 的 EC chunk size（默认 8MiB）
 
 每档会使用独立的 PostgreSQL 数据库，例如 25GB 使用 packfs_ec_s25。
 EOF
@@ -148,9 +150,15 @@ monitor_container() {
         pid=$(docker inspect -f '{{.State.Pid}}' "$cid" 2>/dev/null || printf '0')
         if [ "${pid:-0}" -gt 0 ] && [ -r "/proc/$pid/status" ]; then
             read -r rss utime stime rchar wchar rbytes wbytes < <(proc_snapshot "$pid")
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-                "$(date +%s)" "$pid" "$rss" "$utime" "$stime" \
-                "$rchar" "$wchar" "$rbytes" "$wbytes" >> "$out"
+            # The container's task may become a zombie at shutdown and expose
+            # an all-zero snapshot; do not let that become the final sample.
+            if [ "${utime:-0}" -ne 0 ] || [ "${stime:-0}" -ne 0 ] || \
+                [ "${rchar:-0}" -ne 0 ] || [ "${wchar:-0}" -ne 0 ] || \
+                [ "${rbytes:-0}" -ne 0 ] || [ "${wbytes:-0}" -ne 0 ]; then
+                printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+                    "$(date +%s)" "$pid" "$rss" "$utime" "$stime" \
+                    "$rchar" "$wchar" "$rbytes" "$wbytes" >> "$out"
+            fi
         fi
         running=$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || printf 'false')
         [ "$running" = "true" ] || break
@@ -292,8 +300,8 @@ run_measured() {
     local peak_rss=0 first="" last=""
     if [ -s "$samples" ]; then
         peak_rss=$(awk -F, 'NR>1 && $3>m {m=$3} END{print m+0}' "$samples")
-        first=$(awk -F, 'NR==2 {print; exit}' "$samples")
-        last=$(awk -F, 'NR>1 {row=$0} END{if (row!="") print row}' "$samples")
+        first=$(awk -F, 'NR>1 && ($4+$5+$6+$7+$8+$9)>0 {print; exit}' "$samples")
+        last=$(awk -F, 'NR>1 && ($4+$5+$6+$7+$8+$9)>0 {row=$0} END{if (row!="") print row}' "$samples")
     fi
 
     local f_utime=0 f_stime=0 f_rchar=0 f_wchar=0 f_rbytes=0 f_wbytes=0
@@ -596,6 +604,15 @@ run_case_main() {
                 IO_MODE="$2"
                 shift 2
                 ;;
+            --validate-chunk-size=*)
+                VALIDATE_CHUNK="${1#--validate-chunk-size=}"
+                shift
+                ;;
+            --validate-chunk-size)
+                [ "$#" -ge 2 ] || die "--validate-chunk-size 需要参数"
+                VALIDATE_CHUNK="$2"
+                shift 2
+                ;;
             5|25|50|100|200)
                 [ -z "$SIZE_GB" ] || die "只能指定一个档位"
                 SIZE_GB="$1"
@@ -718,14 +735,17 @@ run_case_main() {
         > "$RUN_LOGS/import-ec.json" \
         2> "$RUN_LOGS/import-ec.err"
 
-    run_measured validate 1 "" -- arcset validate --id="$ARCSET_ID" --stage=all
-    run_measured validate default "" -- arcset validate --id="$ARCSET_ID" --stage=all
+    run_measured validate 1 "" -- arcset validate --id="$ARCSET_ID" --stage=all \
+        --ec-chunk-size="$VALIDATE_CHUNK"
+    run_measured validate default "" -- arcset validate --id="$ARCSET_ID" --stage=all \
+        --ec-chunk-size="$VALIDATE_CHUNK"
 
     recover_once 1 "$META/recover-1core"
     recover_once default "$META/recover-default"
 
     log "最终校验"
     run_cli "" arcset validate --id="$ARCSET_ID" --stage=all \
+        --ec-chunk-size="$VALIDATE_CHUNK" \
         > "$RUN_LOGS/validate-final.json" \
         2> "$RUN_LOGS/validate-final.err"
 

@@ -57,7 +57,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `internal/` | 领域模型 + Store + 业务逻辑 | `internal/CLAUDE.md` |
 | `cmd/cli/` | CLI 适配层 + cobra 命令 | `cmd/cli/README.md`、`cmd/cli/CLAUDE.md` |
 | `cmd/webui/` | 独立 WebUI 二进制、REST handler、前端资源 | `cmd/webui/README.md` |
-| `docs/` | 设计文档 | `docs/design.md`、`docs/design/` |
+| `docs/` | 文档入口、系统设计、数据面 I/O | `docs/README.md`、`docs/design/`、`docs/data-plane/` |
 | `internal/fuse/` | 只读 FUSE 文件系统（hanwen/go-fuse/v2） | 本文件 |
 | `internal/simulate/` | 仿真数据生成（crypto/rand） | 本文件 |
 | `cmd/cli/fs/` | `packfs fs mount` 命令 | 本文件 |

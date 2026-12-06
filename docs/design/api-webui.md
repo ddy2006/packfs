@@ -18,12 +18,21 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - Docker 镜像与 compose 见 `build/webui/`、`build/compose.yaml`；镜像同时包含 `packfs` 和 `packfs-webui`。容器内外必须用相同绝对路径挂载 dataset/shard/job 目录。
 - 容器内的 `/api/fs/mounts` 只反映容器挂载命名空间，不反映宿主机 FUSE 挂载。
 
+### 架构
+
+```text
+浏览器 ── HTTP ──> packfs-webui
+                    ├─ /api/*  → REST handler (cmd/webui/handler/)
+                    └─ /*      → 内嵌静态文件 (//go:embed all:frontend)
+```
+
 ## 1. 职责边界
 
 - **API 负责**：dataset/arcset 元数据导入、副本登记、mark-built、validate、export，只读列表/详情/布局/fsck，以及预定义的串行 workflow job。
 - **API 不负责**：FUSE 挂载/卸载、并行/分布式调度、失败续跑。job 的数据面步骤调用 `packfs` CLI，但只接受预定义 job 类型，不提供任意命令代理。
 - `mark-built`、`validate`、`fsck` 和 job 数据面步骤会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
 - 导入、append、validate 等重复调用不产生重复行；`POST /api/datasets` 和 `POST /api/arcsets` 是创建操作，不是幂等。
+- WebUI 与 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / export 逻辑；WebUI 只调用元数据面操作，`shard pack` / `shard ec` / `shard copy` 等数据面命令由 job/worker 执行，挂载/卸载仍由 CLI 触发。
 
 ## 2. 约定
 
@@ -105,6 +114,14 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - Filesystem 展示挂载列表和 fsck；挂载/卸载只展示 CLI 命令。挂载列表是 `packfs-webui` 进程所在环境的本地视图；容器内只显示容器命名空间，宿主 FUSE 挂载需在宿主机用 CLI 查看。
 - 不展示介质/磁带状态；job 日志只反映当前进程内的执行。
 - 页面风格和紧凑表格参考 `go-scalebox/cmd/webui`。
+
+### 前端实现
+
+- 纯 HTML/CSS/JS，无前端框架，静态资源通过 `//go:embed all:frontend` 嵌入 `packfs-webui`。
+- 页面顶部展示工作流管道：源目录 → Dataset → Shard → Arcset → EC → 移交下游存储。
+- EC Layout 用 DATA/EC/PAD 方块展示条带布局与丢失/恢复状态；编码和恢复仍由用户复制 CLI 命令执行。
+- 每个操作旁提供对应 `packfs` 命令栏，可一键复制；界面只展示，不直接执行任意命令。
+- Filesystem 页签展示当前进程可见的挂载列表和 fsck 结果，不提供挂载/卸载按钮。
 
 ## 5. 尚未实现
 

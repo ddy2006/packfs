@@ -1,8 +1,8 @@
 # 百 GB 级 Shard 数据面 I/O 与 SHA 设计
 
-> 状态：P0 代码完成，待 dcu 实测验证；后续章节是未来扩展参考。
+> 状态：P0 代码完成，5GB 预检通过；P1a 并行 hash 已实现并通过 5GB 实测；P1b 暂不触发；后续章节是未来扩展参考。
 > 范围：`shard pack`、`shard preload`、`shard ec`、`shard recover`、`arcset validate` 的共享数据面 I/O；对象是 100 GB 级 shard。
-> 关联：[ec-streaming.md](ec-streaming.md)、[ec-shard-benchmark.md](ec-shard-benchmark.md)、[shard-location.md](shard-location.md)。
+> 关联：[../design/ec-streaming.md](../design/ec-streaming.md)、[ec-benchmark.md](ec-benchmark.md)、[benchmark.md](benchmark.md)、[../design/shard-location.md](../design/shard-location.md)。
 > 原则：**元数据面记录，数据面计算；分块流式，不整文件入内存；当前只做单节点最小闭环，不提前引入分布式/自适应复杂度。**
 
 ## 0. 当前最小实现范围
@@ -97,7 +97,7 @@ PACKFS_SHARDIO_MODE=stream|legacy
 - `unpack` 的 shard 压缩：没有随机访问能力；`stream` 模式先流式解压到临时文件，再按 segment 写输出；临时文件不放在 tmpfs，失败时删除。
 - `unpack` 的 tar/iso 暂保持传统实现；tar 可后续流式化，ISO 继续作为已知限制。
 - `copy` 使用 `AtomicWriter`：`.tmp` + 写时 SHA + `fsync` + `rename`；SHA 不一致不发布。
-- FUSE 的未压缩随机读不能套 8 MiB 顺序 chunk；后续单独提供 `ReaderAt`/句柄缓存。segment 压缩不能在 mount 读路径一次分配整个 segment；shard 级压缩的 100 GB mount 暂不纳入 `stream` 路径。详细目标设计见 [fuse.md 5.4](fuse.md#54-百-gb-级随机读与压缩路径后续实现)。
+- FUSE 的未压缩随机读不能套 8 MiB 顺序 chunk；后续单独提供 `ReaderAt`/句柄缓存。segment 压缩不能在 mount 读路径一次分配整个 segment；shard 级压缩的 100 GB mount 暂不纳入 `stream` 路径。详细目标设计见 [../design/fuse.md 5.4](../design/fuse.md#54-百-gb-级随机读与压缩路径后续实现)。
 - `--io-mode=legacy` 保留旧的整 shard `os.ReadFile` 实现，仅用于基线对比；默认 `stream` 不允许整 shard 入内存。
 
 ## 1. 问题
@@ -313,10 +313,88 @@ shard copy:
 
 ### 5.4 哈希并行
 
-- 单个 shard 的 SHA-256 是串行哈希链，不能把一个文件拆成多段并行计算。
-- `shard ec` 的 m 个 EC 输出可以并行 hash；8+4 是 4 个 hasher，4+2 是 2 个。P0 先把 hash 放在写路径上，是否并行由实测决定。
-- `shard preload` 的多个独立 shard 可以并行 hash，但要限制总内存和读并发。
-- `shard pack`/`recover` 单输出场景只能让 hash 与 I/O 重叠；如果 hash 慢于磁盘，需要单独 hasher goroutine 和有界队列。
+单个 shard 的 SHA-256 是串行哈希链，不能把一个文件拆成多段并行计算。可并行的维度是**多个输出 shard**：
+
+- `shard ec`：m 个 EC 输出各有独立 hasher；8+4 为 4 个，4+2 为 2 个。
+- `shard preload`：多个独立 shard 可并行 hash，但必须限制总内存和读并发。
+- `shard pack` / `shard recover` 单输出：只能让 hash 与 I/O 重叠；若 hash 慢于磁盘，再引入独立 hasher goroutine 和有界队列。
+
+5GB 预检结果（详见 [ec-benchmark.md 8.0](ec-benchmark.md#80-5gb-预检2026-12-05dcu)）：
+
+- stream EC 生成默认 541.7s，legacy 257.5s，慢 2.10x；1 核为 563.2s 对 289.4s，慢 1.95x。
+- 两种模式的 EC 输出约 19.9GB；按额外 wall 时间折算，写时 SHA-256 约 70MB/s。
+- stream 默认 24 核相对 1 核只快约 4%，说明当前 4 个 EC 输出的 SHA 实际串行执行。
+- dcu 的 Xeon E5-2620 v2 不支持 SHA-NI/AVX2；单线程 SHA-256 约 70MB/s，和上述差值一致。
+- validate 仍走旧路径，两模式基本一致；recover 只写 1 个输出，慢 4%–7%。
+
+#### 5.4.1 P1 目标
+
+- 默认并发下把 5GB `stream` gen 从约 542s 降到 **300–340s**；P1a 若不足，再做 P1b 到 260–300s。
+- 输出字节、EC SHA、恢复 SHA 与 legacy 一致。
+- 保持 `.tmp + fsync + rename`；任一输出失败不发布。
+- 内存不高于 legacy；P1a 保持当前约 130MiB，P1b 预计约 165MiB。
+- `GOMAXPROCS=1` 时走串行路径，不退化。
+- 不改 CLI 参数、不改 RS 编码、不改 validate。
+
+#### 5.4.2 P1a：m 个输出并行写 + hash（先做）
+
+保持 `EncodeStripeStreamingHashed` 签名不变，内部改为“一个输出一个 worker”：
+
+```text
+main:
+  read k DATA chunks
+  enc.Encode(bufs)
+  dispatch EC[0..m-1] chunks
+  wait for this chunk
+
+worker i:
+  AtomicWriter[i].Write(chunk)   // 写文件并更新该输出的 SHA-256
+```
+
+约束：
+
+- 每个 worker 独占一个 `AtomicWriter`；同一个 writer 不会并发写，不需要加锁。`AtomicWriter.Write` 内部已经同时完成写文件和 SHA-256，不能再额外调用一次 `HashWriter.Write`。
+- `GOMAXPROCS > 1` 时启动 m 个 worker；`GOMAXPROCS == 1` 或 `m == 1` 时走当前串行路径。m 最大 6，不需要通用线程池。
+- P1a 每 chunk 等所有 worker 完成后再读下一个 chunk；使用现有 `(k+m) × chunk` buffer，不增加 EC 输出 buffer。
+- worker 出错时不能提前退出，否则 main 可能阻塞在发送；worker 应记录首个错误并继续排空 jobs，且每个 job 都必须发出完成信号（即使失败），否则 barrier 会死锁。main 在 barrier 处检查错误，停止后续 chunk。
+- 全部 chunk 完成后关闭 jobs；worker 执行 `SyncClose`；main 收集 SHA、检查错误，再统一 `Commit`。错误路径统一 `Abort`，不发布部分输出。
+- 有期望 SHA 的路径（recover）仍要在 `Commit` 前全部比较通过；P1 不改变该语义。
+
+预期：5GB 默认 gen 约为 `legacy 257.5s + 单输出 hash 约 71s ≈ 330s`，比当前 542s 降低约 39%；1 核不变。P1a 仍可能比 legacy 慢约 25%–30%，这是串行读/编码与 hash 未重叠的部分。
+
+2026-12-05 5GB 实测：P1a 默认 gen **299.2s**（旧 stream 541.7s，legacy 257.5s），默认 CPU **161.3%**，RSS 130.7MiB；1 核 gen 526.6s。25GB 实测默认 gen **1485.3s**（旧 stream 2724.5s，legacy 1327.4s），相对 legacy 慢 11.9%；5GB 按 5 倍折算 1496s，线性扩展良好。P1a 已达成目标，P1b 暂不触发。详见 [ec-benchmark.md 8.0.1/8.0.2](ec-benchmark.md#801-p1a-并行-hash-5gb-实测2026-12-05dcu)。
+
+#### 5.4.3 P1b：一 chunk 读/编码与 hash 重叠（条件触发）
+
+只有 P1a 实测仍高于 340s，或相对 legacy 慢超过 30% 时才做：
+
+```text
+main:     read/encode chunk N+1
+workers:  write/hash chunk N
+```
+
+- 需要两组 EC 输出 buffer：主 goroutine 编码下一 chunk 时，上一 chunk 的 m 个输出仍在 worker 中。
+- 每个输出组维护完成计数；m 个 worker 全部完成后，该组才回到 free set。
+- 内存从 `(k+m) × 8MiB` 增至 `(k+2m) × 8MiB`；m=4 时约增加 32MiB，预计 RSS 约 165MiB，仍低于 legacy 的 243MiB。
+- 主 goroutine 只在没有空闲输出 buffer 时等待，不设无限队列；队列深度固定为 1。
+- 1 核仍走串行路径；P1b 只对多核默认并发有意义。
+
+#### 5.4.4 风险与不采用的方案
+
+- **HDD 并发写风险**：P1a 会让 m 个 EC 输出同时写，而 legacy 是每 chunk 顺序写 4 个文件。若实测读带宽明显下降，先测 worker 数 2–3 或写串行化；不直接引入 io_uring。
+- **不采用“生成完再读文件算 SHA”**：会把 EC 输出再读一遍，100GB 级操作 I/O 翻倍，也违背写时 SHA。
+- **不采用“把一个文件拆成多段并行 hash”**：SHA-256 是串行链，分段结果不能直接拼接。
+- **暂不引入通用 `shardio` 并行 writer 抽象**：P1 只服务 `shard ec`；等 recover `target=all` 或多输出 pack 出现明确需求再抽象。
+- **暂不换 SHA 实现**：先解决并行度；本机无 SHA-NI/AVX2，换库收益需单独实测。
+
+#### 5.4.5 验收
+
+- 单元测试：现有 `TestEncodeStripeStreamingHashedMatchesLegacy` 在 `GOMAXPROCS=1` 和默认下都通过；增加 k=8/m=4 的小数据用例，覆盖非整 chunk 和长短不一的数据文件。
+- `go test -race ./internal/ec ./internal/shardio`。
+- 5GB：stream gen 默认进入 300–340s；1 核不慢于当前 563s 的 2%；RSS 不超过 legacy；恢复 SHA 与 manifest 一致。
+- 记录 P1a 的 CPU%（应明显超过 100%，证明多个 hasher 在并行）、读/写带宽和峰值 RSS；若 CPU 没有上升，说明 worker 没有真正并行，先查调度或 GOMAXPROCS。
+- 25GB：5GB 达标后再跑；P1a 预期从 2724.5s 降到约 1670s，P1b 接近 1350–1450s。
+- 若 P1a 未达到目标，先记录实际瓶颈（CPU、读带宽、写带宽）再决定 P1b 或其他调整，不直接堆并发。
 
 ## 6. 设备探测与默认 profile（后续目标，当前固定 8 MiB/同步 I/O）
 

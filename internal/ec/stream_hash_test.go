@@ -6,17 +6,52 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestEncodeStripeStreamingHashedMatchesLegacy(t *testing.T) {
+	cases := []struct {
+		name  string
+		k, m  int
+		sizes []int
+	}{
+		{
+			name: "k4m2", k: 4, m: 2,
+			sizes: []int{2<<20 + 17, 1 << 20, 1<<20 + 5, 3<<20 + 3},
+		},
+		{
+			name: "k8m4", k: 8, m: 4,
+			sizes: []int{
+				2<<20 + 17, 1 << 20, 1<<20 + 5, 3<<20 + 3,
+				2 << 20, 1<<20 + 1, 2<<20 + 9, 3 << 20,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runEncodeHashedMatchesLegacy(t, tc.k, tc.m, tc.sizes)
+		})
+	}
+}
+
+func TestEncodeStripeStreamingHashedSerialMatchesLegacy(t *testing.T) {
+	old := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(old)
+	runEncodeHashedMatchesLegacy(t, 4, 2,
+		[]int{2<<20 + 17, 1 << 20, 1<<20 + 5, 3<<20 + 3})
+}
+
+func runEncodeHashedMatchesLegacy(t *testing.T, k, m int, sizes []int) {
+	t.Helper()
+	if len(sizes) != k {
+		t.Fatalf("sizes=%d want k=%d", len(sizes), k)
+	}
 	dir := t.TempDir()
-	k, m := 4, 2
-	sizes := []int{2<<20 + 17, 1 << 20, 1<<20 + 5, 3<<20 + 3}
 	chunk := MinChunkSize
 	dataPaths := make([]string, k)
 	for i := 0; i < k; i++ {
-		dataPaths[i] = filepath.Join(dir, "d"+string(rune('0'+i)))
+		dataPaths[i] = filepath.Join(dir, fmt.Sprintf("d%d", i))
 		writePattern(t, dataPaths[i], sizes[i], byte(i+1))
 	}
 	legacyDir := filepath.Join(dir, "legacy")
@@ -30,8 +65,8 @@ func TestEncodeStripeStreamingHashedMatchesLegacy(t *testing.T) {
 	legacyPaths := make([]string, m)
 	streamPaths := make([]string, m)
 	for i := 0; i < m; i++ {
-		legacyPaths[i] = filepath.Join(legacyDir, "e"+string(rune('0'+i)))
-		streamPaths[i] = filepath.Join(streamDir, "e"+string(rune('0'+i)))
+		legacyPaths[i] = filepath.Join(legacyDir, fmt.Sprintf("e%d", i))
+		streamPaths[i] = filepath.Join(streamDir, fmt.Sprintf("e%d", i))
 	}
 	intSizes := make([]int64, k)
 	for i, n := range sizes {

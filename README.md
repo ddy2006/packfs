@@ -58,7 +58,13 @@ packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
 
 | 文档 | 内容 |
 |------|------|
-| `docs/design/README.md` | 概要设计、实现状态、已确认方向 |
+| `docs/README.md` | 文档总入口、分层与维护约定 |
+| `docs/design/README.md` | 系统架构与设计索引、实现状态、已确认方向 |
+| `docs/design/overview.md` | 系统概览、领域模型、核心流程 |
+| `docs/data-plane/README.md` | 数据面 I/O、性能、执行模型与基准 |
+| `docs/data-plane/workloads.md` | preload/gen/validate/recover 的字节、流数、缓存与 CPU 模型 |
+| `docs/data-plane/execution.md` | 执行流水线、I/O 与计算重叠、并发与背压 |
+| `docs/data-plane/profiles.md` | HDD RAID、HDD JBOD、NVMe 的 profile 与操作选择 |
 | `docs/design/storage-architecture.md` | dataset SQLite + PostgreSQL |
 | `docs/design/shard-location.md` | 目录、副本、定位与增量构建（目标模型） |
 | `docs/design/commands-db.md` | 命令、DB 字段与实现顺序 |

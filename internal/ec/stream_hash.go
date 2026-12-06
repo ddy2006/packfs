@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"sync"
 
 	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/klauspost/reedsolomon"
@@ -11,6 +13,7 @@ import (
 
 // EncodeStripeStreamingHashed encodes k DATA files into m EC files with
 // reusable chunk buffers and computes each EC file's SHA-256 on the write path.
+// On multi-core runs, the m EC outputs are written and hashed concurrently.
 func EncodeStripeStreamingHashed(dataPaths []string, dataSizes []int64, ecPaths []string,
 	k, m, chunkSize int) (int64, []string, error) {
 	if m <= 0 {
@@ -85,34 +88,24 @@ func EncodeStripeStreamingHashed(dataPaths []string, dataSizes []int64, ecPaths 
 		}
 	}()
 
-	for off := int64(0); off < padded; off += int64(chunkSize) {
-		n := int64(chunkSize)
-		if padded-off < n {
-			n = padded - off
+	if m > 1 && runtime.GOMAXPROCS(0) > 1 {
+		if err := encodeChunksParallel(dataFiles, dataSizes, dataPaths, outs, k, m,
+			chunkSize, padded, enc, bufs); err != nil {
+			return 0, nil, err
 		}
-		for i := 0; i < k; i++ {
-			buf := bufs[i][:n]
-			clear(buf)
-			if f := dataFiles[i]; f != nil && off < dataSizes[i] {
-				want := n
-				if dataSizes[i]-off < want {
-					want = dataSizes[i] - off
-				}
-				if _, err := f.ReadAt(buf[:want], off); err != nil && err != io.EOF {
-					return 0, nil, fmt.Errorf("read data shard %q: %w", dataPaths[i], err)
-				}
+	} else {
+		for off := int64(0); off < padded; off += int64(chunkSize) {
+			n := int64(chunkSize)
+			if padded-off < n {
+				n = padded - off
 			}
-			bufs[i] = buf
-		}
-		for i := 0; i < m; i++ {
-			bufs[k+i] = bufs[k+i][:n]
-		}
-		if err := enc.Encode(bufs); err != nil {
-			return 0, nil, fmt.Errorf("encode chunk at %d: %w", off, err)
-		}
-		for i := 0; i < m; i++ {
-			if _, err := outs[i].Write(bufs[k+i][:n]); err != nil {
-				return 0, nil, fmt.Errorf("write EC temp: %w", err)
+			if err := readEncodeChunk(dataFiles, dataSizes, dataPaths, bufs, k, m, off, n, enc); err != nil {
+				return 0, nil, err
+			}
+			for i := 0; i < m; i++ {
+				if _, err := outs[i].Write(bufs[k+i][:n]); err != nil {
+					return 0, nil, fmt.Errorf("write EC temp: %w", err)
+				}
 			}
 		}
 	}
@@ -130,6 +123,119 @@ func EncodeStripeStreamingHashed(dataPaths []string, dataSizes []int64, ecPaths 
 		}
 	}
 	return padded, sums, nil
+}
+
+type ecHashJob struct {
+	buf []byte
+}
+
+type ecHashWorker struct {
+	idx  int
+	out  *shardio.AtomicWriter
+	jobs chan ecHashJob
+	err  error
+}
+
+func (w *ecHashWorker) run(jobWG, workerWG *sync.WaitGroup) {
+	defer workerWG.Done()
+	for job := range w.jobs {
+		if w.err == nil {
+			if _, err := w.out.Write(job.buf); err != nil {
+				w.err = fmt.Errorf("write EC output %d: %w", w.idx, err)
+			}
+		}
+		jobWG.Done()
+	}
+	if w.err == nil {
+		if err := w.out.SyncClose(); err != nil {
+			w.err = fmt.Errorf("sync EC output %d: %w", w.idx, err)
+		}
+	}
+}
+
+func encodeChunksParallel(dataFiles []*os.File, dataSizes []int64, dataPaths []string,
+	outs []*shardio.AtomicWriter, k, m, chunkSize int, padded int64,
+	enc reedsolomon.Encoder, bufs [][]byte) error {
+	workers := make([]*ecHashWorker, m)
+	for i := range workers {
+		workers[i] = &ecHashWorker{
+			idx:  i,
+			out:  outs[i],
+			jobs: make(chan ecHashJob),
+		}
+	}
+
+	var jobWG, workerWG sync.WaitGroup
+	for _, w := range workers {
+		workerWG.Add(1)
+		go w.run(&jobWG, &workerWG)
+	}
+
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		for _, w := range workers {
+			close(w.jobs)
+		}
+		workerWG.Wait()
+	}
+	defer stop()
+
+	for off := int64(0); off < padded; off += int64(chunkSize) {
+		n := int64(chunkSize)
+		if padded-off < n {
+			n = padded - off
+		}
+		if err := readEncodeChunk(dataFiles, dataSizes, dataPaths, bufs, k, m, off, n, enc); err != nil {
+			return err
+		}
+		jobWG.Add(m)
+		for i := 0; i < m; i++ {
+			workers[i].jobs <- ecHashJob{buf: bufs[k+i][:n]}
+		}
+		jobWG.Wait()
+		for _, w := range workers {
+			if w.err != nil {
+				return w.err
+			}
+		}
+	}
+
+	stop()
+	for _, w := range workers {
+		if w.err != nil {
+			return w.err
+		}
+	}
+	return nil
+}
+
+func readEncodeChunk(dataFiles []*os.File, dataSizes []int64, dataPaths []string,
+	bufs [][]byte, k, m int, off, n int64, enc reedsolomon.Encoder) error {
+	for i := 0; i < k; i++ {
+		buf := bufs[i][:n]
+		clear(buf)
+		if f := dataFiles[i]; f != nil && off < dataSizes[i] {
+			want := n
+			if dataSizes[i]-off < want {
+				want = dataSizes[i] - off
+			}
+			if _, err := f.ReadAt(buf[:want], off); err != nil && err != io.EOF {
+				return fmt.Errorf("read data shard %q: %w", dataPaths[i], err)
+			}
+		}
+		bufs[i] = buf
+	}
+	for i := 0; i < m; i++ {
+		bufs[k+i] = bufs[k+i][:n]
+	}
+	if err := enc.Encode(bufs); err != nil {
+		return fmt.Errorf("encode chunk at %d: %w", off, err)
+	}
+	return nil
 }
 
 // ReconstructStripeStreamingHashed rebuilds missing shards with reusable

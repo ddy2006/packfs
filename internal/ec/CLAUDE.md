@@ -14,6 +14,7 @@ Reed-Solomon 纠删码的流式编码、恢复和校验。k 为数据块数，m 
 | `EncodeStripeStreaming` | 旧编码路径，按 chunk 从 k 个 DATA 文件生成 m 个 EC 文件 |
 | `EncodeStripeStreamingHashed` | 新编码路径，复用 buffer 并在写时计算每个 EC SHA |
 | `VerifyStripeStreaming` | 按 chunk 校验条带 |
+| `VerifyStripeStreamingHashed` | 同一次读取中校验条带并计算 DATA SHA-256，供 validate 去重读使用 |
 | `ReconstructStripeStreaming` | 旧重建路径，按 chunk 重建缺失 DATA/EC |
 | `ReconstructStripeStreamingHashed` | 新重建路径，写时 SHA，期望值一致后才发布 |
 | `ValidateChunkSize` | 校验 chunk 大小，默认 8MiB |

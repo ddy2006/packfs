@@ -57,7 +57,8 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 - `t_shard.logical_path` 为 dataset 规范相对路径，通常为 `<shard_name>`。
 - `t_shard_replica` 记录 shard 打包后所在的 `global`/`node` 位置；交接后只作历史快照。
-- `t_dataset.metadata.shard_root` 记录 DATA shard 所在目录；未设置时使用 `<dataset_dir>/shard/`。
+- `t_dataset.metadata` 记录 `num_files`、`total_bytes`、`format`、`compress`、`shard_max_bytes`（0=不限制）、`shard_root`、`shard_count`、`shard_sort_regex` / `shard_sort_index`。
+- `t_file.metadata` 记录 `file_mode`、`ctime`、`mtime`；`t_segment` 字段为 `offset`、`size`、`csize`、`shard`、`file`、`file_offset`、`file_size`。
 - 冻结通过文件权限与只读连接实现；`status` 保持 `built`，不新增 frozen 状态。
 - 冻结后不再写入 dataset SQLite。
 
@@ -86,6 +87,8 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 说明：
 
 - PG 不保存 `t_file` / `t_segment`。
+- `t_arcset.metadata` 记录 `create_time`、`ec`、`group_count`、`layout`、`partition_width`、`seq_width`、`partition_capacity`、`data_capacity` / `raw_capacity`、`shard_max_bytes`、`total_bytes` / `shard_count` / `sum_bytes` / `net_bytes`。
+- `t_shard.metadata` 记录 `padded_size`、`original_size`、`data_bytes`；DATA 的 `original_size` / `padded_size` 供 EC 编码、恢复和 PAD 使用。
 - DATA shard 的 `file_size` / `sha256` 是从 dataset SQLite 复制的快照，供 manifest、容量汇总和下游校验。
 - `missing` / `corrupt` 由 validate 结果和 arcset `health` 表达。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合；PAD 为 0。
