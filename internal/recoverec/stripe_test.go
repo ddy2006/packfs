@@ -59,7 +59,7 @@ func TestRunStripeRecoversCorruptDATA(t *testing.T) {
 	if _, err := builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: arcID}); err != nil {
 		t.Fatal(err)
 	}
-	padRes, err := ecbuild.Pad(ctx, pool, ecbuild.Options{ArcsetID: arcID})
+	padRes, err := ecbuild.Pad(ctx, pool, ecbuild.Options{ArcsetID: arcID, Group: 0, Stripe: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +67,10 @@ func TestRunStripeRecoversCorruptDATA(t *testing.T) {
 	if err := shardmeta.WriteArcset(padDir, padRes.Shards, padRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := arcsetops.ImportEC(ctx, pool, arcID, padDir); err != nil {
+	if _, err := arcsetops.ImportParity(ctx, pool, arcID, padDir); err != nil {
 		t.Fatal(err)
 	}
-	ecRes, err := ecbuild.EC(ctx, pool, ecbuild.Options{ArcsetID: arcID})
+	ecRes, err := ecbuild.EC(ctx, pool, ecbuild.Options{ArcsetID: arcID, Group: 0, Stripe: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestRunStripeRecoversCorruptDATA(t *testing.T) {
 	if err := shardmeta.WriteArcset(ecDir, ecRes.Shards, ecRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := arcsetops.ImportEC(ctx, pool, arcID, ecDir); err != nil {
+	if _, err := arcsetops.ImportParity(ctx, pool, arcID, ecDir); err != nil {
 		t.Fatal(err)
 	}
 

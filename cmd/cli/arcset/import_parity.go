@@ -11,9 +11,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func importECCmd() *cobra.Command {
+func importParityCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "import-ec",
+		Use:   "import-parity",
 		Short: "Import EC/PAD metadata into an arcset",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, _ := cmd.Flags().GetInt64("id")
@@ -30,7 +30,7 @@ func importECCmd() *cobra.Command {
 				return errors.WrapE(err, "open postgres")
 			}
 			defer pool.Close()
-			n, err := arcsetops.ImportEC(ctx, pool, id, metadataDir)
+			n, err := arcsetops.ImportParity(ctx, pool, id, metadataDir)
 			if err != nil {
 				return err
 			}

@@ -221,7 +221,7 @@ func WriteArcset(dir string, shards []ShardRecord, replicas []ReplicaRecord) err
 	return writeRows(filepath.Join(dir, ReplicasFile), replicaRows)
 }
 
-// WriteArcsetData writes recovered DATA metadata for arcset import-shard.
+// WriteArcsetData writes recovered DATA metadata for arcset import-recovered.
 func WriteArcsetData(dir string, shard ShardRecord, replicas []ReplicaRecord) error {
 	return WriteArcsetDataShards(dir, []ShardRecord{shard}, replicas)
 }
@@ -247,7 +247,7 @@ func WriteArcsetDataShards(dir string, shards []ShardRecord, replicas []ReplicaR
 	return WriteArcsetReplicas(dir, replicas)
 }
 
-// ReadArcsetData reads recovered DATA metadata written by shard recover.
+// ReadArcsetData reads recovered DATA metadata written by stripe recover.
 func ReadArcsetData(dir string) ([]ShardRecord, []ReplicaRecord, error) {
 	rows, err := readRows(filepath.Join(dir, ShardsFile))
 	if err != nil {

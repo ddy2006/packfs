@@ -54,6 +54,8 @@
     defined: 'blue', completed: 'green',
     ok: 'green', degraded: 'orange', failed: 'red',
     planned: 'default', packing: 'orange', packed: 'green',
+    open: 'blue', full: 'cyan', ec_ready: 'green', stale: 'red',
+    none: 'default', ready: 'green',
     running: 'blue', succeeded: 'green', canceled: 'default',
     pending: 'default', skipped: 'default',
     DATA: 'blue', EC: 'purple', PAD: 'default',
@@ -1001,6 +1003,7 @@
         { key: 'overview', label: 'Overview', render: (body, ctx) => renderArcsetOverview(body, ctx, id) },
         { key: 'datasets', label: 'Datasets', render: (body, ctx) => renderArcsetDatasets(body, ctx, id) },
         { key: 'shards', label: 'Shards', render: (body, ctx) => renderArcsetShards(body, ctx, id) },
+        { key: 'stripes', label: 'Stripes', render: (body, ctx) => renderArcsetStripes(body, ctx, id) },
         { key: 'layout', label: 'EC Layout', render: (body, ctx) => renderArcsetLayout(body, ctx, id) },
       ],
       onClose: () => {
@@ -1030,7 +1033,7 @@
         <button class="btn btn-primary" id="as-append">Append dataset</button>
         <button class="btn" id="as-import-data">Import data</button>
         <button class="btn" id="as-import-shard">Import one shard</button>
-        <button class="btn" id="as-import-ec">Import EC/PAD</button>
+        <button class="btn" id="as-import-parity">Import EC/PAD</button>
         <button class="btn" id="as-import-recovered">Import recovered</button>
         <button class="btn" id="as-add-replica">Add replica</button>
         <button class="btn" id="as-validate">Validate</button>
@@ -1038,15 +1041,15 @@
         <button class="btn" id="as-expand">Expand</button>
         <button class="btn" id="as-export">Export</button>
       </div>`
-      + (detail.parity_degraded ? alertBlock('warn', 'parity_degraded=true：该 arcset 有 DATA 位置变化，需重新执行 shard ec 并 import-ec。') : '')
+      + (detail.parity_degraded ? alertBlock('warn', 'parity_degraded=true：该 arcset 有 DATA 位置变化，需重新执行 stripe ec 并 import-parity。') : '')
       + commandBlock('Arcset / data-plane CLI', [
         `packfs arcset import-data --id=${id}`,
-        `packfs shard ec --arcset-id=${id} --metadata-out=<dir>`,
-        `packfs shard pad --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
-        `packfs arcset import-ec --id=${id} --metadata-dir=<dir>`,
-        `packfs arcset validate --id=${id} --group=<g> --stripe-seq=<s>`,
-        `packfs arcset recover --id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
-        `packfs arcset import-shard --id=${id} --metadata-dir=<dir>`,
+        `packfs stripe ec --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
+        `packfs stripe pad --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
+        `packfs arcset import-parity --id=${id} --metadata-dir=<dir>`,
+        `packfs stripe validate --arcset-id=${id} --group=<g> --stripe-seq=<s>`,
+        `packfs stripe recover --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
+        `packfs arcset import-recovered --id=${id} --metadata-dir=<dir>`,
         `packfs arcset add-replica --id=${id} --metadata-dir=<dir>`,
         `packfs arcset complete --id=${id}`,
         `packfs arcset export --id=${id} --target-root=<dir>`,
@@ -1089,19 +1092,19 @@
           { name: 'dataset_seq', label: 'Dataset seq', type: 'number', value: '0', min: 0, required: true },
         ],
         onSubmit: async (v, close) => {
-          const res = await api(`/api/arcsets/${id}/import-shard`, { method: 'POST', body: { dataset_uid: v.dataset_uid, dataset_seq: parseInt(v.dataset_seq, 10) } });
+          const res = await api(`/api/arcsets/${id}/import-data`, { method: 'POST', body: { dataset_uid: v.dataset_uid, dataset_seq: parseInt(v.dataset_seq, 10) } });
           close(); toast(`已登记 ${res.imported || 0} 个 DATA placement`); await refreshAll(); ctx.refresh();
         },
       });
     });
-    $('#as-import-ec').addEventListener('click', () => {
+    $('#as-import-parity').addEventListener('click', () => {
       openFormModal({
         title: 'Import EC / PAD metadata',
-        desc: '消费 shard ec / shard pad 的输出目录。',
+        desc: '消费 stripe ec / stripe pad 的输出目录。',
         submitText: 'Import',
         fields: [{ name: 'metadata_dir', label: 'Metadata directory', required: true, wide: true, placeholder: '/work/ec' }],
         onSubmit: async (v, close) => {
-          const res = await api(`/api/arcsets/${id}/import-ec`, { method: 'POST', body: { metadata_dir: v.metadata_dir.trim() } });
+          const res = await api(`/api/arcsets/${id}/import-parity`, { method: 'POST', body: { metadata_dir: v.metadata_dir.trim() } });
           close(); toast(`已导入 ${res.imported || 0} 个 EC/PAD 行`); await refreshAll(); ctx.refresh();
         },
       });
@@ -1109,7 +1112,7 @@
     $('#as-import-recovered').addEventListener('click', () => {
       openFormModal({
         title: 'Import recovered DATA metadata',
-        desc: '消费 shard recover 的 DATA 输出。',
+        desc: '消费 stripe recover 的 DATA 输出。',
         submitText: 'Import',
         fields: [{ name: 'metadata_dir', label: 'Metadata directory', required: true, wide: true, placeholder: '/work/recovered' }],
         onSubmit: async (v, close) => {
@@ -1245,6 +1248,76 @@
     await load();
   }
 
+  async function renderArcsetStripes(body, ctx, id) {
+    let stateFilter = '';
+    body.innerHTML = card('Stripes', 't_stripe + v_stripe；只读', `
+      <div class="toolbar">
+        <span class="toolbar-label">State</span>
+        <select class="select" id="ast-state">
+          <option value="">all</option><option value="open">open</option>
+          <option value="full">full</option><option value="ec_ready">ec_ready</option>
+          <option value="stale">stale</option>
+        </select>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="ast-refresh"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>
+      </div><div id="ast-table"></div>`, '');
+
+    async function load() {
+      const table = $('#ast-table', body);
+      table.innerHTML = '<div class="loading">Loading...</div>';
+      const q = new URLSearchParams({ limit: '200' });
+      if (stateFilter) q.set('state', stateFilter);
+      const res = await api(`/api/arcsets/${id}/stripes?${q}`);
+      const rows = res.stripes || [];
+      table.innerHTML = rows.length ? `<div class="table-wrap"><table class="compact-table">
+        <thead><tr><th class="num">Group</th><th class="num">Stripe</th><th class="num">DATA</th>
+        <th class="num">PAD</th><th class="num">EC</th><th class="num">Padded</th>
+        <th>EC state</th><th>State</th><th>Actions</th></tr></thead>
+        <tbody>${rows.map(st => `<tr>
+          <td class="num">${st.group_no}</td><td class="num">${st.stripe_seq}</td>
+          <td class="num">${st.data_count}</td><td class="num">${st.pad_count}</td>
+          <td class="num">${st.ec_count}</td><td class="num">${fmtBytes(st.padded_size)}</td>
+          <td>${statusTag(st.ec_state)}</td><td>${statusTag(st.state)}</td>
+          <td><button class="btn btn-sm" data-stripe-show="${st.group_no}:${st.stripe_seq}">Show</button></td>
+        </tr>`).join('')}</tbody></table></div>` : emptyBlock('暂无 stripe', '🛡️');
+      $$('[data-stripe-show]', table).forEach(btn => btn.addEventListener('click', () => {
+        const [g, s] = btn.dataset.stripeShow.split(':').map(Number);
+        openArcsetStripe(id, g, s);
+      }));
+    }
+    $('#ast-state', body).addEventListener('change', e => { stateFilter = e.target.value; load(); });
+    $('#ast-refresh', body).addEventListener('click', load);
+    await load();
+  }
+
+  async function openArcsetStripe(id, group, seq) {
+    let detail;
+    try {
+      detail = await api(`/api/arcsets/${id}/stripes/${group}/${seq}`);
+    } catch (err) { showError(err); return; }
+    openDrawer({
+      title: `Stripe G${group} · S${seq}`,
+      subtitle: `padded=${fmtBytes(detail.padded_size)} · ec_state=${esc(detail.ec_state)} · ${esc(detail.state)}`,
+      tabs: [{ key: 'layout', label: 'Layout', render: (body) => {
+        const positions = (detail.positions || []).map(p => `<tr>
+          <td class="num">${p.pos}</td><td>${typeTag(p.type)}</td>
+          <td class="path"><span class="cell-main mono" title="${esc(p.logical_path || '')}">${esc(p.logical_path || '-')}</span></td>
+          <td class="num">${fmtBytes(p.file_size)}</td><td class="mono">${esc(p.sha256 || '-')}</td>
+          <td class="num">${p.replicas}</td><td class="num">${p.online} / ${p.offline} / ${p.staging}</td>
+        </tr>`).join('');
+        body.innerHTML = card('Positions', `k+m=0..${(detail.positions || []).length - 1}`,
+          `<div class="table-wrap"><table class="compact-table">
+            <thead><tr><th class="num">Pos</th><th>Type</th><th>Path</th><th class="num">Size</th>
+            <th>SHA256</th><th class="num">Replicas</th><th class="num">online / offline / staging</th></tr></thead>
+            <tbody>${positions || '<tr><td colspan="7">no positions</td></tr>'}</tbody></table></div>`, '')
+          + commandBlock('Stripe CLI', [
+            `packfs stripe show --arcset-id=${id} --group=${group} --stripe-seq=${seq} --json`,
+            `packfs stripe validate --arcset-id=${id} --group=${group} --stripe-seq=${seq}`,
+          ]);
+      }}],
+    });
+  }
+
   async function renderArcsetLayout(body, ctx, id) {
     body.innerHTML = '<div class="loading">Loading...</div>';
     const plan = await api(`/api/arcsets/${id}/plan`);
@@ -1305,7 +1378,7 @@
       + commandBlock('Shard CLI', [
         `packfs shard path --arcset-id=${id} --partition=${p} --stripe-seq=${s} --pos=${pos} --json`,
         `packfs shard copy --arcset-id=${id} --partition=${p} --stripe-seq=${s} --pos=${pos} --to-kind=node --to-node=<ip> --to-root=<dir> --metadata-out=<dir>`,
-        `packfs shard recover --arcset-id=${id} --group=${g} --stripe-seq=${s} --target=all --metadata-out=<dir>`,
+        `packfs stripe recover --arcset-id=${id} --group=${g} --stripe-seq=${s} --metadata-out=<dir>`,
         `packfs arcset add-replica --id=${id} --metadata-dir=<dir>`,
       ]);
     $('#ash-o-refresh', body).addEventListener('click', () => ctx.refresh());

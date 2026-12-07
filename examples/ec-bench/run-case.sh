@@ -3,10 +3,10 @@
 #
 # For one source size:
 #   1. prepare dataset + DATA shards + arcset placement
-#   2. run shard ec with GOMAXPROCS=1 and default, import EC metadata
+#   2. run stripe ec with GOMAXPROCS=1 and default, import EC metadata
 #   3. run the old whole-arcset RS validate with GOMAXPROCS=1 and default
 #      (historical; the current CLI requires --group/--stripe-seq)
-#   4. delete one DATA shard, run shard recover with GOMAXPROCS=1 and default,
+#   4. delete one DATA shard, run stripe recover with GOMAXPROCS=1 and default,
 #      import each recovered shard, then validate again
 #
 # Results are appended to <case>/results.csv; raw samples and command logs are
@@ -545,15 +545,14 @@ recover_once() {
     log "删除 DATA shard: $LOST_PATH"
     rm -f -- "$LOST_PATH" "$RECOVERED_PATH"
 
-    run_measured recover "$gmp" post_recovery -- shard recover \
+    run_measured recover "$gmp" post_recovery -- stripe recover \
         --arcset-id="$ARCSET_ID" \
-        --group=0 --stripe-seq=0 --pos=0 \
-        --target=data \
+        --group=0 --stripe-seq=0 \
         --ec-chunk-size=8MiB \
         --io-mode="$IO_MODE" \
         --metadata-out="$meta"
 
-    run_cli "" arcset import-shard --id="$ARCSET_ID" --metadata-dir="$meta" \
+    run_cli "" arcset import-recovered --id="$ARCSET_ID" --metadata-dir="$meta" \
         > "$RUN_LOGS/import-recovered-$gmp.json" \
         2> "$RUN_LOGS/import-recovered-$gmp.err"
 }
@@ -720,33 +719,32 @@ run_case_main() {
     log "case=$CASE run_id=$RUN_ID"
     prepare_case
 
-    run_measured gen 1 "" -- shard ec \
+    run_measured gen 1 "" -- stripe ec \
         --arcset-id="$ARCSET_ID" \
+        --group=0 --stripe-seq=0 \
         --ec-chunk-size=8MiB \
         --io-mode="$IO_MODE" \
         --metadata-out="$META/ec-1core"
 
-    run_measured gen default "" -- shard ec \
+    run_measured gen default "" -- stripe ec \
         --arcset-id="$ARCSET_ID" \
+        --group=0 --stripe-seq=0 \
         --ec-chunk-size=8MiB \
         --io-mode="$IO_MODE" \
         --metadata-out="$META/ec-default"
 
-    run_cli "" arcset import-ec --id="$ARCSET_ID" --metadata-dir="$META/ec-default" \
+    run_cli "" arcset import-parity --id="$ARCSET_ID" --metadata-dir="$META/ec-default" \
         > "$RUN_LOGS/import-ec.json" \
         2> "$RUN_LOGS/import-ec.err"
 
-    run_measured validate 1 "" -- arcset validate --id="$ARCSET_ID" --stage=all \
-        --ec-chunk-size="$VALIDATE_CHUNK"
-    run_measured validate default "" -- arcset validate --id="$ARCSET_ID" --stage=all \
-        --ec-chunk-size="$VALIDATE_CHUNK"
+    run_measured validate 1 "" -- stripe validate --arcset-id="$ARCSET_ID" --group=0 --stripe-seq=0
+    run_measured validate default "" -- stripe validate --arcset-id="$ARCSET_ID" --group=0 --stripe-seq=0
 
     recover_once 1 "$META/recover-1core"
     recover_once default "$META/recover-default"
 
     log "最终校验"
-    run_cli "" arcset validate --id="$ARCSET_ID" --stage=all \
-        --ec-chunk-size="$VALIDATE_CHUNK" \
+    run_cli "" stripe validate --arcset-id="$ARCSET_ID" --group=0 --stripe-seq=0 \
         > "$RUN_LOGS/validate-final.json" \
         2> "$RUN_LOGS/validate-final.err"
 

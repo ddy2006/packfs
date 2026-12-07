@@ -1,6 +1,6 @@
 # Validate 完整性校验设计
 
-> 状态：2026-12-07 目标设计：stripe 级 DATA 校验、`shard verify`、`stripe recover`、`arcset complete`、`fsck --ec`。当前代码仍使用 `arcset validate` / `arcset recover`，切换前以 [objects.md](objects.md) 第 10 节差异表为准。
+> 状态：2026-12-07 已实现：stripe 级 DATA 校验、`shard verify`、`stripe recover`、`arcset complete`、`fsck --ec`。
 > 范围：stripe 级 DATA 校验、dataset 级 shard 校验流水线、失败后的 EC 加载与恢复。
 > 关联：[arcset-lifecycle.md](arcset-lifecycle.md)、[ec-streaming.md](ec-streaming.md)、[fuse.md](fuse.md)、[../data-plane/workloads.md](../data-plane/workloads.md)、[../data-plane/profiles.md](../data-plane/profiles.md)、[../data-plane/benchmark.md](../data-plane/benchmark.md)。
 
@@ -154,9 +154,9 @@ stripe validate 每个 stripe：读 D=800GB，不读 E
 
 当前代码：
 
-- 仍使用 `arcset validate`（`--id`）、`arcset recover`（`--id`）、`shard ec/pad`、`shard recover`。
-- `shard verify` 已支持 DATA/EC/PAD、大小、PAD `size=0`、多副本 priority 回退和逐 replica 结果。
-- `fsck --ec` 已改为 EC SHA + PAD 大小，不再调用 `VerifyStripeStreaming`。
-- WebUI 的 `arcset.validate` 步骤和 REST 端点当前按 stripe 汇总，待切换为 `stripe.validate`。
-- `arcset complete` 已实现元数据检查，但仍检查 `group_no` / `stripe_seq` / `pos` 列；迁移到 `t_stripe` 后改为按 stripe 视图检查。
+- 数据面使用 `stripe pad/ec/validate/recover`，控制面使用 `arcset import-parity/import-recovered`。
+- `shard verify` 支持 DATA/EC/PAD、大小、PAD `size=0`、多副本 priority 回退和逐 replica 结果。
+- `fsck --ec` 使用 EC SHA + PAD 大小，不调用 `VerifyStripeStreaming`。
+- WebUI 的 `stripe.validate` 步骤和 REST 端点按 stripe 执行。
+- `arcset complete` 按 `t_stripe` / `v_stripe` 检查 full、EC 行数和 `ec_state=ready`。
 - `arcset export` 只要求 `status=completed`。

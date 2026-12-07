@@ -89,7 +89,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 
 ### arcset 元数据面
 
-> 目标端点使用 `import-parity` / `import-recovered`；当前 WebUI 代码仍使用 `import-ec` / `import-shard`，迁移后同步。
+> 端点使用 `import-parity` / `import-recovered`；`import-shard` 只保留在 dataset 元数据面。
 
 | 方法 | 路由 | 说明 |
 |------|------|------|

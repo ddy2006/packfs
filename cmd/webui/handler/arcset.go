@@ -14,6 +14,7 @@ import (
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/ec"
 	exportpkg "github.com/ddy2006/packfs/internal/export"
+	"github.com/ddy2006/packfs/internal/stripeops"
 	"github.com/ddy2006/packfs/internal/validate"
 )
 
@@ -297,7 +298,7 @@ func (s *Server) appendDataset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) importArcsetShard(w http.ResponseWriter, r *http.Request) {
+func (s *Server) importArcsetData(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
 	}
@@ -310,12 +311,9 @@ func (s *Server) importArcsetShard(w http.ResponseWriter, r *http.Request) {
 		DatasetUID string `json:"dataset_uid"`
 		DatasetSeq *int   `json:"dataset_seq"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if req.DatasetUID == "" || req.DatasetSeq == nil {
-		writeError(w, http.StatusBadRequest, "dataset_uid and dataset_seq are required")
+	_ = decodeJSON(r, &req)
+	if req.DatasetSeq != nil && req.DatasetUID == "" {
+		writeError(w, http.StatusBadRequest, "dataset_seq requires dataset_uid")
 		return
 	}
 	n, err := builddata.BuildData(r.Context(), s.Pool, builddata.Options{
@@ -328,30 +326,7 @@ func (s *Server) importArcsetShard(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"imported": n})
 }
 
-func (s *Server) importArcsetData(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePG(w) {
-		return
-	}
-	id, err := pathID64(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var req struct {
-		DatasetUID string `json:"dataset_uid"`
-	}
-	_ = decodeJSON(r, &req)
-	n, err := builddata.BuildData(r.Context(), s.Pool, builddata.Options{
-		ArcsetID: id, DatasetUID: req.DatasetUID,
-	})
-	if err != nil {
-		writeOpError(w, err)
-		return
-	}
-	writeOK(w, map[string]any{"imported": n})
-}
-
-func (s *Server) importArcsetEC(w http.ResponseWriter, r *http.Request) {
+func (s *Server) importArcsetParity(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
 	}
@@ -371,7 +346,7 @@ func (s *Server) importArcsetEC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "metadata_dir is required")
 		return
 	}
-	n, err := arcsetops.ImportEC(r.Context(), s.Pool, id, req.MetadataDir)
+	n, err := arcsetops.ImportParity(r.Context(), s.Pool, id, req.MetadataDir)
 	if err != nil {
 		writeOpError(w, err)
 		return
@@ -631,6 +606,59 @@ func (s *Server) listArcsetShards(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, out)
+}
+
+func (s *Server) listArcsetStripes(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	group, err := queryIntPtr(r, "group")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	limit, offset := queryPage(r)
+	res, err := stripeops.List(r.Context(), s.Pool, stripeops.ListOptions{
+		ArcsetID: id, Group: group, State: r.URL.Query().Get("state"),
+		Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, res)
+}
+
+func (s *Server) getArcsetStripe(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePG(w) {
+		return
+	}
+	id, err := pathID64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	group, err := pathIntAllowZero(r, "group")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	seq, err := pathIntAllowZero(r, "seq")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := stripeops.Show(r.Context(), s.Pool, id, group, seq)
+	if err != nil {
+		writeOpError(w, err)
+		return
+	}
+	writeOK(w, res)
 }
 
 func (s *Server) arcsetShardRows(r *http.Request, id int64) ([]arcsetShardResponse, error) {

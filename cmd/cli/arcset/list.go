@@ -15,9 +15,8 @@ import (
 func listCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List arcsets or datasets in an arcset",
+		Short: "List arcsets",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, _ := cmd.Flags().GetInt64("id")
 			status, _ := cmd.Flags().GetString("status")
 			ctx := context.Background()
 			pool, err := db.OpenPostgres(ctx)
@@ -26,28 +25,6 @@ func listCmd() *cobra.Command {
 			}
 			defer pool.Close()
 			store := arcset.NewPGStore(pool)
-
-			if id > 0 {
-				a, err := store.FindByID(ctx, id)
-				if err != nil {
-					return errors.WrapE(err, "find arcset")
-				}
-				refs, err := store.ListRelations(ctx, id)
-				if err != nil {
-					return errors.WrapE(err, "list dataset refs")
-				}
-				fmt.Printf("Datasets in arcset %s (id=%d, status=%s/%s, health=%s):\n",
-					a.Name, a.ID, a.Status, a.BuildPhase, a.Health)
-				if len(refs) == 0 {
-					fmt.Println("  (none)")
-				}
-				for _, ref := range refs {
-					fmt.Printf("  order=%d key=%s uid=%s name=%s\n",
-						ref.AppendOrder, ref.DatasetKey, ref.UID, ref.Name)
-				}
-				fmt.Printf("(%d datasets)\n", len(refs))
-				return nil
-			}
 
 			arcsets, err := store.List(ctx, status)
 			if err != nil {
@@ -62,7 +39,6 @@ func listCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().Int64("id", 0, "arcset ID (list its datasets)")
 	cmd.Flags().String("status", "", "filter by status")
 	return cmd
 }

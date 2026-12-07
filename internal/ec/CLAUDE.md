@@ -24,8 +24,8 @@ Reed-Solomon 纠删码的流式编码、恢复和校验。k 为数据块数，m 
 
 ## 调用方
 
-- `internal/ecbuild`：`stripe ec` / `stripe pad` 数据面，输出文件和 TSV；当前 CLI 仍叫 `shard ec/pad`。
-- `internal/recoverec.RunStripe`：`stripe recover` 数据面；`RunData` 的单 shard 路径待删除。
+- `internal/ecbuild`：`stripe ec` / `stripe pad` 数据面，一次处理一个 stripe，输出文件和 TSV。
+- `internal/recoverec.RunStripe`：`stripe recover` 数据面，按 stripe 重建坏 DATA。
 - `internal/validate`：stripe 级 DATA SHA，不读 EC、不做 RS。
 - `internal/fsck`：DATA/EC SHA + PAD 大小，不做 RS。
 - `internal/recoverec.RunStripe`：按 stripe 用 `shardverify` 选 survivor，再调用 `ReconstructStripeStreamingHashedSelected` 重建全部坏 DATA。

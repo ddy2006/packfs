@@ -19,7 +19,7 @@ import (
 func copyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "copy",
-		Short: "Copy or move shard files between POSIX-visible roots",
+		Short: "Copy shard files between POSIX-visible roots",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			arcsetID, _ := cmd.Flags().GetInt64("arcset-id")
@@ -30,7 +30,6 @@ func copyCmd() *cobra.Command {
 			fromKind, _ := cmd.Flags().GetString("from-kind")
 			fromNode, _ := cmd.Flags().GetString("from-node")
 			fromRoot, _ := cmd.Flags().GetString("from-root")
-			move, _ := cmd.Flags().GetBool("move")
 			metadataOut, _ := cmd.Flags().GetString("metadata-out")
 			ioMode, _ := cmd.Flags().GetString("io-mode")
 			chunkStr, _ := cmd.Flags().GetString("io-chunk-size")
@@ -88,7 +87,7 @@ func copyCmd() *cobra.Command {
 
 			results, err := copyops.Copy(ctx, copyops.Options{
 				Shards: shards, ToKind: toKind, ToNode: toNode, ToRoot: toRoot,
-				FromKind: fromKind, FromNode: fromNode, FromRoot: fromRoot, Move: move,
+				FromKind: fromKind, FromNode: fromNode, FromRoot: fromRoot,
 				IOMode: ioMode, ChunkSize: chunk,
 			})
 			if err != nil {
@@ -142,7 +141,6 @@ func copyCmd() *cobra.Command {
 	cmd.Flags().String("from-kind", "", "source replica kind filter")
 	cmd.Flags().String("from-node", "", "source node IP filter")
 	cmd.Flags().String("from-root", "", "source root filter")
-	cmd.Flags().Bool("move", false, "remove source after verified copy")
 	cmd.Flags().String("metadata-out", "", "directory for replicas.tsv")
 	cmd.Flags().String("io-mode", "", "copy I/O mode: stream (default) or legacy")
 	cmd.Flags().String("io-chunk-size", "8MiB", "copy chunk size")

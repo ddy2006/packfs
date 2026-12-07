@@ -4,11 +4,12 @@ import "time"
 
 // Arcset represents a row in the t_arcset table.
 type Arcset struct {
-	ID             int
-	Name           string
-	Label          string
-	Metadata       map[string]any
-	Status         string
+	ID       int
+	Name     string
+	Label    string
+	Metadata map[string]any
+	Status   string
+	// BuildPhase and ParityDegraded are derived from stripes, not stored.
 	BuildPhase     string
 	Health         string
 	ParityDegraded bool

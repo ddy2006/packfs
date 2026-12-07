@@ -32,8 +32,8 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 	if err != nil {
 		return 0, fmt.Errorf("find arcset: %w", err)
 	}
-	if a.Status != "building" || a.BuildPhase != "data" {
-		return 0, fmt.Errorf("arcset must be building/data, got %s/%s", a.Status, a.BuildPhase)
+	if a.Status != "building" {
+		return 0, fmt.Errorf("arcset must be building, got %s", a.Status)
 	}
 	if a.Health != "ok" {
 		return 0, fmt.Errorf("arcset health is %s", a.Health)
@@ -47,7 +47,11 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	state.load(rows)
+	stripes, err := store.ListStripes(ctx, int64(a.ID), nil)
+	if err != nil {
+		return 0, err
+	}
+	state.load(rows, stripes)
 
 	relations, err := store.ListRelations(ctx, int64(a.ID))
 	if err != nil {
@@ -67,11 +71,6 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 	}
 	if opts.DatasetUID != "" && built == 0 {
 		return 0, fmt.Errorf("dataset %s is not registered in arcset %d", opts.DatasetUID, a.ID)
-	}
-	if state.parityDegraded {
-		if err := store.SetParityDegraded(ctx, int64(a.ID), true); err != nil {
-			return built, err
-		}
 	}
 	return built, nil
 }
@@ -191,7 +190,7 @@ type placementState struct {
 	nextSeq        map[int]int
 	dataRows       map[string]*arcset.ShardRow // datasetRef/seq
 	padRows        []*arcset.ShardRow
-	parityDegraded bool
+	stripes        map[[2]int]*arcset.StripeRow
 }
 
 func newPlacementState(a *arcset.Arcset) (*placementState, error) {
@@ -212,6 +211,7 @@ func newPlacementState(a *arcset.Arcset) (*placementState, error) {
 		rows:           map[posKey]*arcset.ShardRow{},
 		nextSeq:        map[int]int{},
 		dataRows:       map[string]*arcset.ShardRow{},
+		stripes:        map[[2]int]*arcset.StripeRow{},
 	}
 	if s.groupCount <= 0 {
 		s.groupCount = 1
@@ -231,7 +231,10 @@ func newPlacementState(a *arcset.Arcset) (*placementState, error) {
 	return s, nil
 }
 
-func (s *placementState) load(rows []*arcset.ShardRow) {
+func (s *placementState) load(rows []*arcset.ShardRow, stripes []*arcset.StripeRow) {
+	for _, st := range stripes {
+		s.stripes[[2]int{st.GroupNo, st.StripeSeq}] = st
+	}
 	for _, row := range rows {
 		if row.Partition != nil {
 			s.used[*row.Partition] += row.FileSize
@@ -323,20 +326,21 @@ func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
 	}
 
 	// Filling a PAD or an empty position in an existing stripe invalidates
-	// that stripe's EC shards; shard ec must recompute them.
+	// that stripe's EC shards; stripe ec must recompute them.
 	if usePad || stripe < s.nextSeq[group] {
-		for key, old := range s.rows {
-			if old.Type != "EC" || key.group != group || key.stripe != stripe {
+		key := [2]int{group, stripe}
+		for posKey, old := range s.rows {
+			if old.Type != "EC" || posKey.group != group || posKey.stripe != stripe {
 				continue
 			}
 			if old.Partition != nil {
 				s.used[*old.Partition] -= old.FileSize
 			}
-			delete(s.rows, key)
+			delete(s.rows, posKey)
 			invalidatedEC = true
 		}
-		if invalidatedEC {
-			s.parityDegraded = true
+		if st := s.stripes[key]; st != nil && (st.ECState == "ready" || st.ECState == "stale") {
+			invalidatedEC = true
 		}
 	}
 

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/ddy2006/packfs/cmd/webui/job"
+	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/builddata"
 	"github.com/ddy2006/packfs/internal/dataset"
@@ -268,7 +269,7 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 			}
 		}
 
-		if err := beginStep(j, "arcset.validate"); err != nil {
+		if err := beginStep(j, "stripe.validate"); err != nil {
 			return err
 		}
 		summary, err := validate.RunArcset(ctx, r.pool, arcsetID)
@@ -333,55 +334,94 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 }
 
 func (r *Runner) padAndEC(ctx context.Context, j *job.Job, arcsetID int64, metaDir string) error {
-	if err := beginStep(j, "shard.pad"); err != nil {
+	stripes, err := arcset.NewPGStore(r.pool).ListStripes(ctx, arcsetID, nil)
+	if err != nil {
+		return stepError(j, err)
+	}
+
+	if err := beginStep(j, "stripe.pad"); err != nil {
 		return err
 	}
 	padDir := filepath.Join(metaDir, "pad")
-	if err := os.MkdirAll(padDir, 0755); err != nil {
-		return stepError(j, err)
+	pads := 0
+	for _, st := range stripes {
+		dir := filepath.Join(padDir, fmt.Sprintf("%d-%d", st.GroupNo, st.StripeSeq))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return stepError(j, err)
+		}
+		out, err := r.runCLI(ctx, j,
+			"stripe", "pad",
+			"--arcset-id", strconv.FormatInt(arcsetID, 10),
+			"--group", strconv.Itoa(st.GroupNo),
+			"--stripe-seq", strconv.Itoa(st.StripeSeq),
+			"--metadata-out", dir,
+		)
+		if err != nil {
+			return stepError(j, err)
+		}
+		var res struct {
+			Pads int `json:"pads"`
+		}
+		_ = json.Unmarshal(out, &res)
+		pads += res.Pads
 	}
-	if _, err := r.runCLI(ctx, j,
-		"shard", "pad",
-		"--arcset-id", strconv.FormatInt(arcsetID, 10),
-		"--metadata-out", padDir,
-	); err != nil {
-		return stepError(j, err)
-	}
-	endStep(j, nil)
+	endStep(j, map[string]any{"stripes": len(stripes), "pads": pads})
 
 	if err := beginStep(j, "arcset.import_pad"); err != nil {
 		return err
 	}
-	n, err := arcsetops.ImportEC(ctx, r.pool, arcsetID, padDir)
-	if err != nil {
-		return stepError(j, err)
+	imported := 0
+	for _, st := range stripes {
+		dir := filepath.Join(padDir, fmt.Sprintf("%d-%d", st.GroupNo, st.StripeSeq))
+		n, err := arcsetops.ImportParity(ctx, r.pool, arcsetID, dir)
+		if err != nil {
+			return stepError(j, err)
+		}
+		imported += n
 	}
-	endStep(j, map[string]any{"imported": n})
+	endStep(j, map[string]any{"imported": imported})
 
-	if err := beginStep(j, "shard.ec"); err != nil {
+	if err := beginStep(j, "stripe.ec"); err != nil {
 		return err
 	}
 	ecDir := filepath.Join(metaDir, "ec")
-	if err := os.MkdirAll(ecDir, 0755); err != nil {
-		return stepError(j, err)
+	shards := 0
+	for _, st := range stripes {
+		dir := filepath.Join(ecDir, fmt.Sprintf("%d-%d", st.GroupNo, st.StripeSeq))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return stepError(j, err)
+		}
+		out, err := r.runCLI(ctx, j,
+			"stripe", "ec",
+			"--arcset-id", strconv.FormatInt(arcsetID, 10),
+			"--group", strconv.Itoa(st.GroupNo),
+			"--stripe-seq", strconv.Itoa(st.StripeSeq),
+			"--metadata-out", dir,
+		)
+		if err != nil {
+			return stepError(j, err)
+		}
+		var res struct {
+			Shards int `json:"shards"`
+		}
+		_ = json.Unmarshal(out, &res)
+		shards += res.Shards
 	}
-	if _, err := r.runCLI(ctx, j,
-		"shard", "ec",
-		"--arcset-id", strconv.FormatInt(arcsetID, 10),
-		"--metadata-out", ecDir,
-	); err != nil {
-		return stepError(j, err)
-	}
-	endStep(j, nil)
+	endStep(j, map[string]any{"stripes": len(stripes), "shards": shards})
 
 	if err := beginStep(j, "arcset.import_ec"); err != nil {
 		return err
 	}
-	n, err = arcsetops.ImportEC(ctx, r.pool, arcsetID, ecDir)
-	if err != nil {
-		return stepError(j, err)
+	imported = 0
+	for _, st := range stripes {
+		dir := filepath.Join(ecDir, fmt.Sprintf("%d-%d", st.GroupNo, st.StripeSeq))
+		n, err := arcsetops.ImportParity(ctx, r.pool, arcsetID, dir)
+		if err != nil {
+			return stepError(j, err)
+		}
+		imported += n
 	}
-	endStep(j, map[string]any{"imported": n})
+	endStep(j, map[string]any{"imported": imported})
 	return nil
 }
 

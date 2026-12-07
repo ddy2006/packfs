@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `cmd/cli/`.
 
-> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。目标命令见 `docs/design/commands-db.md`；当前二进制仍保留 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard/import-ec`，迁移后删除。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API 已删除。
+> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。命令见 `docs/design/commands-db.md`；数据面为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data/import-parity/import-recovered`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API 已删除。
 
 ## 架构
 

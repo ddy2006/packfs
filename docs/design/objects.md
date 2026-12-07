@@ -165,7 +165,7 @@ stored 状态：`t_stripe.ec_state`。
 | `none` | m=0，不需要 EC | 创建 stripe 时 |
 | `pending` | 需要 EC，但尚未导入或尚未生成 | `import-data` 新建 stripe |
 | `ready` | EC/PAD 已导入，SHA 完整 | `import-parity` |
-| `stale` | m>0 且曾有 EC，DATA placement 变化后失效 | `import-data` 替换 PAD；m>0 时 `import-data` / `import-recovered` 改写 DATA |
+| `stale` | m>0 且曾有 EC，DATA placement 变化后失效 | `import-data` 替换 PAD；`import-recovered` 改写 DATA |
 
 > `pending` / `ready` 也可以由 `ec_count` 与 `m` 推导；`stale` 无法只靠计数推导，因此保留 `ec_state`。不再增加 `ec_ready` 持久列。
 
@@ -191,7 +191,7 @@ import-data（新 stripe）      import-parity
 - `stripe pad` / `stripe ec` 只产出文件和 TSV，不写 `ec_state`。
 - `padded_size` 由 `arcset import-parity` 从 TSV 写入 `t_stripe`。
 - `import-parity` 写入 EC/PAD 行后，若 EC 行齐全（`ec_count=m`）置 `ready`；只导入 PAD 时保持 `pending`。
-- `import-data` 替换 PAD、或 m>0 时 `import-data` / `import-recovered` 改写已有 DATA：若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 并置 `stale`；若从未有 EC（`pending`），保持 `pending`；m=0 保持 `none`。
+- `import-data` 替换 PAD，或 `import-recovered` 改写已有 DATA：若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 并置 `stale`；若从未有 EC（`pending`），保持 `pending`；m=0 保持 `none`。
 - `complete` 要求 m=0 时 `ec_state=none`，m>0 时 `ec_state=ready`。
 
 ### 4.4 arcset
@@ -473,7 +473,7 @@ SELECT * FROM t_shard WHERE stripe = $1 ORDER BY pos;
 |------|------|
 | `arcset import-data` 新建 stripe，m>0 | `pending` |
 | `arcset import-data` 新建 stripe，m=0 | `none` |
-| `arcset import-data` 替换 PAD，或 m>0 时 `import-data` / `import-recovered` 改写 DATA | 已有/曾有 EC 时 `stale`；从未有 EC 时 `pending`；m=0 保持 `none` |
+| `arcset import-data` 替换 PAD，或 `import-recovered` 改写 DATA | 已有/曾有 EC 时 `stale`；从未有 EC 时 `pending`；m=0 保持 `none` |
 | `arcset import-parity` 成功写入 EC/PAD；EC 行齐全 | `ready` |
 | `arcset import-parity` 只写入 PAD | 保持 `pending` |
 | EC 行被删除或校验失败 | 曾 `ready` 为 `stale`；否则保持 `pending` |
@@ -565,11 +565,11 @@ stripe validate
 3. `stripe recover` 只输出 DATA；EC 不重建，恢复后按需 `stripe ec`。
 4. 任何数据面输出都必须通过 `arcset import-*` 入库；否则 PG 不知道新文件。
 
-## 10. 与当前实现的差异
+## 10. 迁移记录
 
-本文是目标设计；当前代码尚未按本文重构。
+本文设计已落到代码。下列旧形态已移除：
 
-| 项目 | 当前实现 | 目标设计 |
+| 项目 | 旧实现 | 当前实现 |
 |------|----------|----------|
 | stripe 表 | 无，stripe 由 `t_shard(group_no, stripe_seq, pos)` 隐式表达 | 新增 `t_stripe` |
 | `t_shard` 归属 | 直接引用 `arcset`，并带 `group_no` / `stripe_seq` | 只引用 `stripe` |
@@ -586,7 +586,7 @@ stripe validate
 | 命令命名空间 | dataset / arcset / shard | dataset / arcset / shard / stripe；stripe 增加 list/show |
 | `shard copy --move` | 支持 | 删除；复制后由外部 `rm` 完成 |
 
-`commands-db.md`、`validate.md`、`arcset-lifecycle.md` 已按本文同步；代码迁移前，旧命令仍存在于当前二进制，文档以本文为目标。
+`commands-db.md`、`validate.md`、`arcset-lifecycle.md` 与本文同步；`t_stripe`、`stripe` 命令和导入命令均已实现。
 
 ## 11. 待决问题
 

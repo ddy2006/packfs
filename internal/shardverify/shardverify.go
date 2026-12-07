@@ -1,5 +1,5 @@
 // Package shardverify checks logical shard replicas without updating metadata.
-// It is shared by shard verify, arcset validate, and recovery planning.
+// It is shared by shard verify, stripe validate, and recovery planning.
 package shardverify
 
 import (

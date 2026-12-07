@@ -6,8 +6,7 @@
 #   $PACKFS_RESULT_ROOT/arcset-recover.result
 #
 # The result file is consumed by meta-arcset-import-recovered.sh.
-# Use --target=ec only when the recovered payload is EC/PAD; the metadata
-# importer detects the TSV shape and calls import-ec when appropriate.
+# stripe recover rebuilds DATA shards only; use stripe ec to repair EC.
 
 source "$(dirname "$0")/common.sh"
 require_pg
@@ -26,18 +25,22 @@ if [ -z "$arcset_id" ]; then
 fi
 [ -n "$arcset_id" ] || die "arcset ID not found; pass --id or create arcset-create.result"
 
+group="${PACKFS_GROUP:-0}"
+stripe_seq="${PACKFS_STRIPE_SEQ:-}"
+[ -n "$stripe_seq" ] || die "PACKFS_STRIPE_SEQ is required"
+
 ensure_dirs
 meta="${PACKFS_RECOVER_META_DIR:-${META_ROOT}/arcset-recover}"
 result="${PACKFS_RECOVER_RESULT:-${RESULT_ROOT}/arcset-recover.result}"
-target="${PACKFS_RECOVER_TARGET:-data}"
 rm -f "$result"
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
 
-log "shard recover: arcset=${arcset_id} target=${target} metadata_out=${meta}"
-"$PACKFS_BIN" shard recover \
+log "stripe recover: arcset=${arcset_id} group=${group} stripe=${stripe_seq} metadata_out=${meta}"
+"$PACKFS_BIN" stripe recover \
     --arcset-id="$arcset_id" \
-    --target="$target" \
+    --group="$group" \
+    --stripe-seq="$stripe_seq" \
     --metadata-out="$meta" \
     "$@" | tee "$out"
 require_metadata_dir "$meta"

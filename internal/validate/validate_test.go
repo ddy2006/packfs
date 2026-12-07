@@ -87,13 +87,12 @@ func TestCheckStripeReportsSHAFailure(t *testing.T) {
 	}
 }
 
-func TestCheckStripeMissingPosition(t *testing.T) {
+func TestCheckStripeSkipsMissingPosition(t *testing.T) {
 	c, _ := stripeFixture(t, 4, 2)
 	c.rows = c.rows[:3]
 	report := c.check(0, 0)
-	if report.Failed != 1 || report.Failures[0].Pos != 3 ||
-		report.Failures[0].Status != "missing_pos" {
-		t.Fatalf("unexpected report: %+v", report)
+	if report.Failed != 0 || len(report.Failures) != 0 {
+		t.Fatalf("open stripe should only validate existing shards: %+v", report)
 	}
 }
 

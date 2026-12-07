@@ -1,7 +1,7 @@
 # 命令与 DB 字段
 
 > 状态：2026-12-07 目标设计。命令按四类对象重新分层：`dataset` / `arcset` 是控制面，`shard` / `stripe` 是数据面。对象模型、状态和 `t_stripe` 见 [objects.md](objects.md)。
-> 当前代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`；切换前的差异见 [objects.md](objects.md) 第 10 节。
+> 已实现：`t_stripe` 一等对象、`stripe` 数据面命令和 `arcset import-*` 控制面命令。
 > 目录、规范路径、副本与定位见 [shard-location.md](shard-location.md)；arcset 生命周期、容量与 EC 状态机见 [arcset-lifecycle.md](arcset-lifecycle.md)；DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准。
 > 旧命令不保留，不考虑兼容性。
 
@@ -527,14 +527,14 @@ create(plan) ──> building ──mark-built──> built + frozen
 - 同一 stripe 的控制面写操作串行；不同 stripe 可以并行。
 - `stripe list` / `stripe show` 是只读查询；不参与状态矩阵。
 
-## 8. 实现顺序
+## 8. 实现状态
 
-1. PG schema：新增 `t_stripe`，`t_shard` 改为引用 `stripe`；删除 `t_arcset.build_phase` / `parity_degraded`。
-2. 控制面：`arcset import-data` / `import-recovered` / `import-parity` 维护 `t_stripe.ec_state`；`complete` 改为按 stripe 检查。
-3. 数据面：新增 `stripe list/show/pad/ec/validate/recover`，删除 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard`。
-4. 控制面：删除 `arcset list --id` 模式；更新 `arcset show/export` 的派生字段。
-5. 更新 WebUI pipeline、示例脚本和 CLI 文档。
-6. 删除旧命令与旧字段，完成 `t_arcset.status` 的 `defined` 移除和 `build_phase` / `parity_degraded` 的派生替换。
+1. PG schema：已新增 `t_stripe` 和 `v_stripe`；`t_shard` 只引用 `stripe`；`t_arcset` 已删除 `build_phase` / `parity_degraded`。
+2. 控制面：`arcset import-data` / `import-recovered` / `import-parity` 维护 `t_stripe.ec_state`；`complete` 按 stripe 检查。
+3. 数据面：`stripe list/show/pad/ec/validate/recover` 已实现；旧 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard` 已删除。
+4. 控制面：`arcset list --id` 已删除；`arcset show/export` 使用派生字段。
+5. WebUI pipeline、示例脚本和 CLI 文档已同步。
+6. 旧命令与旧字段已清理。
 
 ## 9. 待定
 

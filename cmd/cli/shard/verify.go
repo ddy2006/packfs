@@ -34,7 +34,12 @@ func verifyCmd() *cobra.Command {
 			dsDB, _ := cmd.Flags().GetString("dataset-db")
 			checksum, _ := cmd.Flags().GetBool("checksum")
 
-			filter := location.Filter{DatasetSeq: intFlag(cmd, "dataset-seq")}
+			filter := location.Filter{
+				DatasetSeq: intFlag(cmd, "dataset-seq"),
+				GroupNo:    intFlag(cmd, "group"),
+				StripeSeq:  intFlag(cmd, "stripe-seq"),
+				Pos:        intFlag(cmd, "pos"),
+			}
 			var shards []location.ShardPath
 			var err error
 			if arcsetID > 0 {
@@ -89,6 +94,9 @@ func verifyCmd() *cobra.Command {
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite (default ./dataset.db)")
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID (use PG instead of dataset SQLite)")
 	cmd.Flags().Int("dataset-seq", -1, "dataset-local shard seq")
+	cmd.Flags().Int("group", -1, "filter by group number (arcset scope)")
+	cmd.Flags().Int("stripe-seq", -1, "filter by stripe sequence (arcset scope)")
+	cmd.Flags().Int("pos", -1, "filter by position (arcset scope)")
 	cmd.Flags().Bool("checksum", false, "recompute SHA-256 for DATA/EC shards")
 	cmd.Flags().Bool("json", true, "output JSON")
 	return cmd

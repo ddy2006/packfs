@@ -73,9 +73,16 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Report, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := store.ListShards(ctx, opts.ArcsetID)
+	st, err := store.FindStripe(ctx, opts.ArcsetID, opts.Group, opts.StripeSeq)
 	if err != nil {
-		return nil, fmt.Errorf("list shards: %w", err)
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("stripe group=%d seq=%d not found", opts.Group, opts.StripeSeq)
+	}
+	rows, err := store.ListStripeShards(ctx, st.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list stripe shards: %w", err)
 	}
 	group, stripe := opts.Group, opts.StripeSeq
 	resolved, err := location.ResolveArcset(ctx, pool, opts.ArcsetID,
@@ -176,7 +183,8 @@ func (c *checker) check(group, stripe int) Report {
 	for pos := 0; pos < c.meta.k; pos++ {
 		row := rows[pos]
 		if row == nil {
-			report.Failures = append(report.Failures, Failure{Pos: pos, Status: "missing_pos"})
+			// Open stripes and the last m=0 stripe may have no shard at a
+			// position yet; validate only existing DATA/PAD shards.
 			continue
 		}
 		if row.Type != "DATA" && row.Type != "PAD" {

@@ -2,7 +2,7 @@
 
 本文不使用封装脚本，按步骤直接调用 `packfs` 命令，便于观察每一步的输入、输出和数据库状态。
 
-> 目标命令使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；当前二进制和示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`、`arcset import-ec`、`arcset import-shard`，迁移后本文同步更新。
+> 命令使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`。
 
 对应脚本：
 - `pack-serial.sh`：dataset 计划、pack/import、mark-built、unpack。
@@ -262,32 +262,35 @@ append 与导入 DATA placement：
 ## 9. PAD
 
 ```sh
-"$PACKFS" shard pad \
-  --arcset-id="$AS_ID" \
-  --metadata-out="$WORK/meta/pad"
-
-cat "$WORK/meta/pad/shards.tsv" 2>/dev/null || true
-
-"$PACKFS" arcset import-parity \
-  --id="$AS_ID" \
-  --metadata-dir="$WORK/meta/pad"
+"$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+' | while read -r g s; do
+  dir="$WORK/meta/pad-$g-$s"
+  "$PACKFS" stripe pad --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s" \
+    --metadata-out="$dir"
+  "$PACKFS" arcset import-parity --id="$AS_ID" --metadata-dir="$dir"
+done
 ```
 
-本例 48 个 DATA、k=4，正好 12 个完整 stripe，预期 `pads=0`、`imported=0`。
+本例 48 个 DATA、k=4，正好 12 个完整 stripe，预期每个 stripe `pads=0`、`imported=0`。
 
 ## 10. EC
 
 ```sh
-"$PACKFS" shard ec \
-  --arcset-id="$AS_ID" \
-  --metadata-out="$WORK/meta/ec"
-
-cat "$WORK/meta/ec/shards.tsv"
-cat "$WORK/meta/ec/replicas.tsv"
-
-"$PACKFS" arcset import-parity \
-  --id="$AS_ID" \
-  --metadata-dir="$WORK/meta/ec"
+"$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+' | while read -r g s; do
+  dir="$WORK/meta/ec-$g-$s"
+  "$PACKFS" stripe ec --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s" \
+    --metadata-out="$dir"
+  cat "$dir/shards.tsv"
+  cat "$dir/replicas.tsv"
+  "$PACKFS" arcset import-parity --id="$AS_ID" --metadata-dir="$dir"
+done
 ```
 
 预期：
@@ -299,17 +302,12 @@ cat "$WORK/meta/ec/replicas.tsv"
 ## 11. validate
 
 ```sh
-"$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
+"$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
 import json,sys
-seen=set()
-for sh in json.load(sys.stdin):
-    key=(sh.get("group_no",0), sh.get("stripe_seq",0))
-    if key in seen or sh.get("type") not in ("DATA","PAD"):
-        continue
-    seen.add(key)
-    print(*key)
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
 ' | while read -r g s; do
-  "$PACKFS" arcset validate --id="$AS_ID" --group="$g" --stripe-seq="$s"
+  "$PACKFS" stripe validate --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s"
 done
 ```
 
@@ -366,10 +364,15 @@ rm -f "$LOST_FILE"
 执行恢复（数据面）：
 
 ```sh
-"$PACKFS" shard recover \
-  --arcset-id="$AS_ID" \
-  --shard-file="$LOST_PATH" \
-  --target=all \
+read -r LOST_G LOST_S <<< "$("$PACKFS" shard path --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+for sh in json.load(sys.stdin):
+    if sh["logical_path"] == sys.argv[1]:
+        print(sh.get("group_no", 0), sh.get("stripe_seq", 0))
+        break
+' "$LOST_PATH")"
+
+"$PACKFS" stripe recover --arcset-id="$AS_ID" --group="$LOST_G" --stripe-seq="$LOST_S" \
   --metadata-out="$WORK/meta/recover"
 
 cat "$WORK/meta/recover/shards.tsv"
@@ -383,8 +386,7 @@ cat "$WORK/meta/recover/replicas.tsv"
   --id="$AS_ID" \
   --metadata-dir="$WORK/meta/recover"
 
-# 用 shard path 查该 shard 的 group_no / stripe_seq 后执行
-"$PACKFS" arcset validate --id="$AS_ID" --group=<g> --stripe-seq=<s>
+"$PACKFS" stripe validate --arcset-id="$AS_ID" --group="$LOST_G" --stripe-seq="$LOST_S"
 ```
 
 手工校验恢复后的文件：
@@ -394,7 +396,7 @@ shasum -a 256 "$ARC_DIR/$LOST_PATH"
 ```
 
 预期：
-- `shard recover` 输出 `type=DATA` 和原 SHA-256
+- `stripe recover` 输出 `type=DATA` 和原 SHA-256
 - `arcset import-recovered` 输出 `imported=1`
 - validate 通过
 - 恢复文件位于 `$ARC_DIR/$LOST_PATH`
@@ -434,8 +436,8 @@ rm -rf "$WORK"
 | shard unpack | 1920 个文件 |
 | arcset append | 不冻结 dataset |
 | arcset import-data | `imported=48` |
-| shard pad | `pads=0`（本例 stripe 已满） |
-| shard ec | 24 个 EC shard |
+| stripe pad | 每个 stripe `pads=0`（本例 stripe 已满） |
+| stripe ec | 12 个 stripe，共 24 个 EC shard |
 | arcset import-parity | `imported=24` |
 | validate | `status=ok`，arcset `completed` |
 | export | 生成 `arcset.json` |
@@ -448,4 +450,4 @@ rm -rf "$WORK"
 - `dataset sqlite already contains dataset`：`--dataset-db` 指向了已有计划；换新路径或删除旧库。
 - `shard N is planned, want packed`：还有 shard 未执行 `shard pack` + `dataset import-shard`。
 - `NEED_STAGE`：所需 shard 没有可用副本，先看 `shard path` 的 `available` / `reason`。
-- `arcset is busy in build_phase=ec`：当前实现仍用持久 `build_phase` 拒绝 EC 构建中的 append；目标设计改为由 stripe 派生并按 stripe 串行。
+- `arcset is busy in build_phase=ec`：旧实现错误，已删除；`append` 不再因 EC 构建阻塞。

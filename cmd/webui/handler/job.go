@@ -230,13 +230,13 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 	)
 	if ecCfg.M > 0 {
 		steps = append(steps,
-			"shard.pad",
+			"stripe.pad",
 			"arcset.import_pad",
-			"shard.ec",
+			"stripe.ec",
 			"arcset.import_ec",
 		)
 	}
-	steps = append(steps, "arcset.validate")
+	steps = append(steps, "stripe.validate", "arcset.complete")
 	if req.Export {
 		steps = append(steps, "arcset.export")
 	}

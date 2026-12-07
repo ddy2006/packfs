@@ -2,7 +2,7 @@
 
 本目录的 [`arcset_schema.sql`](arcset_schema.sql) 定义 packfs 的全局 arcset 元数据。dataset 的文件、segment 和 DATA shard 计划保存在每个 dataset 自己的 SQLite 中，不在本库。
 
-> 目标设计见 [docs/design/objects.md](../../docs/design/objects.md)：新增 `t_stripe`，`t_shard` 只引用 `stripe`，删除 `t_arcset.status=defined`、`build_phase`、`parity_degraded`。当前 SQL 尚未迁移，本文仍描述当前结构。
+> 表结构按 [docs/design/objects.md](../../docs/design/objects.md) 实现：`t_stripe` 是一等对象，`t_shard` 只引用 `stripe`；`t_arcset.status` 为 `building/completed`，`build_phase` / `parity_degraded` 查询时派生。
 
 ## 1. 作用与边界
 
@@ -15,12 +15,14 @@
 ## 2. 表关系
 
 ```text
-t_arcset 1──N r_arcset_dataset_ref N──1 t_dataset_ref
-    │                                      │
-    └──1──N t_shard 1──N t_shard_replica   └──(逻辑关联 dataset SQLite)
+t_arcset 1──N t_stripe 1──N t_shard 1──N t_shard_replica
+    │
+    └──1──N r_arcset_dataset_ref N──1 t_dataset_ref
+
+t_dataset_ref ──(逻辑关联 dataset SQLite)
 ```
 
-`r_arcset_dataset_ref` 的 `UNIQUE(dataset_ref)` 保证一个 dataset 最多加入一个 arcset；`t_shard` 的 DATA 行指向 `t_dataset_ref`，EC/PAD 行不指向 dataset。
+`r_arcset_dataset_ref` 的 `UNIQUE(dataset_ref)` 保证一个 dataset 最多加入一个 arcset；`t_shard` 的 DATA 行指向 `t_dataset_ref`，EC/PAD 行不指向 dataset。arcset 与 shard 没有直接外键，全部经过 `t_stripe`。
 
 ## 3. 表字段
 
@@ -48,10 +50,8 @@ arcset 的生命周期和参数。arcset 是多个 dataset 的 EC 容器。
 | `name` | `TEXT` | `NOT NULL`、`UNIQUE` | arcset 名称 |
 | `label` | `TEXT` | 可空 | 展示标签 |
 | `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | arcset 参数和扩展信息，见 §4 |
-| `status` | `TEXT` | `NOT NULL DEFAULT 'defined'`，取值 `defined/building/completed` | 生命周期主状态；`completed` 表示布局完整、可导出，不是封存，也不代表全量校验通过 |
-| `build_phase` | `TEXT` | `NOT NULL DEFAULT 'none'`，取值 `data/ec/none` | `building` 下的阶段；非 `building` 时为 `none` |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'building'`，取值 `building/completed` | 生命周期主状态；`completed` 表示布局完整、可导出，不是封存，也不代表全量校验通过 |
 | `health` | `TEXT` | `NOT NULL DEFAULT 'ok'`，取值 `ok/degraded/failed` | 当前内容健康状态，与 `status` 正交 |
-| `parity_degraded` | `BOOLEAN` | `NOT NULL DEFAULT false` | DATA 完整但 EC 副本缺失时为 `true` |
 | `current_path` | `TEXT` | 可空 | arcset 目标根目录；创建时写入绝对路径 |
 | `last_check` | `TIMESTAMPTZ` | 可空 | 最近一次校验时间 |
 | `comment` | `TEXT` | 可空 | 备注 |
@@ -72,14 +72,33 @@ arcset 与 dataset 的注册关系，以及 dataset 在 arcset 内的短标识�
 
 其他约束：`UNIQUE(dataset_ref)`，保证一个 dataset 只加入一个 arcset。
 
-### 3.4 `t_shard`
+### 3.4 `t_stripe`
+
+条带对象。一个 stripe 属于一个 arcset，拥有 `k+m` 个位置；EC 状态和 `padded_size` 存在这里。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `id` | `BIGSERIAL` | 主键 | stripe 主键 |
+| `arcset` | `BIGINT` | `NOT NULL`，外键 `t_arcset(id)`，级联删除 | 所属 arcset |
+| `group_no` | `INTEGER` | `NOT NULL` | 分区组编号，0-based |
+| `stripe_seq` | `INTEGER` | `NOT NULL` | 分区组内条带序号，0-based |
+| `padded_size` | `BIGINT` | `NOT NULL DEFAULT 0` | EC 编码使用的补齐大小 |
+| `ec_state` | `TEXT` | `NOT NULL DEFAULT 'none'`，取值 `none/pending/ready/stale` | EC 生命周期 |
+| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | stripe 扩展信息 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | 创建/更新时间 |
+
+约束：`UNIQUE(arcset, group_no, stripe_seq)`。索引：`idx_t_stripe_arcset`、`idx_t_stripe_ec_state`。
+
+`v_stripe` 提供 `data_count` / `ec_count` / `pad_count`，不把这些计数存入 `t_stripe`。
+
+### 3.5 `t_shard`
 
 arcset 层的逻辑 shard 清单；包含 DATA、EC、PAD 三类。
 
 | 字段 | 类型 | 约束/默认 | 含义 |
 |------|------|-----------|------|
 | `id` | `BIGSERIAL` | 主键 | shard 主键；API 中的 `shard_id` |
-| `arcset` | `BIGINT` | `NOT NULL`，外键 `t_arcset(id)`，级联删除 | 所属 arcset |
+| `stripe` | `BIGINT` | `NOT NULL`，外键 `t_stripe(id)`，级联删除 | 所属 stripe |
 | `dataset_ref` | `BIGINT` | 可空，外键 `t_dataset_ref(id)`，级联删除 | DATA 行必填；EC/PAD 为 `NULL` |
 | `dataset_key` | `TEXT` | 可空 | DATA 行必填，复制自 relation；EC/PAD 为 `NULL` |
 | `seq` | `INTEGER` | 可空 | DATA 在 dataset 内的 shard 序号；EC/PAD 为 `NULL` |
@@ -88,10 +107,8 @@ arcset 层的逻辑 shard 清单；包含 DATA、EC、PAD 三类。
 | `file_size` | `BIGINT` | `NOT NULL DEFAULT 0` | 物理 shard 文件大小；PAD 通常为 0 |
 | `sha256` | `TEXT` | 可空 | shard 文件 SHA-256 |
 | `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | shard 扩展信息，见 §4 |
-| `partition` | `INTEGER` | 可空 | 分区编号；EC/PAD 也使用 |
-| `group_no` | `INTEGER` | 可空 | 分区组编号，0-based |
-| `stripe_seq` | `INTEGER` | 可空 | 分区组内条带序号，0-based |
-| `pos` | `INTEGER` | 可空 | 条带内位置；`0..k-1` 为 DATA，`k..k+m-1` 为 EC |
+| `partition` | `INTEGER` | `NOT NULL` | 分区编号；EC/PAD 也使用 |
+| `pos` | `INTEGER` | `NOT NULL`，`>=0` | 条带内位置；`0..k-1` 为 DATA/PAD，`k..k+m-1` 为 EC |
 | `last_check` | `TIMESTAMPTZ` | 可空 | 最近一次校验时间 |
 
 检查约束：
@@ -101,14 +118,13 @@ arcset 层的逻辑 shard 清单；包含 DATA、EC、PAD 三类。
 
 唯一索引：
 
-- `UNIQUE(arcset, logical_path)`：同一 arcset 的逻辑路径唯一。
-- `UNIQUE(arcset, dataset_ref, seq) WHERE type='DATA'`：DATA 的 dataset 内序号唯一。
-- `UNIQUE(arcset, group_no, stripe_seq, pos)`：条带位置唯一。
-- `UNIQUE(arcset, partition, stripe_seq)`：一个 partition 在一个 stripe 中最多一个 shard。
+- `UNIQUE(stripe, pos)`：一个 stripe 每个位置最多一个 shard。
+- `UNIQUE(stripe, logical_path)`：stripe 内逻辑路径唯一。
+- `UNIQUE(dataset_ref, seq) WHERE type='DATA'`：DATA 的 dataset 内序号唯一。
 
-普通索引：`idx_t_shard_arcset`、`idx_t_shard_dataset_ref`、`idx_t_shard_partition`。
+普通索引：`idx_t_shard_stripe`、`idx_t_shard_dataset_ref`、`idx_t_shard_partition`。
 
-### 3.5 `t_shard_replica`
+### 3.6 `t_shard_replica`
 
 shard 的物理副本。一个 shard 可以有多个副本。
 
@@ -134,7 +150,7 @@ shard 的物理副本。一个 shard 可以有多个副本。
 
 当前实现只读取 `global` / `node`；`object` / `offline` 只保存元数据，实际取回由下游完成。
 
-### 3.6 `t_fs_mount`（已废弃）
+### 3.7 `t_fs_mount`（已废弃）
 
 旧版挂载记录表。新代码不写入；挂载状态以本机 OS 挂载表为准。
 

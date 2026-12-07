@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS t_shard (
   type TEXT NOT NULL DEFAULT 'DATA' CHECK (type = 'DATA'),
   logical_path TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'planned'
-    CHECK (state IN ('planned','packing','packed','failed')),
+    CHECK (state IN ('planned','packed')),
   file_size INTEGER,
   sha256 TEXT,
   metadata JSON,

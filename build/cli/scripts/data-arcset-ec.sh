@@ -24,6 +24,10 @@ if [ -z "$arcset_id" ]; then
 fi
 [ -n "$arcset_id" ] || die "arcset ID not found; pass --id or create arcset-create.result"
 
+group="${PACKFS_GROUP:-0}"
+stripe_seq="${PACKFS_STRIPE_SEQ:-}"
+[ -n "$stripe_seq" ] || die "PACKFS_STRIPE_SEQ is required"
+
 ensure_dirs
 meta="${PACKFS_EC_META_DIR:-${META_ROOT}/arcset-ec}"
 result="${PACKFS_EC_RESULT:-${RESULT_ROOT}/arcset-ec.result}"
@@ -31,9 +35,11 @@ rm -f "$result"
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
 
-log "shard ec: arcset=${arcset_id} metadata_out=${meta}"
-"$PACKFS_BIN" shard ec \
+log "stripe ec: arcset=${arcset_id} group=${group} stripe=${stripe_seq} metadata_out=${meta}"
+"$PACKFS_BIN" stripe ec \
     --arcset-id="$arcset_id" \
+    --group="$group" \
+    --stripe-seq="$stripe_seq" \
     --metadata-out="$meta" \
     "$@" | tee "$out"
 require_metadata_dir "$meta"

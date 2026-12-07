@@ -2,7 +2,7 @@
 
 `build/cli` 把 `packfs` CLI 编进容器，并在镜像里提供数据面 / 元数据面脚本。构建阶段编译 Go 代码，运行阶段只保留二进制、`jq` 和脚本。
 
-> 目标命令使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；当前脚本仍调用 `shard pad/ec/recover`、`arcset validate/recover`、`arcset import-ec`、`arcset import-shard`，迁移后同步。
+> 命令使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`。
 
 ## 构建
 
@@ -126,7 +126,7 @@ meta-arcset-export.sh   ── 读取 PG，写出 $PACKFS_ARC_ROOT/arcset.json
 | `meta-arcset-create.sh` | `arcset-create.result` | 所有 arcset 数据面/元数据面脚本 | `arcset_id`、`target_root`、`ec` |
 | `data-arcset-pad.sh` | `arcset-pad.result` | `meta-arcset-import-ec.sh --result` | `arcset_id`、`metadata_dir`（PAD） |
 | `data-arcset-ec.sh` | `arcset-ec.result` | `meta-arcset-import-ec.sh --result` | `arcset_id`、`metadata_dir`（EC） |
-| `data-arcset-recover.sh` | `arcset-recover.result` | `meta-arcset-import-recovered.sh --result` | `arcset_id`、`metadata_dir`（DATA/EC） |
+| `data-arcset-recover.sh` | `arcset-recover.result` | `meta-arcset-import-recovered.sh --result` | `arcset_id`、`metadata_dir`（DATA） |
 
 其他依赖不是文件交换，而是数据库/存储状态：
 
@@ -145,14 +145,14 @@ meta-arcset-export.sh   ── 读取 PG，写出 $PACKFS_ARC_ROOT/arcset.json
 |------|----------|------|
 | `data-dataset-pack.sh` | `shard pack` | 逐个打包计划中的 DATA shard；可接 `--dataset-result`，输出 metadata dir 列表 |
 | `data-dataset-unpack.sh` | `shard unpack` | 解包 dataset；可用 extra args 传 `--dataset-seq=N` |
-| `data-arcset-pad.sh` | `shard pad` | 为未满 stripe 生成 PAD，输出 `arcset-pad.result` |
-| `data-arcset-ec.sh` | `shard ec` | 为完整 stripe 生成 EC，输出 `arcset-ec.result` |
-| `data-arcset-recover.sh` | `shard recover` | 恢复缺失 shard，输出 `arcset-recover.result` |
+| `data-arcset-pad.sh` | `stripe pad` | 为一个 stripe 生成 PAD；需 `PACKFS_GROUP` / `PACKFS_STRIPE_SEQ` |
+| `data-arcset-ec.sh` | `stripe ec` | 为一个完整 stripe 生成全部 EC；需 `PACKFS_GROUP` / `PACKFS_STRIPE_SEQ` |
+| `data-arcset-recover.sh` | `stripe recover` | 重建一个 stripe 的坏 DATA；需 `PACKFS_GROUP` / `PACKFS_STRIPE_SEQ` |
 
-数据面脚本可追加原命令参数，例如：
+数据面脚本通过环境变量选择 stripe，例如：
 
 ```sh
-data-arcset-ec.sh --id=1 --group=0 --stripe-seq=0
+PACKFS_GROUP=0 PACKFS_STRIPE_SEQ=0 data-arcset-ec.sh --id=1
 data-dataset-unpack.sh --dataset-seq=0
 ```
 
@@ -170,14 +170,14 @@ data-dataset-unpack.sh --dataset-seq=0
 | `meta-arcset-import-data.sh` | `arcset import-data` | `--id` 或 `arcset-create.result` |
 | `meta-arcset-import-ec.sh` | `arcset import-parity` | `--result arcset-pad.result` / `arcset-ec.result`；脚本名暂保留 |
 | `meta-arcset-import-recovered.sh` | `arcset import-recovered` / `import-parity` | `--result arcset-recover.result`，按 TSV 列数选择命令（13 列为 DATA，11 列为 EC/PAD） |
-| `meta-arcset-validate.sh` | `arcset validate` | `PACKFS_VALIDATE_STAGE` 默认 `all` |
+| `meta-arcset-validate.sh` | `stripe validate` | 按 `stripe list` 循环校验每个 stripe |
 | `meta-arcset-export.sh` | `arcset export` | `PACKFS_EXPORT_ROOT` 默认 `$PACKFS_ARC_ROOT` |
 
 `arcset` 脚本的 ID 解析顺序：`--id`、`PACKFS_ARCSET_ID`、`$PACKFS_RESULT_ROOT/arcset-create.result`。
 
 ## 完整流程
 
-`pipeline.sh` 串起 dataset -> DATA -> arcset -> PAD/EC -> validate/export：
+`pipeline.sh` 串起 dataset -> DATA -> arcset -> PAD/EC -> validate/export，并按 `stripe list` 循环处理每个 stripe：
 
 ```sh
 mkdir -p /srv/packfs-work/source

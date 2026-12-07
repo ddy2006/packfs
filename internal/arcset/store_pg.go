@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -67,9 +69,8 @@ func (s *PGStore) Create(ctx context.Context, p CreateParams) (*Arcset, error) {
 	var id int64
 	err := s.Pool.QueryRow(ctx,
 		`INSERT INTO t_arcset
-		   (name, label, metadata, status, build_phase, health, parity_degraded,
-		    current_path, comment)
-		 VALUES ($1, NULLIF($2,''), $3::jsonb, 'defined', 'none', 'ok', false,
+		   (name, label, metadata, status, health, current_path, comment)
+		 VALUES ($1, NULLIF($2,''), $3::jsonb, 'building', 'ok',
 		         NULLIF($4,''), NULLIF($5,''))
 		 RETURNING id`,
 		p.Name, p.Label, string(metadataJSON), p.CurrentPath, p.Comment).Scan(&id)
@@ -80,11 +81,25 @@ func (s *PGStore) Create(ctx context.Context, p CreateParams) (*Arcset, error) {
 }
 
 func (s *PGStore) FindByID(ctx context.Context, id int64) (*Arcset, error) {
-	return s.scanArcset(s.Pool.QueryRow(ctx, arcsetSelect+` WHERE id = $1`, id))
+	a, err := s.scanArcset(s.Pool.QueryRow(ctx, arcsetSelect+` WHERE id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.deriveArcset(ctx, a); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 func (s *PGStore) FindByName(ctx context.Context, name string) (*Arcset, error) {
-	return s.scanArcset(s.Pool.QueryRow(ctx, arcsetSelect+` WHERE name = $1`, name))
+	a, err := s.scanArcset(s.Pool.QueryRow(ctx, arcsetSelect+` WHERE name = $1`, name))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.deriveArcset(ctx, a); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 func (s *PGStore) UpdateMetadata(ctx context.Context, id int64, metadata map[string]any) error {
@@ -117,22 +132,27 @@ func (s *PGStore) List(ctx context.Context, status string) ([]*Arcset, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := s.deriveArcset(ctx, a); err != nil {
+			return nil, err
+		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 const arcsetSelect = `SELECT id, name, COALESCE(label,''), COALESCE(metadata,'{}'::jsonb),
-	status, build_phase, health, parity_degraded, COALESCE(current_path,''),
-	last_check, COALESCE(comment,'')
+	status, health, COALESCE(current_path,''), last_check, COALESCE(comment,'')
 	FROM t_arcset`
 
 func (s *PGStore) scanArcset(row pgx.Row) (*Arcset, error) {
 	a := &Arcset{}
 	var metadata []byte
 	var lastCheck *time.Time
-	err := row.Scan(&a.ID, &a.Name, &a.Label, &metadata, &a.Status, &a.BuildPhase,
-		&a.Health, &a.ParityDegraded, &a.CurrentPath, &lastCheck, &a.Comment)
+	err := row.Scan(&a.ID, &a.Name, &a.Label, &metadata, &a.Status,
+		&a.Health, &a.CurrentPath, &lastCheck, &a.Comment)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("arcset not found")
 	}
@@ -153,8 +173,8 @@ func scanArcsetRow(rows pgx.Rows) (*Arcset, error) {
 	a := &Arcset{}
 	var metadata []byte
 	var lastCheck *time.Time
-	if err := rows.Scan(&a.ID, &a.Name, &a.Label, &metadata, &a.Status, &a.BuildPhase,
-		&a.Health, &a.ParityDegraded, &a.CurrentPath, &lastCheck, &a.Comment); err != nil {
+	if err := rows.Scan(&a.ID, &a.Name, &a.Label, &metadata, &a.Status,
+		&a.Health, &a.CurrentPath, &lastCheck, &a.Comment); err != nil {
 		return nil, fmt.Errorf("scan arcset: %w", err)
 	}
 	if lastCheck != nil {
@@ -167,7 +187,58 @@ func scanArcsetRow(rows pgx.Rows) (*Arcset, error) {
 	return a, nil
 }
 
-// AppendDataset registers a dataset in PG and sets the arcset to building/data.
+// deriveArcset fills display-only build_phase/parity fields from stripes.
+func (s *PGStore) deriveArcset(ctx context.Context, a *Arcset) error {
+	a.BuildPhase = "none"
+	a.ParityDegraded = false
+	k, m, err := ecMeta(a.Metadata)
+	if err != nil || m == 0 {
+		return nil
+	}
+	stripes, err := s.ListStripes(ctx, int64(a.ID), nil)
+	if err != nil {
+		return err
+	}
+	hasOpen := false
+	hasParityGap := false
+	for _, st := range stripes {
+		if st.DataCount+st.PadCount < k {
+			hasOpen = true
+		}
+		if st.ECState == "pending" || st.ECState == "stale" || st.ECCount < m {
+			hasParityGap = true
+		}
+	}
+	switch {
+	case hasOpen:
+		a.BuildPhase = "data"
+	case hasParityGap:
+		a.BuildPhase = "ec"
+	default:
+		a.BuildPhase = "none"
+	}
+	a.ParityDegraded = hasParityGap
+	return nil
+}
+
+func ecMeta(metadata map[string]any) (int, int, error) {
+	raw, _ := metadata["ec"].(string)
+	parts := strings.SplitN(raw, "+", 2)
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("invalid ec metadata %q", raw)
+	}
+	k, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid ec k %q", parts[0])
+	}
+	m, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid ec m %q", parts[1])
+	}
+	return k, m, nil
+}
+
+// AppendDataset registers a dataset in PG and returns the arcset to building.
 // It is idempotent for the same dataset/arcset pair.
 func (s *PGStore) AppendDataset(ctx context.Context, p AppendDatasetParams) (*Relation, error) {
 	if p.DatasetKey == "" {
@@ -184,10 +255,10 @@ func (s *PGStore) AppendDataset(ctx context.Context, p AppendDatasetParams) (*Re
 	}
 	defer tx.Rollback(ctx)
 
-	var status, phase, health string
+	var health string
 	err = tx.QueryRow(ctx,
-		`SELECT status, build_phase, health FROM t_arcset WHERE id = $1 FOR UPDATE`,
-		p.ArcsetID).Scan(&status, &phase, &health)
+		`SELECT health FROM t_arcset WHERE id = $1 FOR UPDATE`,
+		p.ArcsetID).Scan(&health)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("arcset %d not found", p.ArcsetID)
 	}
@@ -196,9 +267,6 @@ func (s *PGStore) AppendDataset(ctx context.Context, p AppendDatasetParams) (*Re
 	}
 	if health != "ok" {
 		return nil, fmt.Errorf("arcset health is %s", health)
-	}
-	if status == "building" && phase == "ec" {
-		return nil, fmt.Errorf("arcset is busy in build_phase=ec")
 	}
 
 	var datasetRefID int64
@@ -250,7 +318,7 @@ func (s *PGStore) AppendDataset(ctx context.Context, p AppendDatasetParams) (*Re
 	rel.AppendOrder = nextOrder
 
 	if _, err := tx.Exec(ctx,
-		`UPDATE t_arcset SET status='building', build_phase='data' WHERE id=$1`,
+		`UPDATE t_arcset SET status='building' WHERE id=$1`,
 		p.ArcsetID); err != nil {
 		return nil, fmt.Errorf("update arcset state: %w", err)
 	}

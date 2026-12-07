@@ -19,7 +19,7 @@
 | [storage-architecture.md](storage-architecture.md) | 两层数据库：dataset SQLite + 全局 PostgreSQL | P0 | 已确认 |
 | [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 部分实现（核心）；固定目录/默认根为目标 |
 | [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认；stripe 命令迁移待代码 |
-| [validate.md](validate.md) | stripe 级 DATA SHA、dataset 校验流水线、EC 加载与恢复 | P0 | 目标设计（2026-12-07），代码待迁移 |
+| [validate.md](validate.md) | stripe 级 DATA SHA、dataset 校验流水线、EC 加载与恢复 | P0 | 已实现（2026-12-07） |
 | [../data-plane/local-io.md](../data-plane/local-io.md) | 百 GB 级 shard 分块流式 I/O、SHA 生命周期、设备自适应、tmpfs 与基准扩展 | P0 | P0 代码完成，待 dcu 验证；bin 双路径/EC/recover/preload/unpack/copy 已接入 |
 | [../data-plane/ec-benchmark.md](../data-plane/ec-benchmark.md) | 8+4 shard EC 生成/校验/恢复的测试口径、SOP 和优化基线 | P1 | 初稿；P1a 5GB/25GB 已完成，P1b 暂不触发 |
 | [../data-plane/benchmark.md](../data-plane/benchmark.md) | validate/recover/pack/unpack/copy 与原始数据加载实验计划 | P1 | 初稿；validate 已改为 stripe 级 DATA SHA；pack/unpack/copy 基准待做 |
@@ -62,17 +62,16 @@
 已实现并验收：
 
 - dataset：`dataset create` 计划、`shard pack`、`dataset import-shard`、`dataset mark-built`、`dataset list-shards`、副本登记。
-- arcset 控制面：`create`、`append`（不冻结）、`import-shard`、`import-data`、`import-ec`、`import-recovered`、`complete`、`expand`、`export`、`list/show`。complete 只做布局完整性检查。
-- 数据面：`shard pack/preload/unpack/copy/verify/path`、`shard ec/pad/recover`；`stripe list/show/pad/ec/validate/recover` 是目标设计，代码待迁移。EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
+- arcset 控制面：`create`、`append`（不冻结）、`import-data`、`import-parity`、`import-recovered`、`complete`、`expand`、`export`、`list/show`。complete 只做布局完整性检查。
+- 数据面：`shard pack/preload/unpack/copy/verify/path`、`stripe list/show/pad/ec/validate/recover`。EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
 - FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表；Linux FUSE3 实测通过。
-- `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 通过全流程验收。
+- `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 更新。
 - WebUI 已拆为独立 `packfs-webui` 并切换到新 API（分页、shard 详情、副本、import-recovered）；旧 API、`makeec`、`recoverec.Run`、旧 astro 示例已删除。
 
-目标设计：`objects.md` 定义四类对象和 `stripe` 命令；当前代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`、`arcset import-shard`、`arcset import-ec`，切换前以 `objects.md` 第 10 节差异表为准。
+`objects.md` 定义四类对象和 `stripe` 命令；旧 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard/import-ec` 已移除。
 
 尚未完成：
 
-- `t_stripe` 与 `stripe list/show/pad/ec/validate/recover` 的目标结构尚未落到代码；当前仍是 `t_shard` 直挂 arcset 和旧命令。
 - 固定目录模型尚未落地：`$STORE_ROOT/datasets/<dataset_key>/`、`$STORE_ROOT/arcsets/<arcset_key>/`、`arcset_key`、`default_root`/`node_root` 仍是目标能力。
 - dataset 的 FUSE 挂载和 `fsck --dataset-db` 仍只读 `shard_root`，尚未接入 `t_shard_replica` 与 PG 回退。
 - macOS + osxfuse 环境未能完成真实挂载；Linux 已验收。

@@ -151,7 +151,7 @@ packfs fs umount --mount-point=/tmp/packfs-mnt
 | `Makefile` | `build` / `run` / `run-ec` / `test` / `shell` / `clean` |
 | `docker-test.sh` | 环境变量控制的 Docker 测试入口 |
 
-旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除；目标设计由外部流水线调用 `shard pack/copy` 与 `stripe pad/ec/recover`，当前脚本仍使用旧命令。
+旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除；外部流水线调用 `shard pack/copy` 与 `stripe pad/ec/recover`。
 
 `full-pipeline.sh` 实际执行：
 
@@ -169,7 +169,7 @@ simulate
 → 删除一个 DATA 副本 → stripe recover → arcset import-recovered → 按 stripe validate → arcset complete
 ```
 
-> 目标命令按 `stripe` 命名，并新增 `arcset import-parity` / `import-recovered`；当前示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`、`arcset import-ec`、`arcset import-shard`，迁移后同步。
+> 示例脚本使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`。
 
 ## 验收标准
 

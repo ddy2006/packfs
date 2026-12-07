@@ -79,8 +79,8 @@ for result in "${result_files[@]}"; do
         esac
         [ -n "$value" ] || die "empty metadata_dir in $result"
         require_metadata_dir "$value"
-        log "arcset import-ec: arcset=${arcset_id} metadata_dir=${value}"
-        "$PACKFS_BIN" arcset import-ec \
+        log "arcset import-parity: arcset=${arcset_id} metadata_dir=${value}"
+        "$PACKFS_BIN" arcset import-parity \
             --id="$arcset_id" \
             --metadata-dir="$value"
         found=1

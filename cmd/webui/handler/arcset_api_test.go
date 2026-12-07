@@ -86,8 +86,8 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		}
 	}
 
-	// Data plane: PAD then EC; metadata plane: API import-ec.
-	padRes, err := ecbuild.Pad(context.Background(), pool, ecbuild.Options{ArcsetID: arc.ID})
+	// Data plane: PAD then EC; metadata plane: API import-parity.
+	padRes, err := ecbuild.Pad(context.Background(), pool, ecbuild.Options{ArcsetID: arc.ID, Group: 0, Stripe: 0})
 	if err != nil {
 		t.Fatalf("pad: %v", err)
 	}
@@ -95,12 +95,12 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if err := shardmeta.WriteArcset(padDir, padRes.Shards, padRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	code, env := doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-ec",
+	code, env := doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-parity",
 		map[string]any{"metadata_dir": padDir})
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("import pad: code=%d body=%+v", code, env)
 	}
-	ecRes, err := ecbuild.EC(context.Background(), pool, ecbuild.Options{ArcsetID: arc.ID})
+	ecRes, err := ecbuild.EC(context.Background(), pool, ecbuild.Options{ArcsetID: arc.ID, Group: 0, Stripe: 0})
 	if err != nil {
 		t.Fatalf("ec: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if err := shardmeta.WriteArcset(ecDir, ecRes.Shards, ecRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-ec",
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-parity",
 		map[string]any{"metadata_dir": ecDir})
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("import ec: code=%d body=%+v", code, env)

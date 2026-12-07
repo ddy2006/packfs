@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Metadata plane: import a shard recover result.
+# Metadata plane: import a stripe recover result.
 #
 # Usage:
 #   meta-arcset-import-recovered.sh [--id=ID] [--result FILE]
 #
 # The TSV shape determines the target command:
-#   recovered DATA metadata (13 columns) -> arcset import-shard
-#   EC/PAD metadata (11 columns)         -> arcset import-ec
+#   recovered DATA metadata (13 columns) -> arcset import-recovered
+#   EC/PAD metadata (11 columns)         -> arcset import-parity
 # Dataset pack metadata (8 columns) is consumed by meta-dataset-import.sh.
 
 source "$(dirname "$0")/common.sh"
@@ -62,14 +62,14 @@ require_metadata_dir "$meta"
 columns="$(awk -F '\t' 'NR == 1 { print NF; exit }' "${meta}/shards.tsv")"
 case "$columns" in
     13)
-        log "arcset import-shard (recovered DATA): arcset=${arcset_id} metadata_dir=${meta}"
-        "$PACKFS_BIN" arcset import-shard \
+        log "arcset import-recovered (DATA): arcset=${arcset_id} metadata_dir=${meta}"
+        "$PACKFS_BIN" arcset import-recovered \
             --id="$arcset_id" \
             --metadata-dir="$meta"
         ;;
     11)
-        log "arcset import-ec (recovered EC/PAD): arcset=${arcset_id} metadata_dir=${meta}"
-        "$PACKFS_BIN" arcset import-ec \
+        log "arcset import-parity (EC/PAD): arcset=${arcset_id} metadata_dir=${meta}"
+        "$PACKFS_BIN" arcset import-parity \
             --id="$arcset_id" \
             --metadata-dir="$meta"
         ;;

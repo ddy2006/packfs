@@ -72,9 +72,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/arcsets/{id}", s.getArcset)
 	mux.HandleFunc("GET /api/arcsets/{id}/datasets", s.listArcsetDatasets)
 	mux.HandleFunc("POST /api/arcsets/{id}/append", s.appendDataset)
-	mux.HandleFunc("POST /api/arcsets/{id}/import-shard", s.importArcsetShard)
 	mux.HandleFunc("POST /api/arcsets/{id}/import-data", s.importArcsetData)
-	mux.HandleFunc("POST /api/arcsets/{id}/import-ec", s.importArcsetEC)
+	mux.HandleFunc("POST /api/arcsets/{id}/import-parity", s.importArcsetParity)
 	mux.HandleFunc("POST /api/arcsets/{id}/import-recovered", s.importArcsetRecovered)
 	mux.HandleFunc("POST /api/arcsets/{id}/add-replica", s.addArcsetReplica)
 	mux.HandleFunc("DELETE /api/arcsets/{id}/shards/{shardID}/replicas/{replicaID}", s.deleteArcsetReplica)
@@ -84,6 +83,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/arcsets/{id}/export", s.exportArcset)
 	mux.HandleFunc("GET /api/arcsets/{id}/shards", s.listArcsetShards)
 	mux.HandleFunc("GET /api/arcsets/{id}/shards/{shardID}", s.getArcsetShard)
+	mux.HandleFunc("GET /api/arcsets/{id}/stripes", s.listArcsetStripes)
+	mux.HandleFunc("GET /api/arcsets/{id}/stripes/{group}/{seq}", s.getArcsetStripe)
 	mux.HandleFunc("GET /api/arcsets/{id}/plan", s.arcsetPlan)
 
 	// FUSE mounts and integrity checks

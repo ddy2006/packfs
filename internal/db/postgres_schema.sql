@@ -18,13 +18,10 @@ CREATE TABLE IF NOT EXISTS t_arcset (
   name TEXT NOT NULL UNIQUE,
   label TEXT,
   metadata JSONB NOT NULL DEFAULT '{}',
-  status TEXT NOT NULL DEFAULT 'defined'
-    CHECK (status IN ('defined','building','completed')),
-  build_phase TEXT NOT NULL DEFAULT 'none'
-    CHECK (build_phase IN ('data','ec','none')),
+  status TEXT NOT NULL DEFAULT 'building'
+    CHECK (status IN ('building','completed')),
   health TEXT NOT NULL DEFAULT 'ok'
     CHECK (health IN ('ok','degraded','failed')),
-  parity_degraded BOOLEAN NOT NULL DEFAULT false,
   current_path TEXT,
   last_check TIMESTAMPTZ,
   comment TEXT
@@ -47,9 +44,26 @@ CREATE TABLE IF NOT EXISTS r_arcset_dataset_ref (
 CREATE INDEX IF NOT EXISTS idx_r_arcset_dataset_ref__dataset_ref
   ON r_arcset_dataset_ref(dataset_ref);
 
-CREATE TABLE IF NOT EXISTS t_shard (
+CREATE TABLE IF NOT EXISTS t_stripe (
   id BIGSERIAL PRIMARY KEY,
   arcset BIGINT NOT NULL REFERENCES t_arcset(id) ON DELETE CASCADE,
+  group_no INTEGER NOT NULL,
+  stripe_seq INTEGER NOT NULL,
+  padded_size BIGINT NOT NULL DEFAULT 0,
+  ec_state TEXT NOT NULL DEFAULT 'none'
+    CHECK (ec_state IN ('none','pending','ready','stale')),
+  metadata JSONB NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (arcset, group_no, stripe_seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_t_stripe_arcset ON t_stripe(arcset);
+CREATE INDEX IF NOT EXISTS idx_t_stripe_ec_state ON t_stripe(arcset, ec_state);
+
+CREATE TABLE IF NOT EXISTS t_shard (
+  id BIGSERIAL PRIMARY KEY,
+  stripe BIGINT NOT NULL REFERENCES t_stripe(id) ON DELETE CASCADE,
   dataset_ref BIGINT REFERENCES t_dataset_ref(id) ON DELETE CASCADE,
   dataset_key TEXT,
   seq INTEGER,                 -- DATA 的 dataset 内序号；EC/PAD 为空
@@ -58,10 +72,8 @@ CREATE TABLE IF NOT EXISTS t_shard (
   file_size BIGINT NOT NULL DEFAULT 0,
   sha256 TEXT,
   metadata JSONB NOT NULL DEFAULT '{}',
-  partition INTEGER,
-  group_no INTEGER,
-  stripe_seq INTEGER,
-  pos INTEGER,
+  partition INTEGER NOT NULL,
+  pos INTEGER NOT NULL CHECK (pos >= 0),
   last_check TIMESTAMPTZ,
   CHECK (
     (type = 'DATA' AND dataset_ref IS NOT NULL
@@ -71,17 +83,26 @@ CREATE TABLE IF NOT EXISTS t_shard (
   )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_logical
-  ON t_shard(arcset, logical_path);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_data_seq
-  ON t_shard(arcset, dataset_ref, seq) WHERE type = 'DATA';
 CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_stripe_pos
-  ON t_shard(arcset, group_no, stripe_seq, pos);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_partition_seq
-  ON t_shard(arcset, partition, stripe_seq);
-CREATE INDEX IF NOT EXISTS idx_t_shard_arcset ON t_shard(arcset);
+  ON t_shard(stripe, pos);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_stripe_logical
+  ON t_shard(stripe, logical_path);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_t_shard_data_seq
+  ON t_shard(dataset_ref, seq) WHERE type = 'DATA';
+CREATE INDEX IF NOT EXISTS idx_t_shard_stripe ON t_shard(stripe);
 CREATE INDEX IF NOT EXISTS idx_t_shard_dataset_ref ON t_shard(dataset_ref);
-CREATE INDEX IF NOT EXISTS idx_t_shard_partition ON t_shard(arcset, partition);
+CREATE INDEX IF NOT EXISTS idx_t_shard_partition ON t_shard(partition);
+
+CREATE OR REPLACE VIEW v_stripe AS
+SELECT s.id, s.arcset, s.group_no, s.stripe_seq, s.padded_size, s.ec_state,
+       count(sh.id) FILTER (WHERE sh.type = 'DATA') AS data_count,
+       count(sh.id) FILTER (WHERE sh.type = 'EC')   AS ec_count,
+       count(sh.id) FILTER (WHERE sh.type = 'PAD')  AS pad_count,
+       min(sh.pos) AS min_pos,
+       max(sh.pos) AS max_pos
+FROM t_stripe s
+LEFT JOIN t_shard sh ON sh.stripe = s.id
+GROUP BY s.id, s.arcset, s.group_no, s.stripe_seq, s.padded_size, s.ec_state;
 
 CREATE TABLE IF NOT EXISTS t_shard_replica (
   id BIGSERIAL PRIMARY KEY,

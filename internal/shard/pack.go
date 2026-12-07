@@ -168,13 +168,10 @@ func findPlannedShard(ctx context.Context, db *sql.DB, datasetID, seq int) (int,
 	if err != nil {
 		return 0, "", errors.WrapE(err, "query planned shard", "dataset_seq", seq)
 	}
-	if state == "packed" {
-		// Repacking is allowed; the file is regenerated and checksum re-verified.
-		return id, logicalPath, nil
+	if state != "planned" && state != "packed" {
+		return 0, "", errors.E("shard has invalid state", "dataset_seq", seq, "state", state)
 	}
-	if state == "failed" {
-		return id, logicalPath, nil
-	}
+	// Repacking is allowed; the file is regenerated and checksum re-verified.
 	return id, logicalPath, nil
 }
 

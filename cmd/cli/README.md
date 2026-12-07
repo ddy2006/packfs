@@ -2,7 +2,7 @@
 
 > 2026-12 设计：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 已移除。完整命令语义见 `docs/design/commands-db.md`。
 >
-> 目标对象模型使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；当前二进制仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`、`arcset import-shard`、`arcset import-ec`，迁移后本文同步。
+> 对象模型使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；旧 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard/import-ec` 已移除。
 
 ## 代码架构
 
@@ -14,7 +14,8 @@ cmd/cli/
 ├── root.go               # package main：rootCmd、日志初始化、错误处理
 ├── dataset/dataset.go    # dataset 元数据面命令
 ├── arcset/arcset.go      # arcset 元数据面命令
-├── shard/shard.go        # shard 数据面命令
+├── shard/shard.go        # 单 shard 数据面命令
+├── stripe/stripe.go      # stripe 数据面命令
 └── fs/fs.go              # mount、umount、list、fsck
 ```
 

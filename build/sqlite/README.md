@@ -2,7 +2,7 @@
 
 本目录的 [`dataset_schema.sql`](dataset_schema.sql) 定义单个 dataset 的本地元数据。每个 dataset 一个 SQLite 文件，默认文件名为 `<dataset_uid>.db`。
 
-> 目标设计见 [docs/design/objects.md](../../docs/design/objects.md)：`t_shard.state` 只保留 `planned` / `packed`，删除 `packing` / `failed`。当前 SQL 尚未迁移，本文仍描述当前结构。
+> 表结构按 [docs/design/objects.md](../../docs/design/objects.md) 实现：`t_shard.state` 只允许 `planned` / `packed`。
 
 ## 1. 作用与边界
 
@@ -72,7 +72,7 @@ dataset 层的 DATA shard 计划和构建结果。一个 shard 由多个 segment
 | `seq` | `INTEGER` | `NOT NULL`，`UNIQUE(dataset, seq)` | dataset 内的 shard 序号，0-based |
 | `type` | `TEXT` | `NOT NULL DEFAULT 'DATA'`，仅允许 `DATA` | dataset 层只有 DATA shard |
 | `logical_path` | `TEXT` | `NOT NULL` | shard 在 dataset shard 根下的相对路径，通常是 `0000.<format>` |
-| `state` | `TEXT` | `NOT NULL DEFAULT 'planned'`，取值 `planned/packing/packed/failed` | 构建状态；`mark-built` 要求全部为 `packed` |
+| `state` | `TEXT` | `NOT NULL DEFAULT 'planned'`，取值 `planned/packed` | 构建状态；`mark-built` 要求全部为 `packed` |
 | `file_size` | `INTEGER` | 可空 | 实际 shard 文件大小；打包后写入 |
 | `sha256` | `TEXT` | 可空 | 实际 shard 文件 SHA-256；打包后写入 |
 | `metadata` | `JSON` | 可空 | shard 扩展信息 |

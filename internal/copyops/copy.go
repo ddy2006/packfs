@@ -13,7 +13,7 @@ import (
 	"github.com/ddy2006/packfs/internal/shardio"
 )
 
-// Options controls one shard copy/move batch.
+// Options controls one shard copy batch.
 type Options struct {
 	Shards    []location.ShardPath
 	ToKind    string
@@ -22,7 +22,6 @@ type Options struct {
 	FromKind  string
 	FromNode  string
 	FromRoot  string
-	Move      bool
 	IOMode    string
 	ChunkSize int
 }
@@ -39,7 +38,7 @@ type Result struct {
 	SHA256      string
 }
 
-// Copy copies or moves each shard to ToRoot/<logical_path>.
+// Copy copies each shard to ToRoot/<logical_path>.
 func Copy(ctx context.Context, opts Options) ([]Result, error) {
 	if opts.ToRoot == "" {
 		return nil, fmt.Errorf("target root is required")
@@ -71,11 +70,6 @@ func Copy(ctx context.Context, opts Options) ([]Result, error) {
 		}
 		if err != nil {
 			return out, fmt.Errorf("copy %s: %w", sh.LogicalPath, err)
-		}
-		if opts.Move {
-			if err := os.Remove(src.Path); err != nil {
-				return out, fmt.Errorf("remove source %s: %w", src.Path, err)
-			}
 		}
 		info, _ := os.Stat(targetPath)
 		var size int64

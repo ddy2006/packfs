@@ -93,7 +93,8 @@ func (s *PGStore) ListArcsetReplicas(ctx context.Context, arcsetID int64) (map[i
 		        r.priority, COALESCE(r.metadata,'{}'::jsonb), r.last_check
 		 FROM t_shard_replica r
 		 JOIN t_shard s ON s.id = r.shard
-		 WHERE s.arcset = $1
+		 JOIN t_stripe st ON st.id = s.stripe
+		 WHERE st.arcset = $1
 		 ORDER BY r.shard, r.priority, r.id`, arcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("list arcset replicas: %w", err)

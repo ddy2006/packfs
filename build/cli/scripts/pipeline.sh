@@ -58,13 +58,31 @@ meta-arcset-append.sh --id="$arcset_id" \
     --dataset-result "${RESULT_ROOT}/dataset-pack.result"
 meta-arcset-import-data.sh --id="$arcset_id"
 
-log "pipeline: PAD (data plane) + import-ec (metadata plane)"
-data-arcset-pad.sh --id="$arcset_id"
-meta-arcset-import-ec.sh --id="$arcset_id" --result "${RESULT_ROOT}/arcset-pad.result"
+log "pipeline: PAD (data plane) + import-parity (metadata plane)"
+pad_root="${META_ROOT}/arcset-pad"
+while read -r g s; do
+    dir="${pad_root}/${g}-${s}"
+    PACKFS_GROUP="$g" PACKFS_STRIPE_SEQ="$s" PACKFS_PAD_META_DIR="$dir" \
+        data-arcset-pad.sh --id="$arcset_id"
+    "$PACKFS_BIN" arcset import-parity --id="$arcset_id" --metadata-dir="$dir"
+done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+')
 
-log "pipeline: EC (data plane) + import-ec (metadata plane)"
-data-arcset-ec.sh --id="$arcset_id"
-meta-arcset-import-ec.sh --id="$arcset_id" --result "${RESULT_ROOT}/arcset-ec.result"
+log "pipeline: EC (data plane) + import-parity (metadata plane)"
+ec_root="${META_ROOT}/arcset-ec"
+while read -r g s; do
+    dir="${ec_root}/${g}-${s}"
+    PACKFS_GROUP="$g" PACKFS_STRIPE_SEQ="$s" PACKFS_EC_META_DIR="$dir" \
+        data-arcset-ec.sh --id="$arcset_id"
+    "$PACKFS_BIN" arcset import-parity --id="$arcset_id" --metadata-dir="$dir"
+done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+')
 
 log "pipeline: validate/export (metadata plane)"
 meta-arcset-validate.sh --id="$arcset_id"

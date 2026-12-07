@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Metadata plane: validate DATA/EC shards and update arcset health/status.
+# Metadata plane: validate DATA/PAD shards of every stripe.
 #
 # Usage:
-#   meta-arcset-validate.sh [--id=ID] [extra args]
+#   meta-arcset-validate.sh [--id=ID]
 #
-# PACKFS_VALIDATE_STAGE selects data, ec, or all (default: all).
+# Stripe validate is data-plane read-only; it never updates health/status.
 
 source "$(dirname "$0")/common.sh"
 require_pg
@@ -23,9 +23,19 @@ if [ -z "$arcset_id" ]; then
 fi
 [ -n "$arcset_id" ] || die "arcset ID not found; pass --id or create arcset-create.result"
 
-stage="${PACKFS_VALIDATE_STAGE:-all}"
-log "arcset validate: arcset=${arcset_id} stage=${stage}"
-"$PACKFS_BIN" arcset validate \
-    --id="$arcset_id" \
-    --stage="$stage" \
-    "$@"
+failed=0
+while read -r g s; do
+    log "stripe validate: arcset=${arcset_id} group=${g} stripe=${s}"
+    if ! "$PACKFS_BIN" stripe validate \
+        --arcset-id="$arcset_id" \
+        --group="$g" \
+        --stripe-seq="$s" "$@"; then
+        failed=1
+    fi
+done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+')
+
+[ "$failed" -eq 0 ] || die "one or more stripes failed validation"

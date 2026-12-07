@@ -48,7 +48,7 @@ packfs arcset complete --id=1
 packfs arcset export --id=1
 ```
 
-> 以上是目标命令；当前二进制仍使用 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard/import-ec`，切换前以 `docs/design/objects.md` 第 10 节差异表为准。
+> 以上命令已按 `docs/design/objects.md` 的四类对象模型实现。
 
 `arcset complete` 只检查 PG 布局完整性并置 `status=completed`，不读取 shard 文件，也不代表全量 SHA/EC 校验通过。`arcset export` 要求 `status=completed`，manifest 会带出 `health` 和 `parity_degraded`。
 

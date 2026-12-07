@@ -5,11 +5,12 @@ import (
 	"fmt"
 
 	"github.com/ddy2006/packfs/internal/arcset"
+	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/shardmeta"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ImportRecoveredData consumes shard recover output for a DATA shard.
+// ImportRecoveredData consumes stripe recover output for DATA shards.
 func ImportRecoveredData(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metadataDir string) (int, error) {
 	shards, replicas, err := shardmeta.ReadArcsetData(metadataDir)
 	if err != nil {
@@ -19,6 +20,14 @@ func ImportRecoveredData(ctx context.Context, pool *pgxpool.Pool, arcsetID int64
 		return 0, fmt.Errorf("metadata contains no recovered DATA rows")
 	}
 	store := arcset.NewPGStore(pool)
+	a, err := store.FindByID(ctx, arcsetID)
+	if err != nil {
+		return 0, fmt.Errorf("find arcset: %w", err)
+	}
+	cfg, err := ec.ParseConfig(metaString(a.Metadata, "ec"))
+	if err != nil {
+		return 0, fmt.Errorf("parse arcset ec: %w", err)
+	}
 	imported := 0
 	for _, rec := range shards {
 		if rec.Type != "DATA" {
@@ -50,6 +59,20 @@ func ImportRecoveredData(ctx context.Context, pool *pgxpool.Pool, arcsetID int64
 		row.Metadata["data_bytes"] = rec.OriginalSize
 		if err := store.UpdateShardData(ctx, row); err != nil {
 			return imported, err
+		}
+		if cfg.M > 0 {
+			st, err := store.FindStripeByID(ctx, row.StripeID)
+			if err != nil {
+				return imported, err
+			}
+			if st != nil && (st.ECCount > 0 || st.ECState == "ready" || st.ECState == "stale") {
+				if _, err := store.DeleteECShardsForStripe(ctx, st.ID); err != nil {
+					return imported, err
+				}
+				if err := store.MarkStripeStale(ctx, st.ID); err != nil {
+					return imported, err
+				}
+			}
 		}
 		imported++
 	}

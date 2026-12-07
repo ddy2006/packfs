@@ -37,9 +37,13 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 	if err != nil {
 		return nil, fmt.Errorf("list shards: %w", err)
 	}
+	stripeRows, err := store.ListStripes(ctx, arcsetID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list stripes: %w", err)
+	}
 	result := &CompleteResult{
 		ArcsetID: arcsetID, Status: "completed",
-		Stripes: countStripes(rows), Shards: len(rows),
+		Stripes: len(stripeRows), Shards: len(rows),
 	}
 	if a.Status == "completed" {
 		return result, nil
@@ -54,6 +58,13 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid ec metadata: %w", err)
+	}
+	if len(stripeRows) == 0 {
+		return nil, fmt.Errorf("arcset has no stripes")
+	}
+	stripeState := make(map[completeStripeKey]*arcset.StripeRow, len(stripeRows))
+	for _, st := range stripeRows {
+		stripeState[completeStripeKey{st.GroupNo, st.StripeSeq}] = st
 	}
 	relations, err := store.ListRelations(ctx, arcsetID)
 	if err != nil {
@@ -88,6 +99,10 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 			return nil, fmt.Errorf("shard %s has invalid pos=%d", row.FilePath, pos)
 		}
 		key := completeStripeKey{*row.GroupNo, *row.StripeSeq}
+		if stripeState[key] == nil {
+			return nil, fmt.Errorf("shard %s references unknown stripe group=%d seq=%d",
+				row.FilePath, key.group, key.stripe)
+		}
 		if stripes[key] == nil {
 			stripes[key] = map[int]*arcset.ShardRow{}
 		}
@@ -110,6 +125,9 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 			}
 			dataCounts[*row.DatasetRef]++
 		case "EC":
+			if cfg.M == 0 {
+				return nil, fmt.Errorf("EC shard %s requires m>0", row.FilePath)
+			}
 			if pos < cfg.K {
 				return nil, fmt.Errorf("EC shard %s is at DATA pos=%d", row.FilePath, pos)
 			}
@@ -117,6 +135,9 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 				return nil, fmt.Errorf("EC shard %s has no SHA-256", row.FilePath)
 			}
 		case "PAD":
+			if cfg.M == 0 {
+				return nil, fmt.Errorf("PAD shard %s requires m>0", row.FilePath)
+			}
 			if pos >= cfg.K {
 				return nil, fmt.Errorf("PAD shard %s is at EC pos=%d", row.FilePath, pos)
 			}
@@ -142,9 +163,33 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 			return nil, fmt.Errorf("DATA shards reference unknown dataset_ref %d", ref)
 		}
 	}
-	for key, positions := range stripes {
+	for key, st := range stripeState {
+		positions := stripes[key]
+		if cfg.M == 0 {
+			if st.ECState != "none" {
+				return nil, fmt.Errorf("stripe group=%d seq=%d has ec_state=%s, want none",
+					key.group, key.stripe, st.ECState)
+			}
+			if len(positions) == 0 {
+				return nil, fmt.Errorf("stripe group=%d seq=%d has no shards",
+					key.group, key.stripe)
+			}
+			continue
+		}
+		if !st.Full(cfg.K) {
+			return nil, fmt.Errorf("stripe group=%d seq=%d has %d DATA/PAD positions, want %d",
+				key.group, key.stripe, st.DataCount+st.PadCount, cfg.K)
+		}
+		if st.ECCount != cfg.M {
+			return nil, fmt.Errorf("stripe group=%d seq=%d has %d EC rows, want %d",
+				key.group, key.stripe, st.ECCount, cfg.M)
+		}
+		if st.ECState != "ready" {
+			return nil, fmt.Errorf("stripe group=%d seq=%d has ec_state=%s, want ready",
+				key.group, key.stripe, st.ECState)
+		}
 		for pos := 0; pos < cfg.K; pos++ {
-			if positions[pos] == nil && cfg.M > 0 {
+			if positions[pos] == nil {
 				return nil, fmt.Errorf("stripe group=%d seq=%d is missing pos=%d",
 					key.group, key.stripe, pos)
 			}
@@ -160,15 +205,4 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 		return nil, err
 	}
 	return result, nil
-}
-
-func countStripes(rows []*arcset.ShardRow) int {
-	seen := map[completeStripeKey]bool{}
-	for _, row := range rows {
-		if row.GroupNo == nil || row.StripeSeq == nil {
-			continue
-		}
-		seen[completeStripeKey{*row.GroupNo, *row.StripeSeq}] = true
-	}
-	return len(seen)
 }

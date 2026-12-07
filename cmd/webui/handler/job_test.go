@@ -203,3 +203,35 @@ func TestJobAPICancelAndLogs(t *testing.T) {
 		t.Fatalf("unexpected canceled job: %+v err=%v", v, err)
 	}
 }
+
+func TestFullPipelineStepsIncludeComplete(t *testing.T) {
+	root := t.TempDir()
+	for _, ec := range []string{"4", "4+2"} {
+		req := &createJobRequest{
+			Type: "full_pipeline", RootDir: root, Export: true,
+			Arcset: &createArcsetSpec{
+				Name: "arc", TargetRoot: root, EC: ec,
+				PartitionCapacity: "1GiB",
+			},
+		}
+		steps, err := validateJobRequest(req)
+		if err != nil {
+			t.Fatalf("ec=%s: %v", ec, err)
+		}
+		complete, export := -1, -1
+		for i, name := range steps {
+			switch name {
+			case "arcset.complete":
+				complete = i
+			case "arcset.export":
+				export = i
+			}
+		}
+		if complete < 0 {
+			t.Fatalf("ec=%s: arcset.complete missing from %v", ec, steps)
+		}
+		if export < 0 || complete > export {
+			t.Fatalf("ec=%s: complete=%d export=%d steps=%v", ec, complete, export, steps)
+		}
+	}
+}

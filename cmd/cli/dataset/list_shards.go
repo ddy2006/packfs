@@ -43,6 +43,6 @@ func listShardsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite (default ./dataset.db)")
-	cmd.Flags().String("state", "", "filter: planned / packing / packed / failed")
+	cmd.Flags().String("state", "", "filter: planned / packed")
 	return cmd
 }

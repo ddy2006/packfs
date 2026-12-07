@@ -44,8 +44,8 @@ EC 生成/校验/恢复的基线单独见 [ec-benchmark.md](ec-benchmark.md)，�
 | `shard pack` (bin) | stream 分块读、写 shard、写时 SHA；legacy 整 segment 读入内存 | P0 完成 | 代码和等价性测试已有；**没有独立性能数据** |
 | `shard copy` | stream `CopyRange` + `AtomicWriter`；legacy `io.Copy` | P0.5 完成 | 只有功能测试；**没有性能数据** |
 | `shard unpack` (bin) | stream 按 segment 写原始文件；不计算 SHA；legacy 整 shard 读入内存 | P0.5 完成 | 只有功能测试；**没有性能数据** |
-| `shard verify` / `stripe validate` | stripe validate 对单 stripe 读 DATA 做 SHA | 目标设计（当前 `arcset validate`） | 不读 EC、不做 RS；EC 在恢复时用 `shard verify` 校验 |
-| `stripe recover` | 读取 survivor，重建该 stripe 的全部坏 DATA；写时 SHA | 目标设计（当前 `arcset recover`） | 目标设计只重建 DATA；EC 用 `stripe ec` |
+| `shard verify` / `stripe validate` | stripe validate 对单 stripe 读 DATA 做 SHA | 已实现 | 不读 EC、不做 RS；EC 在恢复时用 `shard verify` 校验 |
+| `stripe recover` | 读取 survivor，重建该 stripe 的全部坏 DATA；写时 SHA | 已实现 | 只重建 DATA；EC 用 `stripe ec` |
 
 ### 2.2 已有实测结论
 

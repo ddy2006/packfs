@@ -3,8 +3,8 @@
 #
 #   simulate -> dataset create -> shard pack/import -> mark-built
 #   -> shard unpack -> arcset create/append/import-data
-#   -> shard pad/import-ec -> shard ec/import-ec -> per-stripe validate -> complete/export
-#   -> shard recover/import-shard -> validate
+#   -> stripe pad/import-parity -> stripe ec/import-parity -> per-stripe validate -> complete/export
+#   -> stripe recover/import-recovered -> validate
 #
 # Usage:
 #   bash full-pipeline.sh
@@ -136,28 +136,37 @@ if [ -n "$WITH_EC" ]; then
   "$PACKFS" arcset append --id="$AS_ID" --dataset-db="$DS_DB"
   "$PACKFS" arcset import-data --id="$AS_ID"
 
-  echo ">>> shard pad + arcset import-ec"
-  PAD_META="$META_DIR/pad"
-  "$PACKFS" shard pad --arcset-id="$AS_ID" --metadata-out="$PAD_META"
-  "$PACKFS" arcset import-ec --id="$AS_ID" --metadata-dir="$PAD_META"
-
-  echo ">>> shard ec + arcset import-ec"
-  EC_META="$META_DIR/ec"
-  "$PACKFS" shard ec --arcset-id="$AS_ID" --metadata-out="$EC_META"
-  "$PACKFS" arcset import-ec --id="$AS_ID" --metadata-dir="$EC_META"
-
-  echo ">>> arcset validate (per stripe)"
-  "$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
+  echo ">>> stripe pad + arcset import-parity"
+  "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
 import json,sys
-seen=set()
-for sh in json.load(sys.stdin):
-    key=(sh.get("group_no",0), sh.get("stripe_seq",0))
-    if key in seen or sh.get("type") not in ("DATA","PAD"):
-        continue
-    seen.add(key)
-    print(*key)
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
 ' | while read -r g s; do
-    "$PACKFS" arcset validate --id="$AS_ID" --group="$g" --stripe-seq="$s"
+    PAD_META="$META_DIR/pad-$g-$s"
+    "$PACKFS" stripe pad --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s" \
+      --metadata-out="$PAD_META"
+    "$PACKFS" arcset import-parity --id="$AS_ID" --metadata-dir="$PAD_META"
+  done
+
+  echo ">>> stripe ec + arcset import-parity"
+  "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+' | while read -r g s; do
+    EC_META="$META_DIR/ec-$g-$s"
+    "$PACKFS" stripe ec --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s" \
+      --metadata-out="$EC_META"
+    "$PACKFS" arcset import-parity --id="$AS_ID" --metadata-dir="$EC_META"
+  done
+
+  echo ">>> stripe validate (per stripe)"
+  "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
+' | while read -r g s; do
+    "$PACKFS" stripe validate --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s"
   done
   "$PACKFS" arcset complete --id="$AS_ID"
   "$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"
@@ -168,12 +177,11 @@ for sh in json.load(sys.stdin):
 import json,sys
 for sh in json.load(sys.stdin):
     if sh.get("type") == "DATA":
-        print(sh["logical_path"], sh["sha256"])
+        print(sh["logical_path"], sh["sha256"], sh.get("group_no", 0), sh.get("stripe_seq", 0))
         break
 '
   )")
-  LOST_PATH=$(printf '%s' "$LOST" | awk '{print $1}')
-  LOST_SUM=$(printf '%s' "$LOST" | awk '{print $2}')
+  read -r LOST_PATH LOST_SUM LOST_G LOST_S <<< "$LOST"
   LOST_FILE=$("$PACKFS" shard path --arcset-id="$AS_ID" --json | python3 -c '
 import json,sys
 want=sys.argv[1]
@@ -193,9 +201,9 @@ for sh in json.load(sys.stdin):
   rm -f "$LOST_FILE"
 
   RECOVER_META="$META_DIR/recover"
-  "$PACKFS" shard recover --arcset-id="$AS_ID" --shard-file="$LOST_PATH" \
-    --target=all --metadata-out="$RECOVER_META"
-  "$PACKFS" arcset import-shard --id="$AS_ID" --metadata-dir="$RECOVER_META"
+  "$PACKFS" stripe recover --arcset-id="$AS_ID" --group="$LOST_G" --stripe-seq="$LOST_S" \
+    --metadata-out="$RECOVER_META"
+  "$PACKFS" arcset import-recovered --id="$AS_ID" --metadata-dir="$RECOVER_META"
 
   NEW_SUM=$(shasum -a 256 "$ARC_DIR/$LOST_PATH" | awk '{print $1}')
   if [ "$LOST_SUM" != "$NEW_SUM" ]; then
@@ -204,17 +212,12 @@ for sh in json.load(sys.stdin):
   fi
   echo "  recovered=$LOST_PATH"
 
-  "$PACKFS" shard path --arcset-id="$AS_ID" | python3 -c '
+  "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
 import json,sys
-seen=set()
-for sh in json.load(sys.stdin):
-    key=(sh.get("group_no",0), sh.get("stripe_seq",0))
-    if key in seen or sh.get("type") not in ("DATA","PAD"):
-        continue
-    seen.add(key)
-    print(*key)
+for st in json.load(sys.stdin)["stripes"]:
+    print(st["group_no"], st["stripe_seq"])
 ' | while read -r g s; do
-    "$PACKFS" arcset validate --id="$AS_ID" --group="$g" --stripe-seq="$s"
+    "$PACKFS" stripe validate --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s"
   done
   "$PACKFS" arcset complete --id="$AS_ID"
   "$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"

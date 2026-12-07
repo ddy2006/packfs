@@ -29,7 +29,7 @@ func Expand(ctx context.Context, pool *pgxpool.Pool, id int64, addGroups int) (*
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}
 	switch a.Status {
-	case "defined", "building", "completed":
+	case "building", "completed":
 	default:
 		return nil, fmt.Errorf("arcset status does not allow expand: %s", a.Status)
 	}

@@ -66,9 +66,6 @@ func TestCompleteM0PreservesHealthAndParity(t *testing.T) {
 	if err := store.SetHealth(ctx, id, "degraded"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetParityDegraded(ctx, id, true); err != nil {
-		t.Fatal(err)
-	}
 	res, err := arcsetops.Complete(ctx, pool, id)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +87,7 @@ func TestCompleteM0PreservesHealthAndParity(t *testing.T) {
 	if a.Status != "completed" || a.BuildPhase != "none" {
 		t.Fatalf("status=%s phase=%s", a.Status, a.BuildPhase)
 	}
-	if a.Health != "degraded" || !a.ParityDegraded {
+	if a.Health != "degraded" || a.ParityDegraded {
 		t.Fatalf("complete must not change health/parity: health=%s parity=%t",
 			a.Health, a.ParityDegraded)
 	}
@@ -145,7 +142,7 @@ func TestCompleteM2RequiresPADAndEC(t *testing.T) {
 		t.Fatal("complete must reject an un-padded, un-encoded stripe")
 	}
 
-	padRes, err := ecbuild.Pad(ctx, pool, ecbuild.Options{ArcsetID: id})
+	padRes, err := ecbuild.Pad(ctx, pool, ecbuild.Options{ArcsetID: id, Group: 0, Stripe: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,10 +150,10 @@ func TestCompleteM2RequiresPADAndEC(t *testing.T) {
 	if err := shardmeta.WriteArcset(padDir, padRes.Shards, padRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := arcsetops.ImportEC(ctx, pool, id, padDir); err != nil {
+	if _, err := arcsetops.ImportParity(ctx, pool, id, padDir); err != nil {
 		t.Fatal(err)
 	}
-	ecRes, err := ecbuild.EC(ctx, pool, ecbuild.Options{ArcsetID: id})
+	ecRes, err := ecbuild.EC(ctx, pool, ecbuild.Options{ArcsetID: id, Group: 0, Stripe: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,10 +161,46 @@ func TestCompleteM2RequiresPADAndEC(t *testing.T) {
 	if err := shardmeta.WriteArcset(ecDir, ecRes.Shards, ecRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := arcsetops.ImportEC(ctx, pool, id, ecDir); err != nil {
+	if _, err := arcsetops.ImportParity(ctx, pool, id, ecDir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := arcsetops.Complete(ctx, pool, id); err != nil {
 		t.Fatalf("complete after PAD/EC: %v", err)
 	}
 }
+
+func TestCompleteM0RejectsECRows(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	tmp := t.TempDir()
+	ds := newDataset(t, tmp, "complete-m0-ec")
+	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "complete-m0-ec-arc", TargetRoot: filepath.Join(tmp, "arc"),
+		EC: "4", Groups: 1, PartitionCapacity: 1 << 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := int64(arc.Arcset.ID)
+	if _, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: ds.SQLitePath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: id}); err != nil {
+		t.Fatal(err)
+	}
+	sha := "ec-sha"
+	if err := arcset.NewPGStore(pool).InsertShard(ctx, &arcset.ShardRow{
+		ArcsetID: id, GroupNo: testIntPtr(0), StripeSeq: testIntPtr(0),
+		Pos: testIntPtr(4), Partition: testIntPtr(4),
+		FilePath: "04/000E.bin", FileSize: 100, Type: "EC", SHA256: &sha,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := arcsetops.Complete(ctx, pool, id); err == nil {
+		t.Fatal("complete must reject EC rows when m=0")
+	}
+}
+
+func testIntPtr(v int) *int { return &v }

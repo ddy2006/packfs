@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **2026-12 目标设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API、`makeec`、`recoverec.Run` 已删除。
+> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API、`makeec`、`recoverec.Run` 已删除。
 
 ## 构建与测试
 
@@ -93,9 +93,9 @@ arcset:          building ──> completed
 
 ## EC 纠删码
 
-目标设计：`stripe ec` / `stripe pad` 生成 EC/PAD 文件，`arcset import-parity` 写元数据；一次一个 stripe。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
+当前实现：`stripe ec` / `stripe pad` 生成 EC/PAD 文件，`arcset import-parity` 写元数据；一次一个 stripe。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
 
-> 当前 CLI 代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`、`arcset import-shard`、`arcset import-ec`；对象模型和迁移差异见 `docs/design/objects.md`。
+> 数据面命令为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data/import-parity/import-recovered`；对象模型见 `docs/design/objects.md`。
 
 100GB 级 shard 使用 `internal/ec/stream.go` 的分块流式编码/恢复/校验；旧 `internal/ec` 非流式 API 仅供测试兼容。
 

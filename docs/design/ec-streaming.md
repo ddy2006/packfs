@@ -8,7 +8,7 @@
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
 - 数据面：`stripe ec` / `stripe pad` 负责编码和 PAD，`stripe recover` 负责 DATA 恢复；元数据由 `arcset import-parity` / `arcset import-recovered` 写入。
-- 目标设计一次调用只处理一个 stripe；并行由外部按 stripe 调度。当前 `shard ec` 仍支持批量过滤。
+- 一次调用只处理一个 stripe；并行由外部按 stripe 调度。
 - `VerifyStripeStreaming` / `VerifyStripeStreamingHashed` 仍保留兼容测试；validate/fsck 不再调用。
 - 旧非流式 API 不再作为新调用路径。
 
@@ -62,7 +62,7 @@
 6. checksum 不更新；数据面 `stripe recover` 只写重建文件和 TSV，元数据由 `arcset import-recovered` 更新；`stripe validate` 只报告 stripe 级 DATA 结果。
 7. EC 修复走 `stripe ec`：重新生成全部 m 个 EC，再由 `arcset import-parity` 更新元数据。
 
-当前 `recoverec.RunData` 仍保留 `--target=data|ec|all`；迁移后删除 EC 目标，只保留 DATA。
+`recoverec.RunData` 已删除；恢复统一为 `stripe recover`，只重建 DATA。
 
 ## 5. 校验流程
 

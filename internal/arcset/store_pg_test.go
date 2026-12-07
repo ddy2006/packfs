@@ -21,7 +21,7 @@ func TestPGStoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create arcset: %v", err)
 	}
-	if a.Status != "defined" || a.BuildPhase != "none" || a.Health != "ok" {
+	if a.Status != "building" || a.BuildPhase != "none" || a.Health != "ok" {
 		t.Fatalf("unexpected initial state: %+v", a)
 	}
 	if _, err := store.FindByName(ctx, "pg-store-arc"); err != nil {
@@ -47,8 +47,8 @@ func TestPGStoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Status != "building" || a.BuildPhase != "data" {
-		t.Fatalf("append should set building/data, got %s/%s", a.Status, a.BuildPhase)
+	if a.Status != "building" {
+		t.Fatalf("append should set building, got %s", a.Status)
 	}
 
 	// Idempotent append of the same dataset.
@@ -131,21 +131,24 @@ func TestPGStoreLifecycle(t *testing.T) {
 	if err := store.UpdateShardMetadata(ctx, row.ID, map[string]any{"padded_size": 123}); err != nil {
 		t.Fatalf("update shard metadata: %v", err)
 	}
-	if err := store.SetParityDegraded(ctx, int64(a.ID), true); err != nil {
-		t.Fatalf("set parity degraded: %v", err)
+	st, err := store.FindStripe(ctx, int64(a.ID), 0, 0)
+	if err != nil || st == nil {
+		t.Fatalf("find stripe: %+v err=%v", st, err)
 	}
-
-	if err := store.SetBuildPhase(ctx, int64(a.ID), "ec"); err != nil {
-		t.Fatalf("set build phase: %v", err)
+	if st.DataCount != 1 || st.ECCount != 1 || st.PadCount != 0 || st.ECState != "pending" {
+		t.Fatalf("unexpected stripe counts: %+v", st)
 	}
-	if err := store.CompleteBuild(ctx, int64(a.ID)); err != nil {
-		t.Fatalf("complete build: %v", err)
+	if err := store.SetStripeECState(ctx, st.ID, "ready"); err != nil {
+		t.Fatalf("set stripe ready: %v", err)
+	}
+	if err := store.MarkCompleted(ctx, int64(a.ID)); err != nil {
+		t.Fatalf("mark completed: %v", err)
 	}
 	a, err = store.FindByID(ctx, int64(a.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Status != "completed" || a.BuildPhase != "none" || a.Health != "ok" || a.ParityDegraded {
+	if a.Status != "completed" || a.Health != "ok" {
 		t.Fatalf("unexpected completed state: %+v", a)
 	}
 }

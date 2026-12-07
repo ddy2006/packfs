@@ -11,7 +11,7 @@ type Shard struct {
 	Seq int
 	// FilePath is the canonical logical path (t_shard.logical_path).
 	FilePath string
-	// State is the dataset-side build state: planned/packing/packed/failed.
+	// State is the dataset-side build state: planned/packed.
 	State     string
 	FileSize  int64
 	Type      string

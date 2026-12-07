@@ -69,7 +69,21 @@ func RunStripe(ctx context.Context, pool *pgxpool.Pool, opts StripeOptions) (*St
 	if meta.m == 0 {
 		return nil, fmt.Errorf("arcset has no EC (m=0)")
 	}
-	rows, err := store.ListShards(ctx, opts.ArcsetID)
+	st, err := store.FindStripe(ctx, opts.ArcsetID, opts.Group, opts.StripeSeq)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("stripe group=%d seq=%d not found", opts.Group, opts.StripeSeq)
+	}
+	if !st.Full(meta.k) {
+		return nil, fmt.Errorf("stripe group=%d seq=%d has %d DATA/PAD positions, want %d",
+			opts.Group, opts.StripeSeq, st.DataCount+st.PadCount, meta.k)
+	}
+	if st.PaddedSize <= 0 {
+		return nil, fmt.Errorf("stripe group=%d seq=%d has no padded_size", opts.Group, opts.StripeSeq)
+	}
+	rows, err := store.ListStripeShards(ctx, st.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -86,25 +100,12 @@ func RunStripe(ctx context.Context, pool *pgxpool.Pool, opts StripeOptions) (*St
 		}
 	}
 	posRows := map[int]*arcset.ShardRow{}
-	padded := int64(0)
 	for _, row := range rows {
-		if row.GroupNo == nil || row.StripeSeq == nil || row.Pos == nil {
-			continue
-		}
-		if *row.GroupNo != group || *row.StripeSeq != stripe {
-			continue
-		}
-		posRows[*row.Pos] = row
-		if n := metaInt64(row.Metadata, "padded_size"); n > padded {
-			padded = n
-		}
-		if row.Type == "EC" && row.FileSize > padded {
-			padded = row.FileSize
+		if row.Pos != nil {
+			posRows[*row.Pos] = row
 		}
 	}
-	if padded <= 0 {
-		return nil, fmt.Errorf("stripe group=%d seq=%d has no padded_size", group, stripe)
-	}
+	padded := st.PaddedSize
 
 	outputRoot := opts.OutputDir
 	if outputRoot == "" {

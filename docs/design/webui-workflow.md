@@ -247,7 +247,7 @@ HTTP 状态：
 
 注意：
 
-- 目标 CLI 命令为 `arcset import-parity`；当前代码仍使用 `arcset import-ec`。WebUI 的两个内部步骤 `arcset.import_pad` / `arcset.import_ec` 都映射到同一个导入逻辑。
+- CLI 命令为 `arcset import-parity`。WebUI 的两个内部步骤 `arcset.import_pad` / `arcset.import_ec` 都映射到同一个导入逻辑。
 - `arcset.append` 会检查 dataset 的 `format`、`compress`、`shard_max_bytes` 与 arcset 现有配置是否一致；不一致时该步骤失败，不做自动覆盖。
 - `m=0` 时跳过 `stripe.pad`、`arcset.import_pad`、`stripe.ec` 和 `arcset.import_ec`；这两个导入步骤都调用同一个 `arcset import-parity`。`stripe.validate` 仍按 stripe 校验 DATA。
 - `stripe.validate` 不置 `completed`；校验成功后由 `arcset.complete` 显式置 `completed`，再执行可选 export。
