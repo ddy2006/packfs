@@ -145,7 +145,7 @@ shard_sort_index: 1,2
 
 - 排序只决定 dataset 内 DATA shard 的逻辑顺序，不在 dataset SQLite 中产生 `partition` / `stripe_seq` / `pos` 等物理位置字段。
 - `arcset import-shard` / `import-data` 将 relation `append_order` 与每个 dataset 的排序结果合成全局逻辑序列，再映射为目标 arcset 的 `group_no` / `stripe_seq` / `pos` / `partition`。
-- dataset 的 `t_shard.seq` 是本地序号，不直接等于 arcset 的条带 `seq`；映射后以 PG `t_shard` 的布局字段为准。
+- dataset 的 `t_shard.seq` 是本地序号，不直接等于 arcset 的条带 `seq`；映射后以 `t_stripe.group_no` / `stripe_seq` 和 `t_shard.pos` / `partition` 为准。
 - 排序不改变 shard 内容、checksum 或原文件名；arcset 阶段只增加 partition 目录和文件名前缀。
 - 不保证同一 dataset 的 shard 在物理上连续；PAD 复用会使后 append 的 dataset 填入较早的 stripe。
 - 首版不支持将已有 dataset 从一个 arcset 迁移到另一个 arcset；需要第二份归档时重新创建 dataset。
@@ -177,7 +177,7 @@ shard_sort_index: 1,2
 新增 dataset 时：
 
 1. 优先填充最早 group 的最早未满 stripe 的 PAD 位置；若新 shard 放不进目标分区 `available_capacity`，直接报错，人工 `arcset expand` 或调整后再试。
-2. 被填充的 stripe 必须整体重算 EC：读入 k 个数据位置（含新 shard，仍缺的按零），重新生成 m 个 EC shard。
+2. 被填充的 stripe 必须整体重算 EC：`arcset import-data` 把该 stripe 的 `ec_state` 置为 `stale`，再跑 `stripe ec` 重新生成 m 个 EC；`arcset import-ec` 成功后恢复 `ready`。
 3. 重算后更新 DATA/EC 分区的 `used_capacity` / `available_capacity`（EC 大小可能变化）。
 4. 新数据填满已有 PAD 后，继续创建新 stripe；所有 group 无空间则报错，等待人工扩容。
 5. packfs 不实现流水线调度；每个 stripe 的 EC 操作必须幂等，外部调度器可并行/重试。
@@ -187,7 +187,7 @@ shard_sort_index: 1,2
 不新增 `t_partition` 表：
 
 - `partition_capacity` 存在 arcset metadata；
-- `used_capacity` 由 `SUM(t_shard.file_size) WHERE arcset=? AND partition=?` 计算。
+- `used_capacity` 由 `SUM(t_shard.file_size) JOIN t_stripe ON t_stripe.id=t_shard.stripe WHERE t_stripe.arcset=? AND t_shard.partition=?` 计算。
 - `available_capacity = partition_capacity - used_capacity`；
 - `partition_count = group_count × (k+m)`，由 `group_count` 推导。
 
@@ -212,18 +212,20 @@ packfs arcset expand --id=1 --add-groups=2
 | 对象 | 存储 | 状态 |
 |------|------|------|
 | dataset SQLite | 本地 SQLite | `t_dataset.status`：`building` / `built`；所有 shard packed 且 `dataset mark-built` 后 `built` |
-| arcset | PG | `status` / `build_phase` / `health` / `parity_degraded` |
-| arcset shard | PG | 行存在即已写入；`missing` / `corrupt` 由校验与 health 表达 |
+| dataset shard | dataset SQLite | `planned` / `packed`；失败不落 `failed`，仍为 `planned` |
+| stripe | PG | `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`open/full/ec_ready` 由计数派生 |
+| arcset | PG | `status` / `health`；`build_phase` / `parity_degraded` 由 stripe 派生 |
+| arcset shard | PG | 行存在即已写入；归属 stripe；`missing` / `corrupt` 由校验与 health 表达 |
 | 介质 | 下游 | `on_media`，packfs 不记录 |
 
 | 字段 | 取值 | 说明 |
 |------|------|------|
 | `status` | `defined` / `building` / `completed` | 生命周期主状态 |
-| `build_phase` | `data` / `ec` / `none` | 仅 `status=building` 有效 |
+| `build_phase` | `data` / `ec` / `none` | 由 stripe 派生，不存 `t_arcset` |
 | `health` | `ok` / `degraded` / `failed` | 数据健康/恢复状态 |
-| `parity_degraded` | true / false | 数据完整但 EC/PAD 缺失或校验失败 |
+| `parity_degraded` | true / false | 由 stripe `ec_state` 派生 |
 
-不再有 `encoded` / `complete` / `ready` / `finalize`。`arcset validate` 不置 `completed`；`arcset complete` 做元数据完整性检查后显式转换。`completed` 仍可 append/expand。
+不再有 `encoded` / `complete` / `ready` / `finalize`。`stripe validate` 不置 `completed`；`arcset complete` 做元数据完整性检查后显式转换。`completed` 仍可 append/expand。对象模型见 [objects.md](objects.md)。
 
 ### 6.1 status 与 build_phase
 
@@ -231,31 +233,32 @@ packfs arcset expand --id=1 --add-groups=2
 defined
   │ append dataset
   ▼
-building (phase=data)
+building
   ├── m=0：import-data ──────────────────────┐
   │                                          │
-  └── m>0：shard ec/pad + import-ec          │
+  └── m>0：stripe pad + import-ec            │
+        → stripe ec + import-ec               │
         ▼                                    │
-      building (phase=ec)                    │
-        │ 全部 stripe 完成                   │
+   全部 stripe ec_ready                      │
         └────────────────────────────────────┤
                                              ▼
                                       arcset complete
                                              ▼
                                   completed（布局完整，可导出）
-  │ append
-  └──> building (phase=data) ──> ... ──> completed
+  │ append 新 dataset
+  └──> building ──> ... ──> completed
 ```
 
 | status / phase | 含义 |
 |----------------|------|
 | `defined` / `none` | 参数已定义，无 dataset |
-| `building` / `data` | 数据 shard 构建中，append 允许 |
-| `building` / `ec` | EC/PAD 构建中（仅 `m>0`）；append 返回 busy |
+| `building` / `data` | m>0 时存在 open stripe；数据 shard 构建中，append 允许。m=0 时 import-data 完成为 `none` |
+| `building` / `ec` | m>0 且全部 stripe full，但存在 `pending` / `stale` 的 EC |
 | `completed` / `none` | 布局完整、可导出；不表示全量校验通过；可 append/expand |
 
-- append 在 `defined`、`building/data`、`completed` 允许；`building/ec` 返回 busy，由 router 在 EC 完成后重试；`completed` 时回到 `building/data`。
-- expand 只增加 `group_count` 和 partition，不改变 `layout`、已有 shard；`completed` 下 expand 后仍是 `completed`。
+- `build_phase` 由 stripe 派生，不再存 `t_arcset`。
+- append 在 `defined`、`building`、`completed` 允许；不因其他 stripe 正在 EC 而阻塞。`completed` 追加新 dataset 时回到 `building`。
+- expand 只增加 `group_count` 和 partition，不改变 `layout`、已有 stripe；`completed` 下 expand 后仍是 `completed`。
 
 ### 6.2 health
 
@@ -272,31 +275,32 @@ ok ──外部全量校验判定失败（≥k）──> degraded ──recover�
 failed ──外部补齐 shard──> degraded
 ```
 
-- `health` 与 `status` 正交：例如 `status=completed, health=degraded` 表示布局已完整但当前内容校验有问题。单 stripe `validate` 不自动更新 `health`；全量汇总与状态更新由外部编排决定。
+- `health` 与 `status` 正交：例如 `status=completed, health=degraded` 表示布局已完整但当前内容校验有问题。单 stripe `stripe validate` 不自动更新 `health`；全量汇总与状态更新由外部编排决定。
 - `m=0` 时没有 EC，任意 DATA shard 缺失都会使某组可用 shard 数 `< k`，直接置 `failed`，不存在 `degraded`→`recover` 路径。
-- `health != ok` 时暂停 append / expand / import-ec，允许 validate / recover / complete；complete 只检查布局，不代表数据已修复。
-- 当前 `shard recover` / `arcset recover` 只写重建文件和元数据，不更新 `health` / `parity_degraded`；这些状态由外部编排处理。`--target=data` 的目标是 `health=ok`、`parity_degraded=true`；`--target=all` 的目标是 `health=ok`、`parity_degraded=false`。
+- `health != ok` 时暂停 append / expand / import-data / import-ec，允许 `stripe validate` / `stripe recover` / `stripe ec` / `arcset complete`；complete 只检查布局，不代表数据已修复。
+- `stripe recover` 只重建 DATA，不重建 EC；EC 修复用 `stripe ec`。两者都只写文件和元数据，不更新 `health` / `parity_degraded`；这些状态由外部编排处理。
 
 ### 6.3 操作矩阵
 
-| status / phase | append | expand | import-ec | validate | complete | export | recover |
+| status | append | expand | import-ec | stripe validate | complete | export | stripe recover |
 |----------------|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
-| defined / none | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| building / data | ✅ | ✅ | ✅ | ✅ | ✅（m=0 或 EC 已导入） | ❌ | ✅ |
-| building / ec | 忙，稍后重试 | ✅ | ❌ | ✅ | ✅ | ❌ | ✅ |
-| completed / none | ✅（回 building/data） | ✅ | ❌ | ✅ | ✅（幂等） | ✅ | ✅ |
+| defined | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| building | ✅ | ✅ | ✅ | ✅ | ✅（m=0 DATA 完整；m>0 全部 ec_ready） | ❌ | ✅ |
+| completed | ✅（回 building） | ✅ | ✅（修复 EC/PAD） | ✅ | ✅（幂等） | ✅ | ✅ |
 
+- `stripe pad` / `stripe ec` / `stripe recover` 是数据命令，不改变 arcset 状态；`import-ec` 写 EC/PAD 元数据。
+- `completed` 下 `import-shard` / `import-ec` 只用于修复已有行，不改变 `status`；`import-data` 仍要求先 append 回到 `building`。
 - `complete` 只做元数据完整性检查；`export` 是快照，不是状态转换，可重复执行。
-- `health != ok` 时暂停追加/扩容/EC 导入等写操作，允许 validate / recover / complete。
+- `health != ok` 时暂停追加/扩容/EC 导入等写操作，允许 stripe validate / recover / complete。
 
 ### 6.4 `completed` 的语义
 
 `completed` 表示**布局完整、可导出**，不是“全量 SHA/EC 校验通过”：
 
 - 由 `arcset complete --id` 显式设置；只检查 PG 元数据，不读 shard 文件。
-- 至少一个 stripe；检查 dataset DATA 行数与 `shard_count` 一致；`m>0` 时每个 stripe 的 k+m 位置齐全，DATA/EC 有 SHA，PAD `file_size=0`。
-- 不修改 `health` / `parity_degraded`；数据健康由全量校验和恢复编排维护。
-- 仍可 append / expand；append 会回到 `building/data`，需要重新 `complete`。
+- 至少一个 stripe；检查 dataset DATA 行数与 `shard_count` 一致；`m>0` 时每个 stripe full、`ec_state=ready`，DATA/EC 有 SHA，PAD `file_size=0`。
+- 不修改 `health`；`parity_degraded` 由 stripe 派生。
+- 仍可 append / expand；append 新 dataset 会回到 `building`，需要重新 `complete`。
 - 下游应在 `completed` 后导入；arcset 发生变化后需要重新导入。
 - 不再有 `finalize` / `ready`；封存状态没有必要。
 - `arcset export` 只要求 `completed`，manifest 带出 `health`/`parity_degraded`；export 是快照，不是验收。
@@ -307,49 +311,51 @@ failed ──外部补齐 shard──> degraded
    - 允许 dataset SQLite `status=building` 或 `built`；在 PG 注册 `t_dataset_ref` 与 `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
    - append 不构建 shard、不冻结 SQLite；冻结由 `dataset mark-built` 完成。
    - 容量在 `arcset import-shard` 时按实际 shard 大小检查；append 只注册关系。
-   - 若 arcset 为 `status=building, phase=ec`，append 返回 busy，由 router 在 EC 完成后重试。
-   - 若 arcset 为 `status=completed`，append 回到 `building/data`，先复用 PAD 位置并重算受影响 stripe。
+   - 不因其他 stripe 正在 EC 而阻塞；新数据复用 PAD 时，由 `import-data` 把受影响 stripe 置为 `stale`。
+   - 若 arcset 为 `status=completed`，追加新 dataset 时回到 `building`。
 2. **import data**
    - `arcset import-shard` 逐 shard、`arcset import-data` 批量；直接使用 dataset SQLite 中已 packed 的 DATA shard，不重新生成。
-   - 按 `(append_order, dataset_seq)` 顺序计算 placement，写 PG `t_shard(DATA)` + `t_shard_replica`。
+   - 按 `(append_order, dataset_seq)` 顺序计算 placement，创建/复用 `t_stripe`，写 PG `t_shard(DATA)` + `t_shard_replica`。
    - **不移动/复制文件**；物理文件留在原副本，跨节点/介质由 `shard copy` 或下游完成。
    - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
-   - 若目标位置已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `parity_degraded=true`。
+   - 若目标位置已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，`ec_state=stale`。
    - 每批完成后做数据阶段校验：文件存在、size、checksum、shard 数。
 3. **EC/PAD**
-   - `m=0` 时没有 EC/PAD：`import-data` 后即可 `arcset complete`；`arcset validate` 只报告 stripe DATA。
-   - `m>0` 时数据命令 `shard ec` 按 stripe 生成 EC，`shard pad` 为最后不满 stripe 生成 0 字节 PAD；两者都不写 PG。
-   - `arcset import-ec` 消费 EC/PAD 元数据，写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`。
+   - `m=0` 时没有 EC/PAD：`import-data` 后即可 `arcset complete`；`stripe validate` 只报告 stripe DATA。
+   - `m>0` 时数据命令 `stripe ec` 按 stripe 生成 EC，`stripe pad` 为不满 stripe 生成 0 字节 PAD；两者都不写 PG。
+   - `arcset import-ec` 消费 EC/PAD 元数据，写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`；EC 行齐全后把该 stripe `ec_state` 置为 `ready`，只导入 PAD 时保持 `pending`。
    - DATA 不在本节点时先用 `shard path` 查看副本，必要时 `shard copy` staging；不可访问则 `NEED_STAGE`。
    - 按 [ec-streaming.md](ec-streaming.md) 分块流式编码，禁止整 shard 读入内存；同一 stripe 重跑必须幂等。
    - EC/PAD 导入完成后执行 `arcset complete`；`validate` 不置 `completed`。
 4. **validate（stripe 级 DATA 校验）**
-   - 当前实现：`arcset validate` 只校验一个 stripe 的 DATA 位置，不读 EC，不做 RS；`arcset recover` 按 stripe 恢复坏 DATA。
-   - 参数为 `--group`（缺省 0）和 `--stripe-seq`（必填）；全量校验由外部按 stripe 循环调用。
+   - `stripe validate` 只校验一个 stripe 的 DATA 位置，不读 EC，不做 RS；`stripe recover` 按 stripe 恢复坏 DATA。
+   - 参数为 `--arcset-id`、`--group`（缺省 0）、`--stripe-seq`（必填）；全量校验由外部按 stripe 循环调用。
    - 失败返回失败 DATA shard 数量和位置；不更新全局 `status`/`health`。
-   - EC shard 不预校验；DATA 失败后由恢复流水线按需取回 EC，用 `shard verify` 校验，集齐 k 个 survivor 后用 `arcset recover` 按 stripe 恢复。
+   - EC shard 不预校验；DATA 失败后由恢复流水线按需取回 EC，用 `shard verify` 校验，集齐 k 个 survivor 后用 `stripe recover` 按 stripe 恢复。
    - `validate` 只报告单 stripe 结果；`health` 的全量汇总由外部编排处理。
 5. **complete（元数据完整性检查）**
-   - `arcset complete --id=ID` 检查 DATA 行数、stripe 位置、类型和 SHA 字段；不读 shard 文件。
-   - 成功后置 `status=completed`、`build_phase=none`；不修改 `health` / `parity_degraded`。
+   - `arcset complete --id=ID` 检查 DATA 行数、stripe 完整性、类型和 SHA 字段；不读 shard 文件。
+   - `m>0` 时要求每个 stripe full 且 `ec_state=ready`。
+   - 成功后置 `status=completed`；不修改 `health`；`parity_degraded` 为派生字段。
 6. **export（按需，不是状态）**
    - 从 PG 生成 `arcset.json`；要求 `status=completed`，可重复执行，arcset 变化后重新导出。
-   - manifest 原样带出 `health` / `parity_degraded`；export 是快照，不是验收。
+   - manifest 原样带出 `health` / `parity_degraded`（派生值）；export 是快照，不是验收。
 
 ## 8. 取回后校验与 recover
 
-- 下游取回 shard 到工作目录后，packfs 用 `shard verify` 重新校验 SHA；`arcset validate` 只报告 stripe 级 DATA 结果，health/status 更新由外部编排处理，不做 RS 校验。
+- 下游取回 shard 到工作目录后，packfs 用 `shard verify` 重新校验 SHA；`stripe validate` 只报告 stripe 级 DATA 结果，health/status 更新由外部编排处理，不做 RS 校验。
 - 每条带 k+m 个 shard，至少需要 k 个可用（数据或校验均可）才能恢复。
-- `m=0` 时任意 DATA shard 缺失即不可恢复（可用 shard 数 `< k`），直接置 `failed`；`--target` 无区别。
+- `m=0` 时任意 DATA shard 缺失即不可恢复（可用 shard 数 `< k`），直接置 `failed`。
 - 恢复能力：
-  - `--target=all`：恢复缺失/损坏的全部 k+m 个 shard（数据 + EC）。
-  - `--target=data`：只恢复 k 个数据 shard，EC 可暂不恢复。
+  - `stripe recover`：只重建该 stripe 的全部坏 DATA。
+  - EC 修复：`stripe ec` 重新生成全部 m 个 EC，再 `arcset import-ec`。
+  - PAD 缺失：`stripe pad` 重新生成 0 字节文件，再 `arcset import-ec`。
 - 恢复流程：
-  1. `shard recover` 从 PG 定位条带与位置，列出缺失/损坏 shard；数据命令只读 shard、写重建文件。
-  2. 检查组内可用 shard 数 ≥ k；否则当前实现置 `health=failed`（目标由恢复编排处理）。
+  1. `stripe recover` 从 PG 定位条带与位置，校验 k+m 个位置；数据命令只读 shard、写重建文件。
+  2. 选 k 个有效 survivor；可用 shard 数 `< k` 时恢复失败。
   3. 按 [ec-streaming.md](ec-streaming.md) 分块 RS 解码重建；重建后逐个校验 SHA-256，必须与 PG 记录一致；不一致视为恢复失败。
-  4. 重建结果由 `arcset import-shard`（DATA）或 `arcset import-ec`（EC/PAD）入库。
-  5. 当前实现：`arcset validate` 不更新全局状态；`arcset recover` 只写重建文件和元数据，不更新 `health`/`status`。恢复结果和 health/parity 更新由外部编排处理。
+  4. 重建结果由 `arcset import-shard` 入库；EC/PAD 由 `arcset import-ec` 入库。
+  5. `stripe validate` / `stripe recover` 不更新全局状态；`health` / `parity_degraded` 由外部编排处理。
 - checksum 不因 recover 改变；元数据命令只更新 shard 行和副本，不改变 arcset `health`。
 - dataset SQLite 保持冻结，不写入 recover 结果。
 - PAD 缺失按全零处理，可直接重新生成空文件，不必从下游取回。

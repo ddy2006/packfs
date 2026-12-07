@@ -4,12 +4,12 @@
 
 | 术语 | 定义 | 下游对应 |
 |------|------|----------|
-| **arcset** | 归档集，包含 `group_count` 个分区组；`group_count` 可显式扩容 | 一个 arcset 对应多组 k+m 盘介质 |
+| **arcset** | 归档集，包含 `group_count` 个分区组；`group_count` 可显式扩容；只直接引用 stripe | 一个 arcset 对应多组 k+m 盘介质 |
 | **partition group（分区组）** | k+m 个 partition 组成的一组，构成一个完整的 EC 空间；可用数据容量 = `k × partition_capacity` | 一组 k+m 盘磁带 |
 | **group_no** | 分区组序号，0-based；`group_no = 0..group_count-1` | — |
 | **partition（分区）** | 一份逻辑介质，每个条带在其中放一个 shard；目录位数由 `partition_width` 决定，默认 2 位，最大 3 位；容量 = `partition_capacity` | 一盘磁带/一份介质 |
 | **partition_count** | 分区总数 = `group_count × (k+m)` | 介质总数 |
-| **stripe（条带）** | 分区组内同一行的 k+m 个 shard：k 个 DATA + m 个 EC；PAD 用于补齐缺失的数据位置。`m=0` 时只有 k 个 DATA，最后一条带可不足 k | 同一行分布在 k+m 盘上的 shard |
+| **stripe（条带）** | 分区组内同一行的 k+m 个位置：k 个 DATA + m 个 EC；PAD 用于补齐缺失的数据位置。`m=0` 时只有 k 个 DATA，最后一条带可不足 k。PG 一等对象 `t_stripe`，拥有该条带的全部 shard | 同一行分布在 k+m 盘上的 shard |
 | **无 EC（m=0）** | arcset 不启用纠删码：`--ec=k`；无 EC/PAD，`raw_capacity = data_capacity`，`validate` 只做数据校验 | 纯数据分区组 |
 | **PAD 复用 / 条带重算** | 新增数据优先填入已有 PAD 位置，并对该条带整体重新计算 EC | — |
 | **position / pos** | 条带内位置：0..k-1 为数据位置，k..k+m-1 为校验位置 | — |
@@ -18,14 +18,17 @@
 | **seq_width** | arcset 参数：文件名中 `seq` 的零填充位数，默认 3，允许 1..5；创建后不可修改 | — |
 | **partition_width** | arcset 参数：partition 目录数字位数，默认 2，最大 3；创建后不可修改 | — |
 | **layout** | 分区布局：`raid3`（数据/校验位置固定，默认）或 `raid5`（每 stripe 校验块旋转 1 位）；创建后不可修改 | 固定/轮转分布 |
-| **shard** | 一个 shard 文件；dataset 层只有 DATA，arcset 层有 DATA / EC / PAD | — |
+| **shard** | 一个 shard 文件；dataset 层只有 DATA，arcset 层有 DATA / EC / PAD；恰好属于一个 stripe | — |
 | **DATA / EC / PAD** | shard 类型：数据、校验、0 字节填充；`m=0` 时只有 DATA | — |
 | **dataset** | 不可变文件集合，生成不带分区前缀的数据 shard | — |
 | **dataset SQLite** | 每个 dataset 一个独立 SQLite 文件，默认当前目录 `./dataset.db`；保存 dataset/file/segment/DATA shard/副本 | — |
-| **PostgreSQL 全局库** | arcset 层权威库：`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_shard`（DATA/EC/PAD）、`t_shard_replica`；`t_fs_mount` 已废弃 | — |
+| **PostgreSQL 全局库** | arcset 层权威库：`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`（DATA/EC/PAD）、`t_shard_replica`；`t_fs_mount` 已废弃 | — |
 | **dataset_uid** | dataset 的全局标识，本地生成 UUID；写入 dataset SQLite 和 PG 的 `t_dataset_ref` | — |
 | **dataset status** | dataset SQLite 生命周期：`building` / `built`；`dataset create` 只写计划，`shard pack` + `dataset import-shard` 逐个 packed，`dataset mark-built` 置 `built` 并冻结 | — |
-| **shard state（dataset）** | dataset `t_shard.state`：`planned` / `packing` / `packed` / `failed` | — |
+| **shard state（dataset）** | dataset `t_shard.state`：`planned` / `packed`；`packing` / `failed` 不作为持久状态 | — |
+| **stripe state** | `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`open/full/ec_ready` 由 shard 计数派生 | — |
+| **shard command** | 数据面 `shard` 命名空间：`pack` / `preload` / `unpack` / `copy` / `verify` / `path` | — |
+| **stripe command** | 数据面 `stripe` 命名空间：`pad` / `ec` / `validate` / `recover`；一次一个 stripe | — |
 | **logical_path** | shard 的规范相对路径：dataset 为 `<shard_name>`，arcset 为 `<partition>/<logical_name>` | — |
 | **t_shard_replica** | shard 的物理副本：`kind`（global/node/object/offline）、`node_ip`、`root`、`rel_path`、`state`、`priority` | — |
 | **frozen（冻结）** | dataset SQLite 在 `dataset mark-built` 后转为只读；`arcset append` 不触发冻结 | — |
@@ -35,7 +38,7 @@
 | **shard_sort_regex** | dataset 属性：从 shard 文件名提取排序字段的正则（捕获组）；只决定 dataset 内逻辑顺序，不决定 arcset 物理位置；不使用 `group_regex` 别名（`--group-*` 是文件分组参数） | — |
 | **shard_sort_index** | dataset 属性：逗号分隔的捕获组编号，决定排序优先级；不使用 `group_index` 别名（`--group-*` 是文件分组参数） | — |
 | **partition_capacity** | 单个 partition 的容量 | 单盘磁带容量 |
-| **used_capacity** | partition 已写入 shard 的实际大小（压缩后），由 `SUM(t_shard.file_size)` 计算 | — |
+| **used_capacity** | partition 已写入 shard 的实际大小（压缩后），由 `SUM(t_shard.file_size)` join `t_stripe` 计算 | — |
 | **available_capacity** | partition 剩余容量 = `partition_capacity - used_capacity`；随压缩后 shard 大小变化 | — |
 | **EC chunk** | 流式 EC 的固定分块大小，默认 8MiB；内存约 `(k+m) × chunk` | — |
 | **data_capacity** | 可用数据容量（规划值） = `k × group_count × partition_capacity` | — |
@@ -43,14 +46,14 @@
 | **expand（扩容）** | 增加 `group_count`，追加 partition，扩大 arcset 容量；不改变已有 shard | 增加一组 k+m 盘介质 |
 | **prefix** | partition 目录（默认 2 位）+ 文件名 seq 前缀：`00/000D-...` / `00/001E.<ext>` / `00/002P.<ext>` | — |
 | **status** | arcset 生命周期：`defined` / `building` / `completed` | — |
-| **build_phase** | `building` 下的阶段：`data` / `ec` / `none` | — |
+| **build_phase** | `building` 下的阶段：`data` / `ec` / `none`；由 stripe 状态派生，不存 `t_arcset` | — |
 | **health** | arcset 健康状态：`ok` / `degraded` / `failed` | — |
 | **completed** | 布局完整、可导出；由 `arcset complete` 设置，不表示全量 SHA/EC 校验通过；仍可 append / expand，不是封存态 | — |
-| **complete** | 元数据面命令：检查 DATA 行数、stripe 位置和 SHA 字段后置 `completed`；不读 shard、不改 health | — |
-| **parity_degraded** | EC/PAD 缺失或已知损坏的标记；与数据完整性分开 | — |
+| **complete** | 控制面命令：检查 DATA 行数、stripe 完整性和 SHA 字段后置 `completed`；不读 shard、不改 health | — |
+| **parity_degraded** | EC/PAD 缺失或已知损坏的标记；由 stripe `ec_state` 派生 | — |
 | **export** | 对 `completed` arcset 生成 `arcset.json` 快照；不改变 status，不做数据校验 | — |
 | **on_media** | 下游存储系统记录的介质写入状态；packfs 不记录 | 已写入介质 |
-| **stripe operation** | 按 stripe 执行的 EC 生成/重算操作，幂等；调用/重试由外部调度器负责 | — |
+| **stripe operation** | 按 stripe 执行的 EC 生成/重算/恢复，幂等；调用/重试由外部调度器负责 | — |
 
 ## 命名冲突提醒
 

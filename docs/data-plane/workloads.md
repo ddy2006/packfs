@@ -154,10 +154,10 @@ dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 g
 
 ### 3.3 validate
 
-`arcset validate` 是 stripe 级 DATA 校验，不做 RS，也不预校验 EC。目标设计见 [validate.md](../design/validate.md)。
+`stripe validate` 是 stripe 级 DATA 校验，不做 RS，也不预校验 EC。目标设计见 [validate.md](../design/validate.md)。
 
 ```sh
-packfs arcset validate --id=ID [--group=0] --stripe-seq=N
+packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 ```
 
 - `--group` 缺省 0；`--stripe-seq` 必填。
@@ -180,12 +180,12 @@ packfs arcset validate --id=ID [--group=0] --stripe-seq=N
 - 条带级入口：
 
   ```sh
-  packfs arcset recover --id=ID [--group=0] --stripe-seq=N --metadata-out=DIR
+  packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N --metadata-out=DIR
   packfs arcset import-shard --id=ID --metadata-dir=DIR
   ```
 
-- `arcset recover` 校验 k+m 个位置，选出 k 个有效 survivor，一次重建该 stripe 全部坏 DATA；只写文件，元数据由 `import-shard` 导入。
-- EC 修复用 `shard ec --group/--stripe-seq` 重新生成，再 `arcset import-ec`。
+- `stripe recover` 校验 k+m 个位置，选出 k 个有效 survivor，一次重建该 stripe 全部坏 DATA；只写文件，元数据由 `import-shard` 导入。
+- EC 修复用 `stripe ec --group/--stripe-seq` 重新生成，再 `arcset import-ec`。
 - EC 校验只在恢复需要时发生；正常 DATA 完整时不读 EC。
 - 全量 DATA 校验和恢复完成后，`arcset complete` 只检查 PG 布局并置 `completed`；`arcset export` 要求 `completed`。
 
@@ -294,7 +294,7 @@ EC gen:
   NVMe -> 异步、多 chunk/stripe
 
 validate:
-  arcset validate 只做 stripe 的 DATA SHA，不做 RS，不读 EC
+  stripe validate 只做 stripe 的 DATA SHA，不做 RS，不读 EC
   --group 缺省 0，--stripe-seq 必填
   HDD RAID -> 2–3 路顺序读
   HDD JBOD -> 按盘分布，2–3 路

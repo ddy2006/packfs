@@ -7,8 +7,8 @@
 ## 实现状态（2026-12）
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
-- 数据面：`shard ec` / `shard pad` 负责编码和 PAD，`shard recover` 负责恢复；元数据由 `arcset import-ec` 写入。
-- 新 `shard ec` 当前按条带串行处理，尚未提供并行参数；旧 `internal/makeec` 已删除。
+- 数据面：`stripe ec` / `stripe pad` 负责编码和 PAD，`stripe recover` 负责 DATA 恢复；元数据由 `arcset import-ec` / `arcset import-shard` 写入。
+- 目标设计一次调用只处理一个 stripe；并行由外部按 stripe 调度。当前 `shard ec` 仍支持批量过滤。
 - `VerifyStripeStreaming` / `VerifyStripeStreamingHashed` 仍保留兼容测试；validate/fsck 不再调用。
 - 旧非流式 API 不再作为新调用路径。
 
@@ -48,25 +48,27 @@
 
 ## 4. 恢复流程
 
-输入：同一条带 k+m 个位置，缺失位置为空；至少 k 个可用。
+输入：同一条带 k+m 个位置，缺失位置为空；至少 k 个可用。目标设计 `stripe recover` 只重建 DATA。
 
-1. `--target=data|ec`：只打开 k 个 survivor（优先 DATA），对目标位置创建临时文件；其余缺失位置在内存中重建但不写盘。
-2. `--target=all`：打开所有可用 shard；对所有缺失位置创建临时文件。
+1. 校验 k+m 个位置，选出 k 个有效 survivor；无效 DATA/EC 不作为 survivor。
+2. 对全部坏 DATA 创建临时文件；EC 不重建。
 3. 循环 chunk：
    - `n = min(chunk, padded_size - offset)`。
    - 从打开的 survivor 读取 `n` 字节；未打开的缺失位置 buffer 填零；DATA 末尾不足补零。
    - 调用 `reedsolomon.Reconstruct` 重建缺失的 `n` 字节块。
-   - 只将目标位置的块写入临时文件。
-4. `--target=data`：只写 DATA 位置；最后一个 chunk 按 `original_size` 截断。
-5. `--target=all`：写 DATA + EC；EC 文件保持 `padded_size`。
-6. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
-7. checksum 不更新；数据面 `shard recover` / `arcset recover` 只写重建文件，元数据由 `arcset import-shard`/`import-ec` 更新；`arcset validate` 只报告 stripe 级 DATA 结果。
+   - 只将目标 DATA 位置的块写入临时文件。
+4. 最后一个 chunk 按 `original_size` 截断。
+5. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
+6. checksum 不更新；数据面 `stripe recover` 只写重建文件和 TSV，元数据由 `arcset import-shard` 更新；`stripe validate` 只报告 stripe 级 DATA 结果。
+7. EC 修复走 `stripe ec`：重新生成全部 m 个 EC，再由 `arcset import-ec` 更新元数据。
+
+当前 `recoverec.RunData` 仍保留 `--target=data|ec|all`；迁移后删除 EC 目标，只保留 DATA。
 
 ## 5. 校验流程
 
-`arcset validate` 只校验一个 stripe 的 DATA shard，不做 RS，也不读 EC；完整语义见 [validate.md](validate.md)。
+`stripe validate` 只校验一个 stripe 的 DATA shard，不做 RS，也不读 EC；完整语义见 [validate.md](validate.md)。
 
-1. 按 `--group`（缺省 0）和 `--stripe-seq` 定位一个 stripe。
+1. 按 `--arcset-id`、`--group`（缺省 0）和 `--stripe-seq` 定位一个 stripe。
 2. 对 k 个 DATA 位置流式计算 SHA-256，与 PG 中的期望值比较；PAD 只检查存在和 `size=0`。
 3. 失败返回失败 DATA shard 数量、位置和原因；不更新全局 health/status。
 4. 整个 arcset 由外部按 stripe 循环校验。
@@ -98,5 +100,5 @@
 ## 9. 待确认
 
 1. 默认 chunk 固定 8MiB；是否按 `k+m` 自动调整（当前未做）。
-2. 数据面 `shard ec` 尚未实现并行 stripe；旧 `makeec` 并行参数未迁移。
+2. 数据面 `stripe ec` 一次只处理一个 stripe；并行由外部调度，旧 `makeec` 并行参数未迁移。
 3. 旧非流式 API 仅保留测试兼容，后续可删除。

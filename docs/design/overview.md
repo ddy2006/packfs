@@ -15,20 +15,29 @@
 ## 2. 领域模型
 
 ```text
-dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_ref──> t_arcset
-       │                                                                       │
-       ├── t_shard(DATA) ──> t_segment ──> t_file                              │
-       └────────────────────────────── PG t_shard(DATA/EC/PAD) <───────────────┘
+dataset SQLite
+  ├── t_file
+  ├── t_segment
+  └── t_shard(DATA)
+        │
+        └── dataset_uid ──> PG t_dataset_ref ──r_arcset_dataset_ref──> t_arcset
+                                                                          │
+                                                                          └── t_stripe
+                                                                                └── t_shard(DATA/EC/PAD)
+                                                                                      └── t_shard_replica
 ```
 
 | 实体 | 存储 | 说明 |
 |------|------|------|
 | dataset | 每 dataset 一个 SQLite | 不可变文件集合，从磁盘目录递归扫描创建 |
-| arcset | PostgreSQL | 多个 dataset 的聚合容器，shard 的父级 |
+| arcset | PostgreSQL | 多个 dataset 的聚合容器；只直接引用 stripe |
+| stripe | PostgreSQL | 一条 k+m 条带；拥有该条带的全部 shard |
 | shard（dataset 层） | dataset SQLite | 打包后的 DATA shard，含 SHA-256 checksum |
-| shard（arcset 层） | PostgreSQL | DATA/EC/PAD 的布局与全局清单 |
+| shard（arcset 层） | PostgreSQL | DATA/EC/PAD 的布局与全局清单；归属 stripe |
 | segment | dataset SQLite | shard 内一个片段，对应源文件的某个字节范围 |
 | file | dataset SQLite | dataset 内的单个文件记录 |
+
+对象模型、状态和 `t_stripe` 设计见 [objects.md](objects.md)。
 
 ## 3. 核心流程
 
@@ -38,15 +47,16 @@ dataset create（计划）
   -> dataset mark-built（校验 checksum/数量，冻结 SQLite）
   -> arcset append（注册 relation，不冻结 dataset）
   -> arcset import-data（登记 DATA placement）
-  -> shard ec + shard pad -> arcset import-ec
-  -> arcset validate --group=0 --stripe-seq=N（外部按 stripe 循环）
-  -> 失败时 arcset recover --group=G --stripe-seq=S -> arcset import-shard
+  -> stripe pad -> arcset import-ec
+  -> stripe ec -> arcset import-ec
+  -> stripe validate --arcset-id=ID --group=0 --stripe-seq=N（外部按 stripe 循环）
+  -> 失败时 stripe recover --arcset-id=ID --group=G --stripe-seq=S -> arcset import-shard
   -> arcset complete -> arcset export
 ```
 
 - dataset 与 arcset 之间用 `dataset_uid` + `dataset_seq` 逻辑关联，无跨库外键。
-- 元数据面只写 SQLite/PG；数据面命令输出 TSV/文件，元数据面再导入。
-- `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` 检查实际 shard 数；`arcset validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
+- 控制面只写 SQLite/PG；数据面命令输出 TSV/文件，控制面再导入。
+- `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` 检查实际 shard 数；`stripe validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
 - `arcset complete` 只检查 PG 布局完整性并置 `completed`；不读 shard、不更新 `health`。`completed` 表示可导出，不表示全量校验通过。
 - `arcset append` 校验 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes`；不一致直接报错，修改参数需新建 dataset/arcset。
 - 不再使用 `dataset finalize`；首版不提供 `dataset rebuild` / `arcset rebuild`。
@@ -59,7 +69,7 @@ dataset create（计划）
 | 层 | 存储 | 内容 |
 |----|------|------|
 | dataset | 每个 dataset 一个 SQLite，默认 `./dataset.db` | `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ `t_shard_replica` |
-| arcset | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`（DATA/EC/PAD）/ `t_shard_replica` |
+| arcset | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`（DATA/EC/PAD）/ `t_shard_replica` |
 | 挂载 | 本机 OS 挂载表 | 不持久化；`t_fs_mount` 废弃 |
 
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
@@ -71,6 +81,11 @@ dataset create（计划）
 dataset SQLite:  building ──shard pack/import──> built + frozen
                     ▲
                     └── arcset append 不冻结
+
+stripe:          open ──pad/ec──> full ──import-ec──> ec_ready
+                    ▲                 │                  │
+                    └── stale <───────┴── import-data ───┘
+
 arcset:          defined ──> building ──> completed
                                 ▲             │
                                 └── append ───┘
@@ -80,10 +95,12 @@ arcset:          defined ──> building ──> completed
 |------|------|------|
 | `building` / `built` | dataset SQLite | 计划已生成 / 所有 DATA shard 已 packed |
 | frozen | dataset SQLite | `dataset mark-built` 后只读；append 不冻结 |
-| `defined` / `building` / `completed` | arcset | 生命周期状态；`build_phase` 区分阶段 |
+| `planned` / `packed` | dataset shard | 仅有计划 / 已有物理文件和 SHA |
+| `open` / `full` / `ec_ready` / `stale` | stripe | 派生状态；`ec_state` 为 `none/pending/ready/stale` |
+| `defined` / `building` / `completed` | arcset | 生命周期状态；`build_phase` 由 stripe 派生 |
 | `ok` / `degraded` / `failed` | arcset health | 数据健康/恢复状态，与 status 正交 |
 
-完整模型、操作矩阵和 `completed` 语义见 [arcset-lifecycle.md](arcset-lifecycle.md)。
+完整模型、操作矩阵和 `completed` 语义见 [arcset-lifecycle.md](arcset-lifecycle.md)；四类对象与 `t_stripe` 见 [objects.md](objects.md)。
 
 ## 6. 分组与压缩
 
@@ -113,8 +130,8 @@ arcset:          defined ──> building ──> completed
 ## 9. 幂等性与一致性
 
 - dataset SQLite：`dataset import-shard` 按 `(dataset, seq)` 幂等 upsert。
-- PG：`t_shard` 按 `(arcset, logical_path)`、`(arcset, dataset_ref, seq)`、`(arcset, group_no, stripe_seq, pos)` 幂等；`arcset import-shard` / `import-data` / `import-ec` 可按 checksum 重试。
-- 控制面串行：同一 arcset 的 append/import/validate/complete/export 由外部 router 串行调用；packfs 不内置 arcset 锁。
+- PG：`t_stripe` 按 `(arcset, group_no, stripe_seq)` 幂等；`t_shard` 按 `(stripe, pos)` 和 `(dataset_ref, seq)` 幂等；`arcset import-shard` / `import-data` / `import-ec` 可按 checksum 重试。
+- 控制面串行：同一 stripe 的 import/ec/validate/complete 由外部 router 串行调用；packfs 不内置 arcset 锁。
 - 数据面可并行：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 
 细节见 [storage-architecture.md](storage-architecture.md)、[commands-db.md](commands-db.md)、[arcset-lifecycle.md](arcset-lifecycle.md)。
@@ -124,6 +141,7 @@ arcset:          defined ──> building ──> completed
 | 主题 | 文档 |
 |------|------|
 | 系统概览、领域模型、核心流程 | 本文 |
+| 四类对象、状态、关系、`t_stripe` | [objects.md](objects.md) |
 | 两层数据库 schema | [storage-architecture.md](storage-architecture.md) |
 | 固定目录、副本、定位、增量 | [shard-location.md](shard-location.md) |
 | arcset 生命周期、容量、EC/PAD、状态机 | [arcset-lifecycle.md](arcset-lifecycle.md) |

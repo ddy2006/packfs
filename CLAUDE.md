@@ -93,7 +93,9 @@ arcset:          defined ──> building ──> completed
 
 ## EC 纠删码
 
-`shard ec` / `shard pad` 生成 EC/PAD 文件，`arcset import-ec` 写元数据。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
+目标设计：`stripe ec` / `stripe pad` 生成 EC/PAD 文件，`arcset import-ec` 写元数据；一次一个 stripe。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
+
+> 当前 CLI 代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`；对象模型和迁移差异见 `docs/design/objects.md`。
 
 100GB 级 shard 使用 `internal/ec/stream.go` 的分块流式编码/恢复/校验；旧 `internal/ec` 非流式 API 仅供测试兼容。
 
@@ -109,14 +111,14 @@ packfs dataset mark-built
 packfs arcset append --id=1
 packfs arcset import-data --id=1
 
-# EC/PAD（数据面 + 元数据面）
-packfs shard ec --arcset-id=1 --metadata-out=/work/ec
-packfs arcset import-ec --id=1 --metadata-dir=/work/ec
-packfs shard pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/pad
+# EC/PAD（数据面 + 元数据面；按 stripe 循环）
+packfs stripe pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/pad
 packfs arcset import-ec --id=1 --metadata-dir=/work/pad
+packfs stripe ec --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/ec
+packfs arcset import-ec --id=1 --metadata-dir=/work/ec
 
-# 恢复丢失的 shard
-packfs shard recover --arcset-id=1 --group=0 --stripe-seq=0
+# 恢复该 stripe 的全部坏 DATA
+packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=0
 ```
 
 EC 后的文件命名：`<partition>/<seq>D-<dataset_key>-<原名>`（数据）/ `<partition>/<seq>E.<ext>`（校验）/ `<partition>/<seq>P.<ext>`（PAD）。

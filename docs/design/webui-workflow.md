@@ -10,8 +10,8 @@
 - 在 WebUI 中提交一次串行全流程：
   `dataset create → shard pack → dataset import-shard → dataset mark-built → shard verify
   → arcset create → arcset append → arcset import-data
-  → [shard pad / arcset import-ec → shard ec / arcset import-ec]
-  → arcset validate → arcset complete`
+  → [stripe pad / arcset import-ec → stripe ec / arcset import-ec]
+  → stripe validate → arcset complete`
 - 提供最小的 job 接口：创建、查询、日志、取消。
 - 元数据步骤直接调用 `internal` 业务层，不绕 CLI。
 - 数据面步骤调用 `packfs` CLI，由 WebUI 进程内的 Runner 执行。
@@ -237,19 +237,19 @@ HTTP 状态：
 | `arcset.create` | `arcsetops.Create` | 记录 `arcset_id` |
 | `arcset.append` | `arcsetops.Append` | 使用 dataset SQLite；不冻结 dataset |
 | `arcset.import_data` | `builddata.BuildData` | 批量登记 DATA placement |
-| `shard.pad` | CLI `shard pad` | 仅在 `ec` 的 `m>0` 时执行 |
+| `stripe.pad` | CLI `stripe pad` | 仅在 `ec` 的 `m>0` 时执行；按 stripe 循环 |
 | `arcset.import_pad` | `arcsetops.ImportEC` | 导入 PAD 元数据 |
-| `shard.ec` | CLI `shard ec` | 仅在 `m>0` 时执行 |
+| `stripe.ec` | CLI `stripe ec` | 仅在 `m>0` 时执行；按 stripe 循环 |
 | `arcset.import_ec` | `arcsetops.ImportEC` | 导入 EC 元数据 |
-| `arcset.validate` | `validate.RunArcset` 按 stripe 调 `validate.Run`，只读 DATA SHA | 不更新全局 health/status；失败返回失败 shard 数 |
+| `stripe.validate` | CLI `stripe validate` 或 `validate.Run` 按 stripe 循环，只读 DATA SHA | 不更新全局 health/status；失败返回失败 shard 数 |
 | `arcset.complete` | `arcsetops.Complete` | 校验成功后执行；只查元数据，置 `completed`，不改 health |
 | `arcset.export` | CLI `arcset export` | 可选；要求 `status=completed`；请求 `export=true` 时执行 |
 
 注意：
 
 - `arcset.append` 会检查 dataset 的 `format`、`compress`、`shard_max_bytes` 与 arcset 现有配置是否一致；不一致时该步骤失败，不做自动覆盖。
-- `m=0` 时跳过 `shard.pad`、`arcset.import_pad`、`shard.ec` 和 `arcset.import_ec`；`arcset.validate` 仍按 stripe 校验 DATA。
-- `arcset.validate` 不置 `completed`；校验成功后由 `arcset.complete` 显式置 `completed`，再执行可选 export。
+- `m=0` 时跳过 `stripe.pad`、`arcset.import_pad`、`stripe.ec` 和 `arcset.import_ec`；`stripe.validate` 仍按 stripe 校验 DATA。
+- `stripe.validate` 不置 `completed`；校验成功后由 `arcset.complete` 显式置 `completed`，再执行可选 export。
 - `completed` 只表示布局完整、可导出，不表示全量 SHA/EC 校验通过；UI 文案不要写“冻结”或“校验完成”。
 - 如果需要真正的不可变 arcset，必须另立设计，新增 `frozen` 状态，不在本次实现。
 
@@ -266,7 +266,7 @@ HTTP 状态：
 - `arcset.import_data`：`imported`。
 - `arcset.import_pad`：`imported`。
 - `arcset.import_ec`：`imported`。
-- `arcset.validate`：`stripes`、`failed_shards`。
+- `stripe.validate`：`stripes`、`failed_shards`。
 - `arcset.complete`：`status`、`shards`。
 
 job 的顶层 `Result` 汇总 `dataset_uid`、`sqlite_path`、`arcset_id`、`status`。
@@ -326,7 +326,7 @@ exec.CommandContext(ctx, packfsBin,
 - `dataset.create`、`dataset.import`、`dataset.mark_built`
 - `arcset.create`、`arcset.append`、`arcset.import_data`
 - `arcset.import_pad`、`arcset.import_ec`
-- `arcset.validate`
+- `stripe.validate`
 
 这样可以复用 WebUI 现有错误处理和事务语义，避免 CLI 参数/输出成为 UI 契约。
 
@@ -385,7 +385,7 @@ exec.CommandContext(ctx, packfsBin,
 已定：
 
 - `dataset.verify` 使用 `shard verify --json`；`verify_checksum=true` 时追加 `--checksum`，与 CLI 和生产验收路径一致。
-- `arcset.validate` 通过后执行 `arcset.complete`，再按 `export=true` 决定是否导出。
+- `stripe.validate` 通过后执行 `arcset.complete`，再按 `export=true` 决定是否导出。
 - `arcset.export` 默认不执行；只有请求 `export=true` 时才生成 `arcset.json`。
 - job 结束后保留 `<job-dir>`，方便排查。
 - 不新增 PostgreSQL job 表；job 状态只存在 WebUI 进程内存。

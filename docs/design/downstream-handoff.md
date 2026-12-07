@@ -138,7 +138,7 @@ data shard 当前使用标准序号（如 `0000.tar`），不带 partition 前�
 - EC/PAD 的 `seq` 必须与同条带的数据 shard 顺序一致；数据 shard 的全局顺序由 `seq` 表达。
 - `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 等于 `data_capacity`，`parity_degraded` 恒为 false。
 - `partitions` 记录每个分区的 `partition_capacity` / `used_capacity` / `available_capacity`；`used_capacity` 按已写入 shard 的实际压缩后大小累计，PAD 不计入。
-- `parity_degraded=true` 表示数据完整但 EC shard 有缺失（`--target=data` 恢复后的状态）。
+- `parity_degraded=true` 表示存在 EC 未就绪的 stripe（`ec_state=pending/stale`）；它是派生字段，不是独立持久状态。
 - recover 不改变 checksum；manifest 中的 `sha256` 始终是构建时的值。
 - append / expand 会更新 manifest，并重算受影响 stripe 的 EC shard；下游应在 `status=completed` 后导入，arcset 变化后重新导入。
 - `arcset.json` 由 PG 生成，不复制 dataset SQLite；file/segment 明细留在原 dataset SQLite。

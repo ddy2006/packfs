@@ -32,7 +32,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - **API 不负责**：FUSE 挂载/卸载、并行/分布式调度、失败续跑。job 的数据面步骤调用 `packfs` CLI，但只接受预定义 job 类型，不提供任意命令代理。
 - `mark-built`、`validate`、`fsck` 和 job 数据面步骤会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
 - 导入、append、validate 等重复调用不产生重复行；`POST /api/datasets` 和 `POST /api/arcsets` 是创建操作，不是幂等。
-- WebUI 与 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / complete / export 逻辑；WebUI 只调用元数据面操作，`shard pack` / `shard ec` / `shard copy` 等数据面命令由 job/worker 执行，挂载/卸载仍由 CLI 触发。
+- WebUI 与 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / complete / export 逻辑；WebUI 只调用控制面操作，`shard pack` / `stripe ec` / `shard copy` 等数据面命令由 job/worker 执行，挂载/卸载仍由 CLI 触发。
 
 ## 2. 约定
 
@@ -96,10 +96,10 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 | POST | `/api/arcsets/{id}/import-shard` | 逐 shard 登记 DATA placement |
 | POST | `/api/arcsets/{id}/import-data` | 批量对账/补漏 |
 | POST | `/api/arcsets/{id}/import-ec` | 导入 EC/PAD 元数据 |
-| POST | `/api/arcsets/{id}/import-recovered` | 导入 `shard recover` 的 DATA 元数据 |
+| POST | `/api/arcsets/{id}/import-recovered` | 导入 `stripe recover` 的 DATA 元数据 |
 | POST | `/api/arcsets/{id}/add-replica` | 交接后副本登记 |
 | DELETE | `/api/arcsets/{id}/shards/{shardID}/replicas/{replicaID}` | 删除单个副本记录 |
-| POST | `/api/arcsets/{id}/validate` | 校验一个 stripe 的 DATA；请求体 `{group, stripe_seq}`；不更新 health/status |
+| POST | `/api/arcsets/{id}/validate` | `stripe validate`：校验一个 stripe 的 DATA；请求体 `{group, stripe_seq}`；不更新 health/status |
 | POST | `/api/arcsets/{id}/complete` | 检查布局完整性并置 `completed`；不读 shard、不改 health |
 | POST | `/api/arcsets/{id}/expand` | 增加 partition group |
 | POST | `/api/arcsets/{id}/export` | 生成 manifest；要求 `status=completed` |

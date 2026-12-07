@@ -1,7 +1,7 @@
 # 百 GB 级 Shard 数据面 I/O 与 SHA 设计
 
 > 状态：P0 代码完成，5GB 预检通过；P1a 并行 hash 已实现并通过 5GB 实测；P1b 暂不触发；后续章节是未来扩展参考。
-> 范围：`shard pack`、`shard preload`、`shard ec`、`shard recover`、`arcset validate` 的共享数据面 I/O；对象是 100 GB 级 shard。
+> 范围：`shard pack`、`shard preload`、`stripe ec`、`stripe recover`、`stripe validate` 的共享数据面 I/O；对象是 100 GB 级 shard。
 > 关联：[../design/ec-streaming.md](../design/ec-streaming.md)、[ec-benchmark.md](ec-benchmark.md)、[benchmark.md](benchmark.md)、[../design/shard-location.md](../design/shard-location.md)。
 > 原则：**元数据面记录，数据面计算；分块流式，不整文件入内存；当前只做单节点最小闭环，不提前引入分布式/自适应复杂度。**
 
@@ -15,11 +15,11 @@
 2. `dataset mark-built` 默认只检查状态、数量、存在性和大小；不重新全量计算 SHA。
 3. 新增 `shard preload`：对已有 shard 文件做一次流式 SHA，生成 metadata TSV；25/50/100 GB 数据用硬链接，不复制。
 4. `shard pack`：bin 路径改为分块流式读、流式写、写时计算 shard SHA；不再整 segment 进内存。bin 的旧实现和新实现都放在 `internal/shardio`，由 `--io-mode=legacy|stream` 选择。
-5. `shard ec`：EC 输出写时计算 SHA，写入 metadata；不再缺 EC SHA。旧编码路径保留为 `legacy`，新路径为 `stream`。
-6. `shard recover`：恢复输出写时计算 SHA；不再写完后重读。旧恢复路径保留为 `legacy`。
+5. `stripe ec`：EC 输出写时计算 SHA，写入 metadata；不再缺 EC SHA。旧编码路径保留为 `legacy`，新路径为 `stream`。
+6. `stripe recover`：恢复输出写时计算 SHA；不再写完后重读。旧恢复路径保留为 `legacy`。
 7. 新增最小 `internal/shardio`：bin 打包双路径、分块 Reader/Writer、HashWriter、固定大小 BufferPool、同步 `ReadAt`/`WriteAt`；默认 chunk 8 MiB。tar/iso 暂不纳入。
 8. 数据命令可以只读 SQLite/PG 定位 shard；**绝不能写元数据**。当前不引入 plan/result 文件格式。
-9. `arcset validate` 已收敛为 stripe 级 DATA SHA；`shard verify` 负责 DATA/EC/PAD 逐 shard 校验；`validate-plan` / `import-validation` 拆分后置。
+9. `stripe validate` 已收敛为 stripe 级 DATA SHA；`shard verify` 负责 DATA/EC/PAD 逐 shard 校验；`validate-plan` / `import-validation` 拆分后置。
 10. 测试仍以 `examples/ec-bench` 为主；先跑 8+4；25/50/100 GB 用 preload，200 GB 用流式 pack。
 
 ### 0.2 后续需要，当前不实现
@@ -28,7 +28,7 @@
 |---|---|---|
 | plan/result L2（不可变 plan 文件） | 数据面不再读 DB，便于多实例、重试、离线复现 | 单节点基线完成且需要多实例/分布式 |
 | L3（队列/对象存储 transport） | 跨节点 worker 和统一调度 | 真正进入分布式部署 |
-| `arcset validate` 拆分 | 元数据检查与数据校验分离，便于并行验证 | 需要分片验证或多实例 |
+| `stripe validate` 拆分 | 元数据检查与数据校验分离，便于并行验证 | 需要分片验证或多实例 |
 | 设备自动探测、I/O profile 自动调参 | HDD RAID/SSD/NVMe 差异大，固定参数不适合规模化 | 有 NVMe 或其他介质实测数据后 |
 | `io_uring` / `O_DIRECT` | NVMe 深队列、基准测试绕过 page cache | NVMe 实测显示同步 worker 或缓存干扰成为瓶颈 |
 | 多实例锁/租约/内存预算 | 单节点多实例、同 arcset 并发 | 需要单节点多实例 |
@@ -66,8 +66,8 @@ PACKFS_SHARDIO_MODE=stream|legacy
 |---|---|---|---|
 | `shard pack` (bin) | 旧 `makeBin`：整 segment 读入内存 | 分块读写、buffer 复用、写时 SHA | 两套实现都在 `internal/shardio` |
 | `shard pack` (tar/iso) | 传统实现 | 传统实现 | `--io-mode` 不影响 tar/iso |
-| `shard ec` | 旧 `EncodeStripeStreaming` | 新编码器：buffer 复用 + 写时 EC SHA | 旧路径 EC SHA 为空 |
-| `shard recover` | 旧重建 + 写完后 `SHA256File` | 新重建 + 写时 SHA + 校验后 rename | 旧路径保持二次读 |
+| `stripe ec` | 旧 `EncodeStripeStreaming` | 新编码器：buffer 复用 + 写时 EC SHA | 旧路径 EC SHA 为空 |
+| `stripe recover` | 旧重建 + 写完后 `SHA256File` | 新重建 + 写时 SHA + 校验后 rename | 旧路径保持二次读 |
 | `dataset create` | 计算源文件 SHA | 不计算源文件 SHA | 用于复现旧基线 |
 | `dataset mark-built` | 全量重读 shard SHA | 只检查状态、数量、存在性、大小 | 用于复现旧基线 |
 | `shard preload` | 无 | 流式 SHA + metadata TSV | 新功能，不做旧路径 |
@@ -107,8 +107,8 @@ PACKFS_SHARDIO_MODE=stream|legacy
 - `dataset create` 在元数据命令里计算源文件 SHA-256，100 GB 档约 2 小时。
 - `dataset mark-built` 写完后重新读取全部 shard，再次计算 SHA-256，100 GB 档约 1.5–2 小时。
 - `shard pack` 的 `readSourceSegment` 一次分配整个 segment，100 GB shard 约 100 GB RSS；压缩路径还会回读输出文件算 SHA。
-- `shard ec` 生成 EC 文件后没有计算 EC shard 的 SHA，`arcset import-ec` 写入空 SHA。
-- `shard recover` 重建完成后用 `SHA256File` 再读一遍恢复文件，产生二次 I/O。
+- `stripe ec` 生成 EC 文件后没有计算 EC shard 的 SHA，`arcset import-ec` 写入空 SHA。
+- `stripe recover` 重建完成后用 `SHA256File` 再读一遍恢复文件，产生二次 I/O。
 - 没有统一的 I/O profile；HDD RAID、SATA SSD、NVMe 使用相同 chunk/并发假设。
 - 没有统一的进度、阶段耗时和内存/队列指标，百 GB 操作只能靠外部 `/proc` 采样。
 
@@ -138,8 +138,8 @@ SHA-256 是**元数据字段**，但它的计算属于**数据面**。元数据�
 | `dataset add-replica` | 元数据 | 登记预置 shard 的路径/副本，状态仍为 `planned` | 不计算 |
 | `shard preload` | 数据面 | 对已有 shard 文件流式计算 SHA，输出 metadata TSV | 计算 |
 | `shard pack` | 数据面 | 流式读 segment、写 shard、同步计算 SHA | 计算 |
-| `shard ec` | 数据面 | 流式读 DATA shard、写 EC shard、同步计算每个 EC 的 SHA | 计算 |
-| `shard recover` | 数据面 | 读存活 shard、重建缺失 shard、同步计算 SHA | 计算 |
+| `stripe ec` | 数据面 | 流式读 DATA shard、写 EC shard、同步计算每个 EC 的 SHA | 计算 |
+| `stripe recover` | 数据面 | 读存活 shard、重建缺失 shard、同步计算 SHA | 计算 |
 | `dataset import-shard` | 元数据 | 消费 TSV，写 `packed`、文件大小、SHA、副本 | 只记录 |
 | `arcset import-data` / `import-ec` | 元数据 | 建立 PG placement，记录 SHA | 只记录 |
 | `arcset validate-plan` | 元数据 | 检查 arcset 数量、placement、副本、期望 SHA，输出验证计划 | 不计算 |
@@ -159,13 +159,13 @@ metadata plan  -> data execute -> metadata import
 |---|---|---|---|
 | dataset pack | `dataset plan-pack` 输出 shard/segment 计划 | `shard pack --plan` | `dataset import-shard` |
 | prebuilt | `dataset plan-preload` / `add-replica` | `shard preload --plan` | `dataset import-shard` |
-| EC 生成 | `arcset plan-ec` 输出 stripe/路径/输出路径 | `shard ec --plan` | `arcset import-ec` |
-| 恢复 | `arcset plan-recover` 输出缺失 shard 和存活 shard 路径 | `shard recover --plan` | `arcset import-recovered` |
+| EC 生成 | `arcset plan-ec` 输出 stripe/路径/输出路径 | `stripe ec --plan` | `arcset import-ec` |
+| 恢复 | `arcset plan-recover` 输出缺失 shard 和存活 shard 路径 | `stripe recover --plan` | `arcset import-recovered` |
 | 校验 | `arcset validate-plan` 输出 shard/条带清单和期望 SHA | `shard verify --plan` | `arcset import-validation` |
 
 数据面命令只消费 TSV/JSON 计划文件和 shard 文件，不直接写 SQLite/PG；元数据命令只做路径、大小、状态、placement 检查，不读取 shard 内容。
 
-当前实现中 `shard pack` 读 dataset SQLite、`shard ec`/`shard recover` 读 PG，属于“数据命令顺带读元数据”的过渡状态。目标是改成 `--plan` 模式；兼容入口可以由编排层调用 plan/data/import 三步，但内部不能混在一起。
+当前实现中 `shard pack` 读 dataset SQLite、`stripe ec`/`stripe recover` 读 PG，属于“数据命令顺带读元数据”的过渡状态。目标是改成 `--plan` 模式；兼容入口可以由编排层调用 plan/data/import 三步，但内部不能混在一起。
 
 ### 2.1.1 数据面是否可以只读元数据
 
@@ -206,7 +206,7 @@ dataset import-shard（元数据面消费 TSV）
 
 `preload` 不复制文件；预置 shard 路径与 shard root 在同一文件系统时可用硬链接。200 GB 文件拆成两个 100 GB shard 的场景不能直接硬链接，需要预先生成两个 shard 文件，或仍走 `shard pack`。
 
-### 2.3 `arcset validate` 的拆分（历史设想）
+### 2.3 `stripe validate` 的拆分（历史设想）
 
 旧的整 arcset `validate --stage=all` 同时做元数据检查和数据校验，不是一个单一数据操作；2026-12-06 起已收敛为 stripe 级 DATA SHA，EC 校验移到恢复流水线。旧的拆分设想保留如下，未实现：
 
@@ -225,7 +225,7 @@ dataset import-shard（元数据面消费 TSV）
    - 消费结果 TSV，更新 `health`、`status`、`last_check`。
    - 不读取 shard 内容。
 
-性能测试中的“校验”只统计数据面执行；元数据操作单独记录，不混入校验吞吐。当前 `arcset validate` 对单个 stripe 既查 PG 又读该 stripe 的 DATA；全量编排由外部按 stripe 循环。
+性能测试中的“校验”只统计数据面执行；元数据操作单独记录，不混入校验吞吐。当前 `stripe validate` 对单个 stripe 既查 PG 又读该 stripe 的 DATA；全量编排由外部按 stripe 循环。
 
 ## 3. `shardio` 抽象
 
@@ -254,10 +254,10 @@ shard pack:
 shard preload:
   existing shard Reader -> HashWriter（不写数据文件）
 
-shard ec:
+stripe ec:
   k 个 DATA Reader -> RS encode -> m 个 EC Writer + m 个 HashWriter
 
-shard recover:
+stripe recover:
   k 个存活 Reader -> reconstruct -> 缺失位置 Writer + HashWriter
 
 shard unpack:
@@ -271,12 +271,12 @@ shard copy:
 
 - SHA 的对象是**最终写入文件的字节**。
 - `shard pack`：shard 文件字节；压缩 shard 计算压缩后的字节。
-- `shard ec`：每个 EC 文件的实际字节，包含 padding。
-- `shard recover`：恢复出的文件字节；和期望值比较通过后再 rename。
+- `stripe ec`：每个 EC 文件的实际字节，包含 padding。
+- `stripe recover`：恢复出的文件字节；和期望值比较通过后再 rename。
 - `shard preload`：已有 shard 文件字节；manifest 中的 SHA 可用于比对，但按本设计仍应独立重算。
 - `shard copy`：目标文件字节；拷贝时同步计算，和期望 SHA 一致后才 rename。
 - `shard unpack`：解包结果不计算 SHA；输出正确性由 shard 元数据和压缩流校验保证。
-- `arcset validate`：只校验单 stripe 的 DATA SHA；不读 EC，不做 RS。EC SHA 在恢复流水线中用 `shard verify --checksum` 校验。
+- `stripe validate`：只校验单 stripe 的 DATA SHA；不读 EC，不做 RS。EC SHA 在恢复流水线中用 `shard verify --checksum` 校验。
 - `dataset create`、`mark-built` 不计算 SHA；`import-shard` 只接收数据面 TSV 中的 SHA。
 
 写完后重新读文件算 SHA 是不可接受的：它把 100 GB 操作变成 200 GB I/O。哈希必须在写路径上完成。
@@ -315,9 +315,9 @@ shard copy:
 
 单个 shard 的 SHA-256 是串行哈希链，不能把一个文件拆成多段并行计算。可并行的维度是**多个输出 shard**：
 
-- `shard ec`：m 个 EC 输出各有独立 hasher；8+4 为 4 个，4+2 为 2 个。
+- `stripe ec`：m 个 EC 输出各有独立 hasher；8+4 为 4 个，4+2 为 2 个。
 - `shard preload`：多个独立 shard 可并行 hash，但必须限制总内存和读并发。
-- `shard pack` / `shard recover` 单输出：只能让 hash 与 I/O 重叠；若 hash 慢于磁盘，再引入独立 hasher goroutine 和有界队列。
+- `shard pack` / `stripe recover` 单输出：只能让 hash 与 I/O 重叠；若 hash 慢于磁盘，再引入独立 hasher goroutine 和有界队列。
 
 5GB 预检结果（详见 [ec-benchmark.md 8.0](ec-benchmark.md#80-5gb-预检2026-12-05dcu)）：
 
@@ -384,7 +384,7 @@ workers:  write/hash chunk N
 - **HDD 并发写风险**：P1a 会让 m 个 EC 输出同时写，而 legacy 是每 chunk 顺序写 4 个文件。若实测读带宽明显下降，先测 worker 数 2–3 或写串行化；不直接引入 io_uring。
 - **不采用“生成完再读文件算 SHA”**：会把 EC 输出再读一遍，100GB 级操作 I/O 翻倍，也违背写时 SHA。
 - **不采用“把一个文件拆成多段并行 hash”**：SHA-256 是串行链，分段结果不能直接拼接。
-- **暂不引入通用 `shardio` 并行 writer 抽象**：P1 只服务 `shard ec`；等 recover `target=all` 或多输出 pack 出现明确需求再抽象。
+- **暂不引入通用 `shardio` 并行 writer 抽象**：P1 只服务 `stripe ec`；等 `stripe recover` 多输出或 pack 多输出出现明确需求再抽象。
 - **暂不换 SHA 实现**：先解决并行度；本机无 SHA-NI/AVX2，换库收益需单独实测。
 
 #### 5.4.5 验收
@@ -436,7 +436,7 @@ workers:  write/hash chunk N
 - 控制器写缓存会吸收写入，`write back` 下“写完”不等于落盘。
 - 大顺序 I/O、较低队列深度通常更稳；并发过高可能降低总吞吐。
 - 同时读写流数量建议从 **2–3 个并发流**开始实测，不要直接按 CPU 核数放大；HDD RAID 的 RAID 级别、条带宽度、缓存和实际盘数未知，必须用 1/2/3/4 流对比确定拐点。
-- `shard pack` 天然是“一个读流 + 一个写流”；`shard ec` 不是简单同时开 k 个 reader，而是按 2–3 个 outstanding chunk 读取，凑齐 k 个后编码，再写 m 个 EC 输出；不要直接把 `k+m` 当作 HDD 并发数。
+- `shard pack` 天然是“一个读流 + 一个写流”；`stripe ec` 不是简单同时开 k 个 reader，而是按 2–3 个 outstanding chunk 读取，凑齐 k 个后编码，再写 m 个 EC 输出；不要直接把 `k+m` 当作 HDD 并发数。
 - 恢复读取 8 个 shard 时，读放大和寻道是主要成本；可以先测“每个 shard 单流、有限并发”，再测更深的 pipeline。
 
 NVMe：
@@ -481,7 +481,7 @@ recover:  k × chunk × readDepth
 
 - 所有输出先写 `.tmp`；SHA 计算完成后 `fsync`，再 rename。
 - `recover` 必须 SHA 与期望值一致后才 rename；失败保留或删除 `.tmp`。
-- `shard ec` 的每个 EC 输出单独 `.tmp`，全部成功后再发布；失败清理。
+- `stripe ec` 的每个 EC 输出单独 `.tmp`，全部成功后再发布；失败清理。
 - `preload` 不写数据文件，只写 TSV；失败不改变 `packed` 状态。
 - 结构化输出建议增加：
   - `--metrics-json`：阶段耗时、字节数、SHA、队列深度、峰值 RSS。
@@ -509,8 +509,8 @@ recover:  k × chunk × readDepth
 
 1. 新增 `internal/shardio`：bin 的 `legacy` / `stream` 双路径、分块 Reader/Writer、HashWriter、BufferPool、AtomicWriter；旧 `makeBin` 逻辑嵌入 `shardio`。
 2. `shard pack` 的 bin 路径委托 `shardio.PackBin`；`legacy` 复现旧行为，`stream` 流式读写和同步 SHA；tar/iso 保持原实现。
-3. `shard ec` 为每个 EC 输出同步计算 SHA，写入 metadata；旧编码路径保留为 `legacy`。
-4. `shard recover` 为恢复输出同步计算 SHA，删除 `SHA256File` 二次读取；旧恢复路径保留为 `legacy`。
+3. `stripe ec` 为每个 EC 输出同步计算 SHA，写入 metadata；旧编码路径保留为 `legacy`。
+4. `stripe recover` 为恢复输出同步计算 SHA，删除 `SHA256File` 二次读取；旧恢复路径保留为 `legacy`。
 5. 新增 `shard preload`：独立流式 hash + metadata TSV；支持预置 shard 注册。
 6. `dataset create` 在 `stream` 下去掉源文件 SHA；`mark-built` 在 `stream` 下只做元数据检查；`legacy` 保留旧行为。
 7. `run-case.sh` 支持 `--io-mode` 和 preload 模式；25/50/100 GB 用 preload，200 GB 用流式 pack。
@@ -525,11 +525,11 @@ recover:  k × chunk × readDepth
 
 11. 增加 chunk/worker/metrics/progress 参数。
 12. 参数化 k+m、chunk、worker。
-13. `arcset validate` 拆成 `validate-plan`、`shard verify --plan`、`import-validation`。
+13. `stripe validate` 拆成 `validate-plan`、`shard verify --plan`、`import-validation`。
 
 **P2：未来扩展**
 
-14. `shard pack`、`shard ec`、`shard recover` 的 `--plan` 模式和 L2/L3 边界。
+14. `shard pack`、`stripe ec`、`stripe recover` 的 `--plan` 模式和 L2/L3 边界。
 15. `io_uring`、`O_DIRECT`、HDD/SSD/NVMe profile 自动选择。
 16. 多实例内存预算、实例数、队列隔离。
 17. `pack-bench`、`recover-bench`。

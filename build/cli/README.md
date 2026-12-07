@@ -2,6 +2,8 @@
 
 `build/cli` 把 `packfs` CLI 编进容器，并在镜像里提供数据面 / 元数据面脚本。构建阶段编译 Go 代码，运行阶段只保留二进制、`jq` 和脚本。
 
+> 目标命令使用 `stripe pad/ec/validate/recover`；当前脚本仍调用 `shard pad/ec/recover`、`arcset validate/recover`，迁移后同步。
+
 ## 构建
 
 ```sh

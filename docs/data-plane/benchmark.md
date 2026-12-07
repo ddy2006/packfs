@@ -5,7 +5,9 @@
 > 关联：[local-io.md](local-io.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/commands-db.md](../design/commands-db.md)。
 > 原则：元数据面只记录，数据面计算；分块流式；单输出 SHA 不能拆段并行；先测瓶颈再优化。
 >
-> **2026-12-06 validate 设计变更**：`arcset validate` 收敛为 stripe 级 DATA SHA 校验；`--group` 缺省 0，`--stripe-seq` 必填；不读 EC，不做 RS，没有 `--stage` / `--deep`。EC 校验属于恢复流水线：按需取回 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。本文中旧的 stage/RS/两阶段/去重读数字保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
+> **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA SHA 校验；`--group` 缺省 0，`--stripe-seq` 必填；不读 EC，不做 RS，没有 `--stage` / `--deep`。EC 校验属于恢复流水线：按需取回 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。本文中旧的 stage/RS/两阶段/去重读数字保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
+>
+> **2026-12-07 命令迁移**：目标命令为 `stripe ec` / `stripe validate` / `stripe recover`；本文历史基准中的 `arcset validate` / `arcset recover` / `shard ec` / `shard pad` / `shard recover` 保留原名，仅作历史记录。
 
 ## 1. “快速加载数据”的范围
 
@@ -23,7 +25,7 @@ shard 已存在后：
   -> shard copy            复制/移动 shard；写时 SHA
   -> shard unpack          shard -> 原始文件；不计算 SHA
   -> shard verify/validate 读取 shard 做 SHA 校验
-  -> shard recover         读取 survivor，重建缺失 shard
+  -> stripe recover        读取 survivor，重建缺失 DATA shard
 ```
 
 EC 生成/校验/恢复的基线单独见 [ec-benchmark.md](ec-benchmark.md)，避免把 pack、copy、validate 和 EC 混成一个总耗时。
@@ -40,8 +42,8 @@ EC 生成/校验/恢复的基线单独见 [ec-benchmark.md](ec-benchmark.md)，�
 | `shard pack` (bin) | stream 分块读、写 shard、写时 SHA；legacy 整 segment 读入内存 | P0 完成 | 代码和等价性测试已有；**没有独立性能数据** |
 | `shard copy` | stream `CopyRange` + `AtomicWriter`；legacy `io.Copy` | P0.5 完成 | 只有功能测试；**没有性能数据** |
 | `shard unpack` (bin) | stream 按 segment 写原始文件；不计算 SHA；legacy 整 shard 读入内存 | P0.5 完成 | 只有功能测试；**没有性能数据** |
-| `shard verify` / `arcset validate` | arcset validate 对单 stripe 读 DATA 做 SHA | 已实现 | 不读 EC、不做 RS；EC 在恢复时用 `shard verify` 校验 |
-| `shard recover` | 读取 survivor，重建一个输出；写时 SHA | 已有 | 单输出、I/O 为主；`target=data/ec` 已用最小 survivor，`target=all` 仍读全部可用 survivor |
+| `shard verify` / `stripe validate` | stripe validate 对单 stripe 读 DATA 做 SHA | 目标设计（当前 `arcset validate`） | 不读 EC、不做 RS；EC 在恢复时用 `shard verify` 校验 |
+| `stripe recover` | 读取 survivor，重建该 stripe 的全部坏 DATA；写时 SHA | 目标设计（当前 `arcset recover`） | 目标设计只重建 DATA；EC 用 `stripe ec` |
 
 ### 2.2 已有实测结论
 
@@ -61,7 +63,7 @@ validate/recover（旧 RS validate 历史）：
 - 旧 validate 的主要问题是 DATA 被读两遍：
   - 5GB 逻辑读约 99GB，最小约 59.5GB。
   - 25GB 逻辑读约 496GB，最小约 297GB。
-- 2026-12-06 起 `arcset validate` 收敛为 stripe 级 DATA SHA；EC 校验移到恢复流水线。上述数字只作历史。
+- 2026-12-06 起 `stripe validate` 收敛为 stripe 级 DATA SHA；EC 校验移到恢复流水线。上述数字只作历史。
 - recover 默认相对 1 核只有约 1.02–1.03x，基本是 I/O bound。
 - recover 当前读取全部可用 survivor：
   - 5GB 读约 54.4GB，最小约 39.7GB。
@@ -144,7 +146,7 @@ p419 按操作比例（8MiB）：
 - 每 survivor 双缓冲（队列深度 2）64MiB：993.8s，读写合计 224.7MB/s，约 73.0%；相对 64MiB 单缓冲只快 1.9%，没有保留。
 - p419 NVMe recover 25GB（冷缓存）：64MiB 33.0s，读 197.6GB、写 24.5GB，合计约 6.73GB/s，为 8:1 包络 12.58GB/s 的 53.5%；8MiB 约 38.9s，64MiB 相对 8MiB 快约 14%。队列深度 2 无稳定收益。CPU 约 5%–6%，iowait 1.4%，NVMe 上瓶颈已转向 RS/流水线，不是原始 I/O。
 - `enc.ReconstructSome` 只比全量重建快 1.5%；并行 reader 又降 18.4%，iowait 从 1.9% 升到 18.5%，说明 HDD 恢复仍有 I/O 等待。HDD 上 64MiB 的 2.5% 收益不足以改默认，NVMe 可以显式用 64MiB。
-- `arcset validate` 只做单 stripe 的 DATA SHA，不读 EC，不做 RS；旧 RS 两阶段 validate 的 137MB/s 只作历史。EC 校验在恢复时按需进行。
+- `stripe validate` 只做单 stripe 的 DATA SHA，不读 EC，不做 RS；旧 RS 两阶段 validate 的 137MB/s 只作历史。EC 校验在恢复时按需进行。
 
 边界：
 
@@ -193,7 +195,7 @@ raw source -> dataset create -> shard pack -> import-shard
 | copy-multi | 8 个 25GB shard | copy | 串行；后续 2–3 并行 | 多 shard 并发收益 |
 | unpack | 25GB bin shard | unpack | stream/legacy | 无 SHA 的 I/O 路径 |
 | preload | 25GB shard | preload | 单流 hash | 单文件 SHA 基准 |
-| validate-stripe | 5GB/25GB arcset | `arcset validate --group=0 --stripe-seq=N` | 1 核/默认 | 单 stripe DATA SHA 成本 |
+| validate-stripe | 5GB/25GB arcset | `stripe validate --arcset-id=ID --group=0 --stripe-seq=N` | 1 核/默认 | 单 stripe DATA SHA 成本 |
 | verify-ec | 恢复时取回的 EC shard | `shard verify --arcset-id --checksum` | 1 核/默认 | EC SHA 成本 |
 | recover | 5GB/25GB arcset | 丢 1 个 DATA | 最小 survivor 前后 | 读放大和并发收益 |
 | end-to-end | 5GB/25GB raw | create→pack→import→mark-built→EC | 默认 | 阶段拆分和总时间 |
@@ -212,7 +214,7 @@ raw source -> dataset create -> shard pack -> import-shard
 
 ### P2.1 validate 去重读（历史，已被 SHA-only 设计取代）
 
-> 2026-12-06 起 `arcset validate` 收敛为 stripe 级 DATA SHA；EC 校验移到恢复流水线。本节记录旧 RS 实现的两阶段/去重读实验，不再作为目标。新设计见 [../design/validate.md](../design/validate.md)。
+> 2026-12-06 起 `stripe validate` 收敛为 stripe 级 DATA SHA；EC 校验移到恢复流水线。本节记录旧 RS 实现的两阶段/去重读实验，不再作为目标。新设计见 [../design/validate.md](../design/validate.md)。
 
 实现状态：旧实现 `stage=all` 在 RS 校验的同一次读取中计算 DATA SHA，`stage=data` 保持独立 SHA 行为。
 
@@ -233,7 +235,7 @@ raw source -> dataset create -> shard pack -> import-shard
 - 默认磁盘读带宽从约 125MB/s 降到约 95MB/s。原因假设：旧实现先按 DATA 文件顺序读一遍，`validateEC` 再读 12 个 shard 时 DATA 已在 page cache；新实现只保留 12 shard 交错的 8MiB 读取，HDD RAID 上顺序性变差。
 - 因此 validate 去重读**逻辑上正确，但默认并发 HDD 性能未通过**。下一步应先测更大的 chunk（16/32/64MiB）或保留 DATA 顺序读、避免 EC 交错读取破坏 HDD 顺序性，再决定是否接受该优化。
 
-以下旧步骤已作废：`arcset validate` 不再走 RS 两阶段/去重读，改为 stripe 级 DATA SHA；新的 validate 基准只测单 stripe DATA SHA，EC SHA 在恢复流水线里单独测。
+以下旧步骤已作废：`stripe validate` 不再走 RS 两阶段/去重读，改为 stripe 级 DATA SHA；新的 validate 基准只测单 stripe DATA SHA，EC SHA 在恢复流水线里单独测。
 
 ### P2.2 pack/copy/unpack 基准
 
@@ -264,7 +266,7 @@ raw source -> dataset create -> shard pack -> import-shard
 
 ## 5. 验收标准
 
-- `arcset validate` 每个 stripe 只读 k 个 DATA；不读 EC，不做 RS。EC SHA 在恢复流水线里用 `shard verify` 校验。旧 RS 两阶段/去重读的读放大只作历史。
+- `stripe validate` 每个 stripe 只读 k 个 DATA；不读 EC，不做 RS。EC SHA 在恢复流水线里用 `shard verify` 校验。旧 RS 两阶段/去重读的读放大只作历史。
 - recover 丢失 1 个 DATA 时，读取量接近 k 个 survivor，而不是全部 k+m。
 - pack/copy 有单文件基线和多 shard 基线；结果包含 stream/legacy、1 核/默认。
 - unpack 有无 SHA 的独立基线，不把 pack 的 SHA 结论外推。

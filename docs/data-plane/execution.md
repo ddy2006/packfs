@@ -149,7 +149,7 @@ read DATA chunk k 个
 - 如果读比计算快，队列会满，背压会自然限制预读。
 - 如果计算比读快，读成为瓶颈，增加 worker 无意义。
 
-以 `arcset validate` 为例：
+以 `stripe validate` 为例：
 
 ```text
 k DATA readers -> DATA SHA-256 -> no writer
@@ -237,7 +237,7 @@ k readers -> RS encode -> m EC hashers -> m writers
 k DATA readers -> SHA-256 -> no writer
 ```
 
-- `arcset validate` 只针对一个 stripe 的 DATA；`--group` 缺省 0，`--stripe-seq` 必填。
+- `stripe validate` 只针对一个 stripe 的 DATA；`--group` 缺省 0，`--stripe-seq` 必填。
 - 每个 DATA shard 只读一次，不做 RS，也不需要跨阶段 page cache。
 - 结果：失败 shard 数量、位置和原因；成功 `failed=0`。
 - 不更新全局 health/status；全量由外部按 stripe 循环。

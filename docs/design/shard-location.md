@@ -106,9 +106,20 @@ arcset 也有 DATA shard。构建期它的物理位置可能仍指向 dataset �
 PostgreSQL：
 
 ```sql
-CREATE TABLE t_shard (
+CREATE TABLE t_stripe (
   id BIGSERIAL PRIMARY KEY,
   arcset BIGINT NOT NULL REFERENCES t_arcset(id) ON DELETE CASCADE,
+  group_no INTEGER NOT NULL,
+  stripe_seq INTEGER NOT NULL,
+  padded_size BIGINT NOT NULL DEFAULT 0,
+  ec_state TEXT NOT NULL DEFAULT 'none'
+    CHECK (ec_state IN ('none','pending','ready','stale')),
+  UNIQUE (arcset, group_no, stripe_seq)
+);
+
+CREATE TABLE t_shard (
+  id BIGSERIAL PRIMARY KEY,
+  stripe BIGINT NOT NULL REFERENCES t_stripe(id) ON DELETE CASCADE,
   dataset_ref BIGINT REFERENCES t_dataset_ref(id) ON DELETE CASCADE,
   dataset_key TEXT,
   seq INTEGER,                 -- DATA 的 dataset 内序号；EC/PAD 为空
@@ -117,10 +128,8 @@ CREATE TABLE t_shard (
   file_size BIGINT NOT NULL DEFAULT 0,
   sha256 TEXT,
   metadata JSONB NOT NULL DEFAULT '{}',
-  partition INTEGER,
-  group_no INTEGER,
-  stripe_seq INTEGER,
-  pos INTEGER,
+  partition INTEGER NOT NULL,
+  pos INTEGER NOT NULL CHECK (pos >= 0),
   last_check TIMESTAMPTZ,
   CHECK (
     (type = 'DATA' AND dataset_ref IS NOT NULL
@@ -130,17 +139,15 @@ CREATE TABLE t_shard (
   )
 );
 
-CREATE UNIQUE INDEX ux_t_shard_logical
-  ON t_shard(arcset, logical_path);
-CREATE UNIQUE INDEX ux_t_shard_data_seq
-  ON t_shard(arcset, dataset_ref, seq) WHERE type = 'DATA';
 CREATE UNIQUE INDEX ux_t_shard_stripe_pos
-  ON t_shard(arcset, group_no, stripe_seq, pos);
-CREATE UNIQUE INDEX ux_t_shard_partition_seq
-  ON t_shard(arcset, partition, stripe_seq);
+  ON t_shard(stripe, pos);
+CREATE UNIQUE INDEX ux_t_shard_stripe_logical
+  ON t_shard(stripe, logical_path);
+CREATE UNIQUE INDEX ux_t_shard_data_seq
+  ON t_shard(dataset_ref, seq) WHERE type = 'DATA';
 ```
 
-PG 的 `t_shard` 在 placement/EC 确定时创建，不需要 `planned` 状态；构建计划的状态只用于 dataset SQLite。
+PG 的 `t_shard` 在 placement/EC 确定时创建，不需要 `planned` 状态；构建计划的状态只用于 dataset SQLite。`t_shard` 不再直接引用 `t_arcset`，归属由 `t_stripe` 表达；对象模型见 [objects.md](objects.md)。
 
 SQLite（dataset.db）：
 
@@ -168,7 +175,7 @@ SQLite 的 `JSON`/`DATETIME` 只是类型亲和，不强制 JSON/时间格式；
 
 说明：
 
-- PG 保留现有放置唯一约束：`(arcset, group_no, stripe_seq, pos)`、`(arcset, partition, stripe_seq)`、`(arcset, dataset_ref, seq) WHERE type='DATA'`；SQLite 保留 `seq NOT NULL` 和 `UNIQUE(dataset, seq)`。
+- PG 唯一约束：`t_stripe(arcset, group_no, stripe_seq)`、`t_shard(stripe, pos)`、`t_shard(stripe, logical_path)`、`t_shard(dataset_ref, seq) WHERE type='DATA'`；SQLite 保留 `seq NOT NULL` 和 `UNIQUE(dataset, seq)`。
 - 去掉 `original_name`；原文件名包含在 `logical_path` 中（DATA）或由 `t_shard_replica.rel_path` 覆盖。
 - `logical_path` 不允许为空；它是 shard 的规范相对路径。
 - `t_shard_replica.rel_path` 可以为空；为空表示物理文件名与 `logical_path` 相同；非空表示物理路径不同（例如 arcset DATA 仍在 dataset 根下，`rel_path=<shard_name>`）。
@@ -239,7 +246,7 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 
 数据操作与元数据操作分开：
 
-- 数据操作：`shard pack`、`shard ec`、`shard pad`、`shard recover`、`arcset recover`、`shard copy` 等，只读元数据、写 shard 文件，不写库。
+- 数据操作：`shard pack`、`stripe pad`、`stripe ec`、`stripe recover`、`shard copy` 等，只读元数据、写 shard 文件，不写库。
 - 元数据操作：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec` 等，写 dataset SQLite 或 PG。
 - 串行环境由脚本直接调用这些命令；分布式环境由数据面 worker 执行 shard 命令，router 执行元数据命令，构建节点不写库。
 
@@ -324,7 +331,7 @@ arcset 模式只以 PG 为准，不读取 dataset SQLite 的副本快照。
 - dataset 模式在 SQLite 副本不可用且 dataset 已注册时，可回退 PG；回退只读，不回写 SQLite。
 - 本地文件存在但校验失败时报错，并尝试其他副本。
 - `NEED_STAGE` 输出 shard 列表（节点/对象池/介质、rel_path 或 logical_path），供流水线取数。
-- `shard ec`、`shard recover`、`arcset validate` 和 `shard unpack --dataset-seq` 要求所需 shard 至少有一个可访问副本；否则 fail-fast。全量 `shard unpack` 当前只读 `shard_root`。`fs mount` 只需元数据可读，缺失 shard 在 `open` 时返回错误。
+- `stripe ec`、`stripe recover`、`stripe validate` 和 `shard unpack --dataset-seq` 要求所需 shard 至少有一个可访问副本；否则 fail-fast。全量 `shard unpack` 当前只读 `shard_root`。`fs mount` 只需元数据可读，缺失 shard 在 `open` 时返回错误。
 - 构建期副本由 `dataset import-shard` 写入 dataset SQLite；交接后的副本新增/删除由 router 调 `arcset add-replica`/`remove-replica` 更新 PG；只读命令不改库。
 
 ## 5. packfs-cli 结果元数据
@@ -334,7 +341,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 - `shards.tsv`：一行一个 shard；
 - `replicas.tsv`：一行一个物理副本。
 
-实际入库由控制面执行；`shard pack`/`shard ec`/`shard pad` 不直接写库。单机模式由脚本调用数据命令后执行 `dataset import-shard` 或 `arcset import-ec`；分布式模式由 router 调用元数据命令。
+实际入库由控制面执行；`shard pack`/`stripe ec`/`stripe pad` 不直接写库。单机模式由脚本调用数据命令后执行 `dataset import-shard` 或 `arcset import-ec`；分布式模式由 router 调用元数据命令。
 
 ### 5.1 DATA shard（`shard pack`）
 
@@ -353,7 +360,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 - 对象存储：`kind=object`，`root` 为池名，`rel_path` 为对象 key；仅元数据，当前 packfs 不读取
 - 离线介质：`kind=offline`，`root` 为介质编号，`rel_path` 为介质内路径；仅元数据，当前 packfs 不读取
 
-### 5.2 EC/PAD shard（`shard ec` / `shard pad`）
+### 5.2 EC/PAD shard（`stripe ec` / `stripe pad`）
 
 `shards.tsv` 字段：
 
@@ -438,21 +445,21 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
    packfs arcset import-data --id=1 [--dataset-uid=...]
    ```
 
-   只写 PG placement + replica，不移动文件；按 `(append_order, dataset_seq)` 顺序处理。若目标位置已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `parity_degraded=true`。
+   只写 PG placement + replica，不移动文件；按 `(append_order, dataset_seq)` 顺序处理。若目标位置已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `ec_state=stale`。
 
 5. **EC 与 PAD**
 
    所有 DATA 导入后，对满 stripe：
 
    ```sh
-   packfs shard ec --arcset-id=1 --group=G --stripe-seq=S --metadata-out=...
+   packfs stripe ec --arcset-id=1 --group=G --stripe-seq=S --metadata-out=...
    packfs arcset import-ec --id=1 --metadata-dir=...
    ```
 
    最后一个不满 stripe：
 
    ```sh
-   packfs shard pad --arcset-id=1 --group=G --stripe-seq=S --metadata-out=...
+   packfs stripe pad --arcset-id=1 --group=G --stripe-seq=S --metadata-out=...
    packfs arcset import-ec --id=1 --metadata-dir=...
    ```
 
@@ -461,9 +468,9 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 6. **收尾**
 
    ```sh
-   packfs arcset validate --id=1 --group=0 --stripe-seq=N
+   packfs stripe validate --arcset-id=1 --group=0 --stripe-seq=N
    # 失败时先收集有效 DATA/EC，再按 stripe 恢复坏 DATA
-   packfs arcset recover --id=1 --group=0 --stripe-seq=N --metadata-out=...
+   packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=N --metadata-out=...
    packfs arcset import-shard --id=1 --metadata-dir=...
    packfs arcset complete --id=1
    packfs arcset export --id=1
@@ -475,14 +482,14 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 ### 7.2 命令面
 
-- 数据面：`shard pack`、`shard unpack`、`shard ec`、`shard pad`、`shard recover`、`arcset recover`、`shard copy`、`shard verify`、`shard path`。
-- 元数据面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset validate`、`arcset complete`、`arcset export`。
+- 数据面：`shard pack`、`shard unpack`、`stripe pad`、`stripe ec`、`stripe recover`、`stripe validate`、`shard copy`、`shard verify`、`shard path`。
+- 控制面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset complete`、`arcset export`。
 - 数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。
 
 ### 7.3 待确认
 
 - EC staging 是写 `t_shard_replica(state=staging)`，还是只用 `tmp/` 临时文件。
-- `arcset recover` 只输出 DATA，用 `import-shard` 导入；`shard recover --target=ec` 的输出用 `import-ec` 导入。
-- `arcset validate` 是否拆成 `shard verify` + `arcset update-health`。
+- `stripe recover` 只输出 DATA，用 `import-shard` 导入；EC 修复用 `stripe ec`，输出用 `import-ec` 导入。
+- `stripe validate` 是否拆成 `shard verify` + `arcset update-health`。
 - `t_dataset_ref.sqlite_path` 是否保留绝对路径，还是由 `$STORE_ROOT` + key 推导。
 - 数据面命令是否额外支持 `--task-file`，供无 DB 权限的数据节点使用。

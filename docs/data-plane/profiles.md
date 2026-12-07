@@ -39,7 +39,7 @@
 
 选择规则：
 
-1. `arcset validate` 只做单 stripe 的 DATA SHA；不读 EC，不做 RS；`--group` 缺省 0，`--stripe-seq` 必填。
+1. `stripe validate` 只做单 stripe 的 DATA SHA；不读 EC，不做 RS；`--group` 缺省 0，`--stripe-seq` 必填。
 2. 每个 DATA shard 只读一次；不依赖 page cache 复用，也不存在两阶段/去重读的交叉点。
 3. DATA 失败后，恢复流水线按需取 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。
 3. `recover` 25GB 按最小 survivor + 并行 reader；HDD 保持 8MiB（64MiB 仅 +2.5%），NVMe 用 64MiB（约 +14%）。双缓冲/队列深度 2 无稳定收益，已回退。`target=all` 只用于确有多个缺失输出的场景。
@@ -89,7 +89,7 @@ NVMe 不能复用 HDD 的“少流、大块”结论；当前没有实测数据�
 
 - 先作为 benchmark/运维参数，不进入自动探测。
 - 没有对应硬件和包络数据，不实现该 profile 的参数。
-- 单操作可以用 `--ec-chunk-size` 调整 `shard ec` / `shard recover`；validate 不再使用该参数，也没有读法切换。
+- 单操作可以用 `--ec-chunk-size` 调整 `stripe ec` / `stripe recover`；validate 不再使用该参数，也没有读法切换。
 - 自动选择只在包络和操作模型稳定后考虑，且只做简单阈值，不做代价模型。
 
 ## 3. 资源预算

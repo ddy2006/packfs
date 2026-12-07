@@ -2,19 +2,21 @@
 
 > 状态：初稿；5GB/25GB 基线已填，硬件包络见 [benchmark.md](benchmark.md#23-硬件-io-包络2026-12-06)。
 > 范围：第一轮 8+4；每个源文件 25/50/100/200 GB；每档 8 个源文件。5 GB 档只用于代码改动后的功能/趋势预检，不纳入正式基线。后续只做最小追加：25 GB 档的 4+2、8+2，以及必要时 NVMe/并发扩展。400 GB、8+6、m>6 暂不执行。
-> 目标：为 `shard ec`、`arcset validate`、`shard recover` 的流式实现建立可重复基线；确定生成、校验、恢复的 CPU 并发、峰值内存和 I/O；为代码优化、机械盘 RAID/NVMe、不同内存/核数、单节点多实例和 k+m 选型提供依据；最终提高 EC 相关操作吞吐。
+> 目标：为 `stripe ec`、`stripe validate`、`stripe recover` 的流式实现建立可重复基线；确定生成、校验、恢复的 CPU 并发、峰值内存和 I/O；为代码优化、机械盘 RAID/NVMe、不同内存/核数、单节点多实例和 k+m 选型提供依据；最终提高 EC 相关操作吞吐。
 > 数据面分块 I/O、SHA 生命周期、设备自适应和 `shardio` 设计见 [local-io.md](local-io.md)；validate/recover/pack/unpack/copy 的后续实验见 [benchmark.md](benchmark.md)。
 >
-> **2026-12-06 validate 设计变更**：`arcset validate` 收敛为 stripe 级 DATA SHA，不读 EC、不做 RS；EC 校验移到恢复流水线（`shard verify --checksum`）。本文中旧的 RS validate 数据保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
+> **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA SHA，不读 EC、不做 RS；EC 校验移到恢复流水线（`shard verify --checksum`）。本文中旧的 RS validate 数据保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
+>
+> **2026-12-07 命令迁移**：目标命令为 `stripe ec` / `stripe validate` / `stripe recover`；本文历史基准中的 `arcset validate` / `arcset recover` / `shard ec` / `shard pad` / `shard recover` 保留原名，仅作历史记录。
 
 ## 1. 目的与范围
 
 ### 1.1 目的
 
 - 测量 shard EC 三个核心操作的吞吐、CPU、峰值内存和 I/O：
-  - 生成：`shard ec`
-  - 校验：目标为单 stripe DATA SHA（`arcset validate --group/--stripe-seq`）；EC 在恢复时用 `shard verify --checksum`
-  - 恢复：`shard recover`，丢失一个 DATA shard
+  - 生成：`stripe ec`，一次一个 stripe
+  - 校验：目标为单 stripe DATA SHA（`stripe validate --group/--stripe-seq`）；EC 在恢复时用 `shard verify --checksum`
+  - 恢复：`stripe recover`，丢失一个 DATA shard
 - 判断每个操作适合单核还是多核，以及单个 EC 操作内部是否值得启用多线程。
 - 判断瓶颈在 RS 编码、内存分配/GC、机械盘 RAID 缓存/寻道、还是 NVMe 带宽。
 - 为后续优化 `internal/ec`、`internal/ecbuild`、`internal/validate`、`internal/recoverec` 提供依据。
@@ -151,9 +153,9 @@ k = 8，m = 4
 
 ### 2.4 测量对象
 
-- 生成：一次 `shard ec`，编码所有 stripe。
-- 校验：目标为单 stripe DATA SHA（`arcset validate --group/--stripe-seq`）；不读 EC、不做 RS。EC SHA 在恢复流水线中用 `shard verify --checksum` 单独统计。`validate-plan` 和 `import-validation` 的元数据耗时单独记录，不混入。
-- 恢复：删除一个 DATA shard，执行一次 `shard recover --target=data`，再导入并校验。
+- 生成：按 stripe 循环 `stripe ec`，每次编码一个 stripe。
+- 校验：目标为单 stripe DATA SHA（`stripe validate --group/--stripe-seq`）；不读 EC、不做 RS。EC SHA 在恢复流水线中用 `shard verify --checksum` 单独统计。`validate-plan` 和 `import-validation` 的元数据耗时单独记录，不混入。
+- 恢复：删除一个 DATA shard，执行一次 `stripe recover`，再导入并校验。
 
 ## 3. 测试环境与限制
 
@@ -176,7 +178,7 @@ k = 8，m = 4
 - 机械盘 RAID 上增加并发不一定提高吞吐；可能增加寻道、缓存抖动和恢复读放大。NVMe 上多并发更可能受益，但需要单独实测。
 - 219 GiB page cache 和 RAID 写缓存会缓存部分数据；必须区分冷缓存和热缓存，并在结果中记录 RAID 缓存状态。
 - `shard pack` 默认 `stream` 是分块读取；`legacy` 才是整 segment 读取，100 GB shard 约需 100 GB RSS，不能并行 pack。对比两种模式时必须记录 `--io-mode`。
-- `shard ec` 内部使用的 Reed-Solomon 库可能已经使用多核；`GOMAXPROCS=1` 才是单核基线；单操作内部多线程的收益需要实测。
+- `stripe ec` 内部使用的 Reed-Solomon 库可能已经使用多核；`GOMAXPROCS=1` 才是单核基线；单操作内部多线程的收益需要实测。
 - 第一轮只测 8+4；4+2/8+2 只在 25 GB 档做条件追加，不把 8+4 结论直接外推到其他 k/m。
 - 200 GB 档有 2 个 stripe；结果包含多 stripe 的串行开销，不能与 25/50/100 GB 的单 stripe 结果直接等价。
 - 单节点多实例尚未实测；实例数受每实例 `(k+m) × chunk` 内存、CPU、RAID 队列深度和 page cache 共同限制。
@@ -255,9 +257,9 @@ dcu 写入包络约 400–520 MB/s，磁盘侧约 1.7–2.2 小时（3TB）；�
 
 | 操作 | 命令 | 输入/输出 |
 |------|------|-----------|
-| 生成 | `shard ec` | 读 8 个 DATA shard，写 4 个 EC 文件 |
-| 校验 | `arcset validate --group=0 --stripe-seq=N` | 读 8 DATA；只做 SHA，不做 RS；不读 EC |
-| 恢复 | `shard recover --target=data` | 丢失 1 个 DATA，读 8 个 survivor（7 DATA + 1 EC），写 1 个 DATA |
+| 生成 | `stripe ec` | 读 8 个 DATA shard，写 4 个 EC 文件 |
+| 校验 | `stripe validate --group=0 --stripe-seq=N` | 读 8 DATA；只做 SHA，不做 RS；不读 EC |
+| 恢复 | `stripe recover` | 丢失 1 个 DATA，读 8 个 survivor（7 DATA + 1 EC），写 1 个 DATA |
 
 每个操作测两种 Go 并发设置：
 
@@ -322,9 +324,9 @@ P0 实现完成后，同一二进制提供两套路径：
 对比原则：
 
 - 同一档位、同一源数据、同一冷缓存条件下，先跑 `legacy`，再跑 `stream`。
-- `shard pack`、`shard ec`、`shard recover` 分别对比，不混在一个结果里。
+- `shard pack`、`stripe ec`、`stripe recover` 分别对比，不混在一个结果里。
 - 25/50/100 GB 使用 `shard preload` 准备 DATA shard，避免 `shard pack` 的整 segment 内存影响 EC 对比；200 GB 必须用 `shard pack`。
-- `legacy` 的 `shard ec` 不计算 EC SHA，`stream` 写时计算；生成时间差异包含 SHA 成本，不能当作纯 I/O 差异。
+- `legacy` 的 `stripe ec` 不计算 EC SHA，`stream` 写时计算；生成时间差异包含 SHA 成本，不能当作纯 I/O 差异。
 - `legacy` 的 `dataset create` / `mark-built` 保留源文件 SHA 和全量重读；`stream` 不计算。这两步单独记录，不混入 EC 生成/校验/恢复计时。
 - 只比较 wall time、CPU、峰值 RSS、逻辑/物理 I/O 和输出 SHA；至少确认输出字节或恢复 SHA 一致。
 - 第一轮先跑 25 GB 对比；只有差异明显或结果异常，才扩展到 50/100/200 GB。
@@ -460,7 +462,7 @@ packfs arcset import-ec --id="$ARCSET_ID" --metadata-dir="$META/ec-default"
 
 ### 6.6 校验：1 核与默认并发（旧 RS 实现，历史）
 
-> 以下命令是旧 RS validate，仅作历史记录。目标改为 stripe 级 DATA SHA：`arcset validate --id=... --group=0 --stripe-seq=N`；EC SHA 在恢复流水线中用 `shard verify --checksum` 单独统计。
+> 以下命令是旧 RS validate，仅作历史记录。目标改为 stripe 级 DATA SHA：`stripe validate --arcset-id=... --group=0 --stripe-seq=N`；EC SHA 在恢复流水线中用 `shard verify --checksum` 单独统计。
 
 ```sh
 cold_start validate-1core
@@ -645,7 +647,7 @@ P1a 结论：
 - recover 1561.8/1522.8s，默认并发相对 1 核提升有限，符合单输出 I/O bound 判断。该表是旧的全 survivor 路径；后续最小 survivor + 并行 reader 已降到 1039.6s（8MiB）/1013.2s（64MiB），见 [benchmark.md](benchmark.md)。
 - P1a 25GB 达标，**P1b 暂不触发**。
 
-### 8.1 生成 `shard ec`
+### 8.1 生成 `stripe ec`
 
 | S/文件 | 总输入 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读带宽(MB/s) | 写带宽(MB/s) | 状态 |
 |---:|---:|---:|---:|---:|---:|---:|---:|---|

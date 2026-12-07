@@ -162,17 +162,19 @@ simulate
 → dataset mark-built
 → shard unpack（校验）
 → arcset create / append / import-data
-→ shard pad + arcset import-ec
-→ shard ec + arcset import-ec
-→ 按 stripe 执行 arcset validate
+→ stripe pad + arcset import-ec
+→ stripe ec + arcset import-ec
+→ 按 stripe 执行 stripe validate
 → arcset complete → arcset export
-→ 删除一个 DATA 副本 → shard recover → arcset import-shard → 按 stripe validate → arcset complete
+→ 删除一个 DATA 副本 → stripe recover → arcset import-shard → 按 stripe validate → arcset complete
 ```
+
+> 目标命令按 `stripe` 命名；当前示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`，迁移后同步。
 
 ## 验收标准
 
 - `dataset mark-built` 校验全部 DATA shard SHA-256 通过
 - 解包文件数与原始文件数一致
-- 每个 stripe 的 `arcset validate` 通过
-- 删除一个 DATA 副本后 `shard recover` 重建；SHA-256 与 `shard path` 记录一致
+- 每个 stripe 的 `stripe validate` 通过
+- 删除一个 DATA 副本后 `stripe recover` 重建；SHA-256 与 `shard path` 记录一致
 - `arcset complete` 通过，随后 `arcset export` 可重复执行

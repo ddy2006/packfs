@@ -1,6 +1,8 @@
 # packfs CLI
 
 > 2026-12 设计：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 已移除。完整命令语义见 `docs/design/commands-db.md`。
+>
+> 目标对象模型使用 `stripe pad/ec/validate/recover`；当前二进制仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`，迁移后本文同步。
 
 ## 代码架构
 
@@ -49,14 +51,13 @@ packfs shard unpack --dataset-db=./dataset.db [--dataset-seq=N] --target-root=DI
   [--io-mode=stream|legacy] [--io-chunk-size=8MiB]
 
 # 生成 EC / PAD；只写文件与元数据
-packfs shard ec --arcset-id=1 [--group=0 --stripe-seq=0] \
+packfs stripe ec --arcset-id=1 [--group=0] --stripe-seq=0 \
   [--ec-chunk-size=8MiB] [--io-mode=stream|legacy] [--metadata-out=DIR]
-packfs shard pad --arcset-id=1 [--group=0 --stripe-seq=0] [--metadata-out=DIR]
+packfs stripe pad --arcset-id=1 [--group=0] --stripe-seq=0 [--metadata-out=DIR]
 
-# 恢复缺失 shard
-packfs shard recover --arcset-id=1 (--shard-file=00/000D-ds...-0000.bin |
-  --group=0 --stripe-seq=0 --pos=0) [--target=data|ec|all] \
-  [--io-mode=stream|legacy] [--metadata-out=DIR]
+# 恢复该 stripe 的全部坏 DATA
+packfs stripe recover --arcset-id=1 [--group=0] --stripe-seq=0 \
+  [--ec-chunk-size=8MiB] [--io-mode=stream|legacy] [--metadata-out=DIR]
 
 # 查询副本绝对路径 / 可用性
 packfs shard path (--dataset-db=./dataset.db | --arcset-id=1) \
@@ -130,7 +131,7 @@ packfs arcset append --id=1 [--dataset-db=./dataset.db] [--dataset-key=KEY]
 packfs arcset import-shard --id=1 --dataset-uid=UID --dataset-seq=N
 packfs arcset import-data --id=1 [--dataset-uid=UID]
 
-# 导入 shard ec / shard pad 结果
+# 导入 stripe ec / stripe pad 结果
 packfs arcset import-ec --id=1 --metadata-dir=DIR
 
 # 副本登记/删除
@@ -139,7 +140,7 @@ packfs arcset remove-replica --id=1 --partition=P --stripe-seq=S --pos=P \
   [--kind=...] [--node=IP] [--root=DIR]
 
 # 校验、扩容、导出、查询
-packfs arcset validate --id=1 --stage=data|ec|all
+packfs stripe validate --arcset-id=1 [--group=0] --stripe-seq=N
 packfs arcset expand --id=1 --add-groups=N
 packfs arcset export --id=1 [--target-root=DIR]
 packfs arcset list [--id=1] [--status=completed]
@@ -154,7 +155,6 @@ packfs arcset show --id=1
 | `import-data` | `--id`、`--dataset-uid` |
 | `import-ec` | `--id`、`--metadata-dir` |
 | `add-replica` / `remove-replica` | `--id`、`--metadata-dir` / placement 坐标 |
-| `validate` | `--id`、`--stage=data|ec|all` |
 | `expand` | `--id`、`--add-groups` |
 | `export` | `--id`、`--target-root` |
 | `list` | `--id`（列出该 arcset 的 dataset）、`--status` |

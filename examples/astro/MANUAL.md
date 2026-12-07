@@ -2,6 +2,8 @@
 
 本文不使用封装脚本，按步骤直接调用 `packfs` 命令，便于观察每一步的输入、输出和数据库状态。
 
+> 目标命令使用 `stripe pad/ec/validate/recover`；当前二进制和示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`，迁移后本文同步更新。
+
 对应脚本：
 - `pack-serial.sh`：dataset 计划、pack/import、mark-built、unpack。
 - `full-pipeline.sh`：在 dataset 基础上增加 arcset、EC、validate、export、recover。

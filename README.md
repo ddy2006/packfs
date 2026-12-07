@@ -4,7 +4,7 @@
 
 ```
 dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_ref──> arcset
-       └── DATA shard ──> segment ──> file
+       └── DATA shard ──> segment ──> file                              └── stripe ──> shard
 ```
 
 ## 快速开始
@@ -31,14 +31,14 @@ packfs arcset append --id=1
 packfs arcset import-data --id=1
 
 # 6) 生成 PAD/EC（数据面），导入 EC 元数据
-packfs shard pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/pad
+packfs stripe pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/pad
 packfs arcset import-ec --id=1 --metadata-dir=/data/pad
-packfs shard ec --arcset-id=1 --metadata-out=/data/ec
+packfs stripe ec --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/ec
 packfs arcset import-ec --id=1 --metadata-dir=/data/ec
 
 # 7) 按 stripe 校验 DATA；失败时按 stripe 恢复
-packfs arcset validate --id=1 --group=0 --stripe-seq=0
-packfs arcset recover --id=1 --group=0 --stripe-seq=0 --metadata-out=/data/recover
+packfs stripe validate --arcset-id=1 --group=0 --stripe-seq=0
+packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/recover
 packfs arcset import-shard --id=1 --metadata-dir=/data/recover
 
 # 8) 布局完整性检查后导出
