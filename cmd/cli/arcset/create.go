@@ -22,8 +22,12 @@ func createCmd() *cobra.Command {
 				return errors.NewUsage("--name is required")
 			}
 			targetRoot, _ := cmd.Flags().GetString("target-root")
-			if targetRoot == "" {
-				return errors.NewUsage("--target-root is required")
+			storeRoot, _ := cmd.Flags().GetString("store-root")
+			if storeRoot == "" {
+				storeRoot = os.Getenv("PACKFS_STORE_ROOT")
+			}
+			if targetRoot == "" && storeRoot == "" {
+				return errors.NewUsage("--target-root or --store-root/PACKFS_STORE_ROOT is required")
 			}
 			ecStr, _ := cmd.Flags().GetString("ec")
 			if ecStr == "" {
@@ -52,6 +56,7 @@ func createCmd() *cobra.Command {
 			result, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 				Name:              name,
 				TargetRoot:        targetRoot,
+				StoreRoot:         storeRoot,
 				EC:                ecStr,
 				Groups:            groupCount,
 				Layout:            layout,
@@ -73,7 +78,8 @@ func createCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("name", "", "arcset name")
-	cmd.Flags().String("target-root", "", "output directory for shard files")
+	cmd.Flags().String("target-root", "", "output directory for shard files (default $PACKFS_STORE_ROOT/arcsets/<arcset_key>)")
+	cmd.Flags().String("store-root", "", "store root for fixed-directory layout (default $PACKFS_STORE_ROOT)")
 	cmd.Flags().String("ec", "", "erasure code config: k or k+m (e.g. 8 or 8+4)")
 	cmd.Flags().Int("groups", 1, "partition group count")
 	cmd.Flags().String("layout", "raid3", "partition layout: raid3 or raid5")

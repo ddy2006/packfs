@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API、`makeec`、`recoverec.Run` 已删除。
+> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用固定目录。旧命令已移除。目标命令与流程见 `docs/design/commands-db.md` 和 `docs/design/shard-location.md`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API、`makeec`、`recoverec.Run` 已删除。
 
 ## 构建与测试
 
@@ -67,7 +67,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 核心链路使用两层存储，见 `docs/design/storage-architecture.md`：
 
-- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
+- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
 - arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
 - 旧 `SQLITE_DB` / `~/data/packfs.db` 路径已删除；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。

@@ -112,6 +112,16 @@ func (s *PGStore) UpdateMetadata(ctx context.Context, id int64, metadata map[str
 	return nil
 }
 
+// UpdateCurrentPath updates the arcset output directory.
+func (s *PGStore) UpdateCurrentPath(ctx context.Context, id int64, currentPath string) error {
+	_, err := s.Pool.Exec(ctx,
+		`UPDATE t_arcset SET current_path = NULLIF($1,'') WHERE id = $2`, currentPath, id)
+	if err != nil {
+		return fmt.Errorf("update arcset current path: %w", err)
+	}
+	return nil
+}
+
 func (s *PGStore) List(ctx context.Context, status string) ([]*Arcset, error) {
 	query := arcsetSelect
 	var args []any

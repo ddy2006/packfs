@@ -48,7 +48,30 @@ bash full-pipeline.sh --with-ec
 bash full-pipeline.sh --clean
 ```
 
-### 3. Docker 镜像（保留现有脚本调用）
+### 3. WebUI 全流程（可选）
+
+不通过 CLI 脚本，直接在 WebUI 的 **New Pipeline** 中跑完 dataset + arcset + EC + export。
+详细字段、预期结果和排错见 [WEBUI.md](WEBUI.md)。
+
+```sh
+go build -o /tmp/packfs ./cmd/cli
+go build -o /tmp/packfs-webui ./cmd/webui
+
+ROOT=/tmp/packfs-webui-astro
+rm -rf "$ROOT"
+mkdir -p "$ROOT"/{db,jobs,shard,arcset,data}
+DATA_ROOT="$ROOT/data" bash simulate.sh dataset.def
+
+PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:5432/packfs?sslmode=disable' \
+  /tmp/packfs-webui --addr=127.0.0.1:8080 \
+  --db-dir="$ROOT/db" --job-dir="$ROOT/jobs" --packfs-bin=/tmp/packfs
+```
+
+浏览器打开 `http://127.0.0.1:8080`，在 Datasets 页点击 **New Pipeline**。
+
+> WebUI `full_pipeline` 当前不包含 recover、unpack 和 FUSE 挂载；这些仍按 [MANUAL.md](MANUAL.md) 使用 CLI。
+
+### 4. Docker 镜像（保留现有脚本调用）
 
 镜像以 `packfs/cli:latest` 为基础，容器内仍执行原来的 `bash full-pipeline.sh`，不增加新的 CLI 参数层。
 
@@ -110,7 +133,7 @@ PACKFS_TEST_PG_URL='postgres://packfs:changeme@host.docker.internal:5432/packfs?
 make test
 ```
 
-### 4. FUSE 挂载（可选）
+### 5. FUSE 挂载（可选）
 
 ```sh
 # dataset：从含 *.db 的目录自动发现
@@ -146,6 +169,7 @@ packfs fs umount --mount-point=/tmp/packfs-mnt
 | `pack-serial.sh` | dataset 计划、shard pack/import、mark-built、解包校验 |
 | `full-pipeline.sh` | dataset + arcset + EC + recover 全流程 |
 | `MANUAL.md` | 纯手工 CLI 操作步骤（推荐按此验收） |
+| `WEBUI.md` | 通过 WebUI `full_pipeline` 跑通 dataset + arcset + EC + export |
 | `unpack.sh` | 解包辅助（转发 `shard unpack`） |
 | `Dockerfile` / `.dockerignore` | 基于 `packfs/cli` 的 astro 示例镜像 |
 | `Makefile` | `build` / `run` / `run-ec` / `test` / `shell` / `clean` |

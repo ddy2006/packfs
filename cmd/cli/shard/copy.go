@@ -76,7 +76,11 @@ func copyCmd() *cobra.Command {
 				if e != nil {
 					return errors.WrapE(e, "resolve dataset sqlite path")
 				}
-				shards, err = location.ResolveDataset(ctx, absDB, filter, nil)
+				pool := openOptionalPG(ctx)
+				if pool != nil {
+					defer pool.Close()
+				}
+				shards, err = location.ResolveDataset(ctx, absDB, filter, pool)
 			}
 			if err != nil {
 				return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 type CreateOptions struct {
 	Name              string
 	TargetRoot        string
+	StoreRoot         string
 	EC                string
 	Groups            int
 	Layout            string
@@ -38,12 +40,21 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 	if opts.Name == "" {
 		return nil, fmt.Errorf("name is required")
 	}
-	if opts.TargetRoot == "" {
-		return nil, fmt.Errorf("target root is required")
-	}
-	targetRoot, err := filepath.Abs(opts.TargetRoot)
-	if err != nil {
-		return nil, fmt.Errorf("resolve target root: %w", err)
+	var targetRoot, storeRoot string
+	var err error
+	switch {
+	case opts.TargetRoot != "":
+		targetRoot, err = filepath.Abs(opts.TargetRoot)
+		if err != nil {
+			return nil, fmt.Errorf("resolve target root: %w", err)
+		}
+	case opts.StoreRoot != "":
+		storeRoot, err = filepath.Abs(opts.StoreRoot)
+		if err != nil {
+			return nil, fmt.Errorf("resolve store root: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("target root or store root is required")
 	}
 	if opts.EC == "" {
 		return nil, fmt.Errorf("ec is required")
@@ -114,5 +125,25 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 	if err != nil {
 		return nil, err
 	}
+
+	arcsetKey := fmt.Sprintf("arcset_%d", a.ID)
+	if targetRoot == "" {
+		targetRoot = filepath.Join(storeRoot, "arcsets", arcsetKey)
+		if err := os.MkdirAll(targetRoot, 0755); err != nil {
+			return nil, fmt.Errorf("create arcset directory: %w", err)
+		}
+		if err := store.UpdateCurrentPath(ctx, int64(a.ID), targetRoot); err != nil {
+			return nil, err
+		}
+	}
+	metadata["arcset_key"] = arcsetKey
+	if storeRoot != "" && opts.TargetRoot == "" {
+		metadata["default_root"] = targetRoot
+	}
+	if err := store.UpdateMetadata(ctx, int64(a.ID), metadata); err != nil {
+		return nil, err
+	}
+	a.Metadata = metadata
+	a.CurrentPath = targetRoot
 	return &CreateResult{Arcset: a, PartitionCount: partitionCount}, nil
 }

@@ -52,7 +52,7 @@ func listCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("dataset-dir", ".", "directory containing dataset SQLite files")
+	cmd.Flags().String("dataset-dir", ".", "directory containing flat *.db or <dataset_key>/dataset.db")
 	cmd.Flags().String("name", "", "filter by dataset name (substring match)")
 	cmd.Flags().String("status", "", "filter by status: building / built")
 	return cmd

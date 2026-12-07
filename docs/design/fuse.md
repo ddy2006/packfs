@@ -6,7 +6,7 @@
 > 非目标：ISO 新功能、下游介质、介质写入、外部流水线、跨节点文件同步。
 > 存储基础：[storage-architecture.md](storage-architecture.md)；arcset 生命周期：[arcset-lifecycle.md](arcset-lifecycle.md)。
 >
-> 2026-12 目标设计：shard 定位改为 `t_shard_replica`（global/node/object/offline），dataset 挂载目标支持副本回退。当前 dataset 挂载仍只读 `shard_root + logical_path`；副本回退和 PG 回退尚未实现。见 [shard-location.md](shard-location.md)。
+> 2026-12 定位设计：shard 使用 `t_shard_replica`（global/node/object/offline）。dataset 挂载按“本地 `shard/` → SQLite 副本 → 已注册时 PG 回退”解析；object/offline 仍返回 NEED_STAGE。见 [shard-location.md](shard-location.md)。
 
 ## 1. 现状
 
@@ -14,8 +14,8 @@
 
 | 能力 | 状态 | 说明 |
 |------|------|------|
-| `fs mount --source-root` / `--dataset-db` | 已实现 | 从目录发现 `*.db` 或显式指定 dataset SQLite，构建索引 |
-| `fs mount --arcset-id` | 已实现 | 读 PG 的 arcset / relation / shard，再打开各 dataset SQLite，拼出 `<dataset_key>/<file_path>`；支持 `--dataset-db-dir` |
+| `fs mount --source-root` / `--dataset-db` | 已实现 | 从目录发现扁平 `*.db` 或固定目录 `<dataset_key>/dataset.db`，或显式指定 dataset SQLite，构建索引 |
+| `fs mount --arcset-id` | 已实现 | 读 PG 的 arcset / relation / shard，再打开各 dataset SQLite，拼出 `<dataset_key>/<file_path>`；`--dataset-db-dir` 支持扁平或固定目录 |
 | `fs list` | 已实现 | 读取本机 OS 挂载表中的 packfs 挂载；支持 `--json` |
 | `fs umount` | 已实现 | 校验 packfs 挂载后调用 `fusermount3` / `fusermount` / `umount` |
 | `fs fsck` | 已实现 | dataset / arcset 只读检查，支持 `--checksum`、`--ec`、`--json` |
@@ -63,8 +63,8 @@
 
 由此确定：
 
-1. 目标模型是 dataset 挂载按“本地 `shard/` → SQLite `t_shard_replica` → 已注册时回退 PG”解析 DATA shard；当前实现仍只按 `shard_root + logical_path` 读取，副本回退尚未接入。
-2. dataset 挂载不需要 PostgreSQL，也不写挂载记录。
+1. dataset 挂载按“本地 `shard/` → SQLite `t_shard_replica` → 已注册时回退 PG”解析 DATA shard；PG 未配置时仅使用本地/SQLite。
+2. dataset 挂载不要求 PostgreSQL，也不写挂载记录。
 3. arcset 挂载需要 PostgreSQL 读取布局；dataset SQLite 路径可以按 `--dataset-db-dir` 覆盖。
 4. `dataset_ref.sqlite_path` 和 arcset 目录（`$STORE_ROOT/arcsets/<arcset_key>/`）必须对执行挂载的节点可见；跨节点共享由外部系统负责。
 5. `t_fs_mount` 不再作为新挂载的权威状态，标记废弃；现有表和历史数据保留，不做破坏性迁移。
@@ -117,9 +117,9 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 ### 4.1 dataset 挂载
 
 - `--source-root` 和 `--dataset-db` 二选一；`--source-root` 与 `--arcset-id` 互斥。
-- `--source-root` 下恰好一个 `*.db` 时直接使用；多个时必须指定 `--dataset-uid` 或 `--dataset-db`；没有 `*.db` 时报错。
-- `--dataset-uid` 用于在 `--source-root` 下定位 `<uid>.db`。
-- 当前实际 shard 路径为 `shard_root + logical_path`；本地默认 `<dataset_dir>/shard/`。按 `t_shard_replica` 解析是目标能力，尚未接入。
+- `--source-root` 下恰好一个 dataset SQLite 时直接使用；支持扁平 `<uid>.db`、固定目录 `<dataset_key>/dataset.db`，以及直接指向 dataset 目录。多个时必须指定 `--dataset-uid` 或 `--dataset-db`。
+- `--dataset-uid` 用于在 `--source-root` 下定位 `<uid>.db` 或 `<dataset_key>/dataset.db`。
+- shard 路径按 `location.ResolveDataset` 解析：本地 `shard_root + logical_path` 优先，其次 SQLite `t_shard_replica`，本地不可用且 dataset 已注册时回退 PG；本地默认 `<dataset_dir>/shard/`。
 - 前置条件：
   1. SQLite 中只有一个 dataset；
   2. `status=built`；
@@ -131,11 +131,11 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 ### 4.2 arcset 挂载
 
 - 必须指定 `--arcset-id`，并且 PG 可用。
-- `--dataset-db-dir` 可选：指定后按 relation 的 `dataset_uid` 查找 `<dir>/<uid>.db`；未指定时使用 PG 的 `t_dataset_ref.sqlite_path`。
+- `--dataset-db-dir` 可选：指定后按 relation 的 `dataset_uid` 查找 `<dir>/<uid>.db` 或 `<dir>/<dataset_key>/dataset.db`；未指定时使用 PG 的 `t_dataset_ref.sqlite_path`。
 - 索引根目录为 `<dataset_key>/`，文件路径为 `/<dataset_key>/<file_path>`。
 - 不要求 arcset `status=completed`；DB 有记录即可列目录，物理 shard 缺失时读取返回 `ENOENT`。
 - EC/PAD 不进入文件索引。
-- arcset 当前目录由 PG `current_path`（或 metadata `default_root`）解析，必须是绝对路径；`$STORE_ROOT/arcsets/<arcset_key>` 自动命名仍是目标能力。
+- arcset 当前目录由 PG `current_path`（或 metadata `default_root`）解析，必须是绝对路径；固定目录 create 会写入 `$STORE_ROOT/arcsets/<arcset_key>`。
 
 ### 4.3 挂载点与只读性
 
@@ -387,7 +387,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 | C2 | shard 级压缩允许挂载，但输出警告；不适合 100GB 级 |
 | C3 | 不提供 HTTP mount/umount；API 只做挂载列表和 fsck；WebUI 不触发挂载 |
 | C4 | 旧 dataset 的 tar/iso 数据不保证 FUSE；需要时重新生成 shard |
-| C5 | dataset 挂载当前不依赖 PG relation；副本回退是后续目标 |
+| C5 | dataset 挂载不要求 PG；仅在本地/SQLite 副本不可用且已注册时尝试 PG 回退 |
 | C6 | arcset 挂载不要求 `completed`；DB 有记录即可列目录 |
 | C7 | dataset 挂载要求 `status=built` |
 | C8 | fsck 只读，不修改状态 |
@@ -395,7 +395,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 | C10 | shard 缺失时 `Open` 返回 `ENOENT` |
 | D1 | tar/iso 单文件超过 `shard_max_bytes` 时整体入一个 shard 并告警 |
 | D2 | dataset 和 arcset 都不写数据库挂载记录；`t_fs_mount` 废弃 |
-| D3 | dataset 挂载当前以 `shard_root/logical_path` 为唯一物理路径；`t_shard_replica` 回退待实现 |
+| D3 | dataset 挂载按 `shard_root` → `t_shard_replica` → PG 回退解析；全量 `shard unpack` 仍只用 `shard_root` |
 | D4 | `--dataset-db-dir` 仅在显式指定时覆盖 PG 的 `sqlite_path` |
 
 ## 11. 实施顺序

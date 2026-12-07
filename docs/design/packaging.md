@@ -11,12 +11,12 @@
 
 ## 2. dataset 输出目录
 
-- dataset SQLite 默认当前目录的 `./dataset.db`；`--dataset-db` 覆盖。
+- dataset SQLite 默认当前目录的 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时，`dataset create` 使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`。`--dataset-db` 覆盖。
 - DATA shard 默认输出 `<dataset_dir>/shard/`；`--shard-root` 覆盖。
 - `dataset create` 只扫描并写计划，不生成 shard 文件。
 - `shard pack` 按 `--dataset-seq` 生成单个 shard；输出 shard 文件和 `--metadata-out` 元数据。
 - `dataset import-shard` 把 packed 状态和副本写回 dataset SQLite。
-- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/{dataset.db,shard/,logs/,tmp/}`；当前实现仍以显式 `--dataset-db`/`--shard-root` 为主，固定目录为目标能力。
+- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/{dataset.db,shard/,logs/,tmp/}`；`dataset create` 已支持该默认路径，`dataset list` / WebUI / `fs mount --source-root` 已能发现；显式 `--dataset-db`/`--shard-root` 优先。
 
 ## 3. 分组计划
 

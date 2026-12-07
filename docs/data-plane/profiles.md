@@ -149,7 +149,7 @@ buffer ≈ (k+m) × chunk × stages
 
 | 档位 | 操作 | 频次 | 单次数据量 | 当前状态 | 优先级 |
 |---|---|---|---|---|---|
-| 核心 | EC gen | 每个 arcset | 读 `D`，写 `E` | 25GB 201MB/s，2:1 包络 72% | P1 |
+| 核心 | EC gen | 每个 arcset | 读 `D`，写 `E` | 25GB 201MB/s，2:1 包络 72%；P1a 已完成，P1b 暂不触发 | P1（暂停） |
 | 核心 | validate | 周期/发布前 | 读 `D` | stripe 级 DATA SHA；不读 EC | P2 |
 | 核心 | pack | 每个 dataset | 读源，写 DATA | 未测；单 SHA 链约 190MB/s | P2 |
 | 核心 | copy | 迁移/跨盘 | 读 `D`，写 `D` | 2R+2W/8MiB 病态 114MB/s；16MiB 起恢复 | P3 |
@@ -160,11 +160,11 @@ buffer ≈ (k+m) × chunk × stages
 
 当前执行顺序：
 
-1. EC gen：拆 25/50GB 的 read wait、RS、SHA、write wait，目标从 72% 提到 85% 以上。
-2. validate：按 [validate.md](../design/validate.md) 改为 stripe 级 DATA SHA；`--group` 缺省 0，`--stripe-seq` 必填；EC 在恢复时按需校验。
-3. pack/unpack：先补 25GB 单 shard 基线；pack 先确认单 SHA 链是否限制，unpack 先确认是否已接近顺序 I/O。
-4. copy：验证 2 路 + 8MiB 病态点，确定 16MiB 或 1/3 路默认。
-5. preload：只测同盘硬链接成本；跨盘 copy 并入 copy 基线。
+1. pack/unpack：按 P2.2 先补 25GB 单 shard 基线；pack 先确认单 SHA 链是否限制，unpack 先确认是否已接近顺序 I/O。
+2. copy：验证 2 路 + 8MiB 病态点，确定 16MiB 或 1/3 路默认。
+3. preload：只测同盘硬链接成本；跨盘 copy 并入 copy 基线。
+4. validate：保持 stripe 级 DATA SHA；按 [validate.md](../design/validate.md) 只验证并发默认值，不恢复 RS 两阶段。
+5. EC gen：P1a 已完成，P1b 暂不触发；没有新的瓶颈证据，不再追 85%。
 6. recover：不再调优，保留正确性和 `target=all` 回归。
 7. fsck、JBOD placement、NVMe 深队列后置。
 

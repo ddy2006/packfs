@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
 	"github.com/ddy2006/packfs/internal/db"
 	pfuse "github.com/ddy2006/packfs/internal/fuse"
+	"github.com/ddy2006/packfs/internal/location"
 	"github.com/ddy2006/packfs/internal/shard"
 )
 
@@ -59,35 +58,20 @@ func ResolveDatasetDB(sourceRoot, datasetDB, datasetUID string) (string, error) 
 		return "", fmt.Errorf("resolve source root: %w", err)
 	}
 	if datasetUID != "" {
-		if err := dataset.ValidateUID(datasetUID); err != nil {
-			return "", err
-		}
-		path := dataset.DBPath(root, datasetUID)
-		if info, err := os.Stat(path); err != nil || info.IsDir() {
-			return "", fmt.Errorf("dataset sqlite not found: %s", path)
-		}
-		return path, nil
+		return datasetops.FindSQLiteByUID(root, datasetUID)
 	}
 
-	entries, err := os.ReadDir(root)
+	paths, err := datasetops.FindSQLitePaths(root)
 	if err != nil {
-		return "", fmt.Errorf("read source root %s: %w", root, err)
+		return "", err
 	}
-	var paths []string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".db") {
-			continue
-		}
-		paths = append(paths, filepath.Join(root, entry.Name()))
-	}
-	sort.Strings(paths)
 	switch len(paths) {
 	case 0:
-		return "", fmt.Errorf("no *.db found under %s", root)
+		return "", fmt.Errorf("no dataset SQLite found under %s", root)
 	case 1:
 		return paths[0], nil
 	default:
-		return "", fmt.Errorf("multiple *.db found under %s; specify --dataset-uid or --dataset-db", root)
+		return "", fmt.Errorf("multiple dataset SQLite files found under %s; specify --dataset-uid or --dataset-db", root)
 	}
 }
 
@@ -140,9 +124,34 @@ func OpenDataset(ctx context.Context, sourceRoot, datasetDB, datasetUID string) 
 		}
 	}
 
+	resolved, err := location.ResolveDataset(ctx, sqlitePath, location.Filter{}, nil)
+	if err != nil {
+		return fail(fmt.Errorf("resolve dataset shards: %w", err))
+	}
+	if location.AnyUnavailable(resolved) {
+		pool, _ := db.OpenPostgres(ctx)
+		if pool != nil {
+			defer pool.Close()
+			resolved, err = location.ResolveDataset(ctx, sqlitePath, location.Filter{}, pool)
+			if err != nil {
+				return fail(fmt.Errorf("resolve dataset shards with PG fallback: %w", err))
+			}
+		}
+	}
+	shardPaths := make(map[string]string, len(resolved))
+	for _, sp := range resolved {
+		for _, r := range sp.Replicas {
+			if r.Available {
+				shardPaths[sp.LogicalPath] = r.Path
+				break
+			}
+		}
+	}
+
 	idx, err := pfuse.BuildIndex(ctx, dsDB, pfuse.MountOptions{
 		DatasetID:   ds.ID,
 		DatasetRoot: shardRoot,
+		ShardPaths:  shardPaths,
 		Format:      format,
 		Compress:    compress,
 	})

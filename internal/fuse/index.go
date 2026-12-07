@@ -35,6 +35,7 @@ type Index struct {
 type MountOptions struct {
 	DatasetID   int
 	DatasetRoot string
+	ShardPaths  map[string]string // logical shard path -> resolved physical path
 	Format      string
 	Compress    string
 }
@@ -94,6 +95,9 @@ func BuildIndex(ctx context.Context, db *sql.DB, opts MountOptions) (*Index, err
 		}
 
 		shardAbs := filepath.Join(opts.DatasetRoot, shardRel)
+		if resolved := opts.ShardPaths[shardRel]; resolved != "" {
+			shardAbs = resolved
+		}
 		idx.Files[fp] = append(idx.Files[fp], SegmentLoc{
 			ShardPath:  shardAbs,
 			Offset:     offset,

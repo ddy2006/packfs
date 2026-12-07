@@ -3,6 +3,8 @@
 元数据控制台 + 单机串行 workflow job。独立二进制 `packfs-webui`；前端通过 `cmd/webui/embed.go` 的 `//go:embed all:frontend` 编译进二进制。WebUI 进程本身不依赖 CLI，但 job 的数据面步骤会调用同版本 `packfs` CLI。
 
 > 状态（2026-12）：已切换到新 API。WebUI 支持元数据导入、只读查询、有限本地校验，以及 `dataset_pipeline` / `full_pipeline` 串行 job。数据面步骤由 job 内的 `packfs` CLI 执行；生产环境的并行打包、分布式 worker、重试和持久化由 scalebox 流水线负责。
+>
+> 完整示例：`examples/astro/WEBUI.md`（在 WebUI 中跑通 dataset + arcset + EC + export）。
 
 ## 启动
 
@@ -16,10 +18,12 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 ```
 
 - `--addr` 缺省为 `$PACKFS_WEBUI_ADDR`，未设置时 `127.0.0.1:8080`。
-- `--db-dir` 缺省为 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`。
+- `--db-dir` 缺省为 `$PACKFS_DATASET_DB_DIR` 或 `~/data/packfs/datasets`；可包含扁平 `<uid>.db` 或固定目录 `<dataset_key>/dataset.db`。
 - `--job-dir` 缺省为 `$PACKFS_WEBUI_JOB_DIR`、`$PACKFS_STORE_ROOT/jobs`，最后回退到 `<db-dir>/../jobs`。
 - `--packfs-bin` 缺省为 `$PACKFS_BIN` 或 `packfs`。
+- 已有 PostgreSQL 数据库升级时，先执行 `packfs db migrate`；WebUI 启动时不会自动迁移。
 - Datasets 页签读取 `--db-dir` 下的独立 SQLite；`New Pipeline` 创建内存 job。未指定 `shard_root` 时每个 dataset 使用 `<db-dir>/<uid>/shard`，避免多个 dataset 共用 shard 文件名。
+- `New Pipeline` 当前写扁平 `<db-dir>/<uid>.db`；WebUI 可发现固定目录，但建流程尚未切到固定目录。
 - Arcsets / Shards 页签使用 PostgreSQL；`full_pipeline` 需要 PG，未配置时返回 503。
 - Filesystem 页签展示当前进程所在环境的 OS 挂载表中的 packfs 挂载，并执行只读 fsck；容器内只能看到容器命名空间。
 - 管道末端为“移交下游存储”，不展示介质/磁带状态。

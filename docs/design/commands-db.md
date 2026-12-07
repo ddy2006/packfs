@@ -10,12 +10,13 @@
 - **四类对象**：`arcset 1─N stripe 1─N shard`；arcset 只直接引用 stripe，stripe 拥有 shard。
 - **控制面**：`dataset` / `arcset`，只写 SQLite/PG，不在命令内部搬运大文件；消费数据面的元数据片段，幂等入库。
 - **数据面**：`shard` / `stripe`，执行 shard 文件 I/O 或只读查询，输出 TSV/JSON；可以只读 SQLite/PG 定位，但不写元数据。
-- **`--dataset-db` 缺省**：未指定时使用当前目录的 `./dataset.db`。适用于所有 dataset 作用域命令。
+- **`--dataset-db` 缺省**：未指定且未设置 store root 时使用当前目录的 `./dataset.db`；`dataset create` 在 `PACKFS_STORE_ROOT`/`--store-root` 下使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`。
 - **`stripe` 作用域**：所有 `stripe` 命令使用 `--arcset-id`；除 `stripe list` 外，`--group` 缺省 0，`--stripe-seq` 必填，一次只处理一个 stripe。
 - **双作用域命令**：`shard verify` / `shard path` / `shard copy` 指定 `--arcset-id` 时走 PG；否则按 dataset 作用域使用 `--dataset-db`。
 - **元数据在、数据文件不在**：`shard path` / `dataset list-shards` 可以返回记录并标记 `available=false`；`shard pack` / `stripe ec` / `shard copy` 在真正读数据时报 `NEED_STAGE` 或数据不可用。
 - **控制面串行**：同一 stripe 的元数据写操作按 stripe 串行；不同 stripe 可以并行。dataset SQLite 单写者。
 - **无跨库事务**：dataset SQLite 与 PG 分层写入，操作必须幂等，失败可重试。
+- **数据库维护**：`packfs db migrate` 应用 PostgreSQL schema 迁移，输出当前 `schema_version`；不属于四类对象命令。
 
 ## 1. 命令总览
 
@@ -118,6 +119,7 @@ packfs shard unpack [--dataset-db=./dataset.db] [--dataset-seq=N] --target-root=
 - 默认 `stream`：bin 按 segment 分块读写；segment 压缩流式解压；shard 压缩先解压到临时文件。
 - `legacy` 保留整 shard `os.ReadFile` 的旧实现，仅用于基线对比。
 - tar/iso 暂保持传统实现；不写数据库；shard 缺失时报数据不可用。
+- `--dataset-seq` 单 shard 模式按 dataset 副本/PG 回退解析路径；全量模式仍只读 `shard_root`。
 
 ### 2.4 `shard verify`
 
@@ -157,6 +159,7 @@ packfs shard copy (--dataset-db=./dataset.db | --arcset-id=ID) \
 ```
 
 - 只支持当前进程可见的 POSIX 目录（本地盘或已挂载共享文件系统）。
+- dataset 作用域按本地/SQLite 副本及可选 PG 回退选择源；目标仍是可访问的 POSIX 根。
 - 默认 `stream`：8 MiB 分块拷贝，写时计算 SHA，`.tmp` 校验通过后 rename；`legacy` 保留 `io.Copy` 旧路径。
 - 复制后校验 SHA-256；不提供 `--move`。需要删除源文件时由外部 `rm` 完成，避免复制和删除耦合。
 - 输出目标副本元数据；由 `dataset add-replica` 或 `arcset add-replica` 入库。
@@ -257,13 +260,14 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 
 ```sh
 packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
-  [--name=NAME] [--shard-root=DIR] \
+  [--store-root=DIR] [--name=NAME] [--shard-root=DIR] \
   [--format=bin] [--compress=...] [--shard-max-bytes=N] \
   [--group-regex=...] [--group-index=N] [--group-size=N] \
   [--shard-sort-regex=...] [--shard-sort-index=...] [--io-mode=stream|legacy]
 ```
 
-- 默认在当前目录创建 `dataset.db`；`--dataset-db` 覆盖。
+- 未指定 `--dataset-db` 且未设置 store root 时，在当前目录创建 `dataset.db`；`--dataset-db` 覆盖。
+- 未指定 `--dataset-db` 且设置 `PACKFS_STORE_ROOT` 或 `--store-root` 时，创建 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`，并写入 `dataset_key` / `default_root`。
 - 扫描 `--root-dir`，写 `t_file`、`t_shard(state=planned)`、`t_segment`；`status=building`。
 - 默认 `stream` 不计算源文件 SHA；`legacy` 保留旧的逐文件 SHA。
 - 不生成 shard 文件；不访问 PG。
@@ -311,14 +315,14 @@ packfs dataset list [--dataset-dir=DIR] [--name=...] [--status=building|built]
 ```
 
 - 只读；`list-shards` 供调度器领取任务。
-- `list` 默认扫描当前目录；输出 UID/名称/状态/文件数/shard 数。
+- `list` 默认扫描当前目录，并识别扁平 `<uid>.db` 和固定目录 `<dataset_key>/dataset.db`；输出 UID/名称/状态/文件数/shard 数。
 
 ## 5. arcset 控制面
 
 ### 5.1 `arcset create`
 
 ```sh
-packfs arcset create --name=NAME --target-root=DIR \
+packfs arcset create --name=NAME [--target-root=DIR] [--store-root=DIR] \
   --ec=K[+M] [--groups=N] [--layout=raid3|raid5] \
   [--partition-width=2] [--seq-width=3] \
   --partition-capacity=BYTES [--shard-max-bytes=N]
@@ -327,7 +331,7 @@ packfs arcset create --name=NAME --target-root=DIR \
 - 参数与容量模型见 [arcset-lifecycle.md](arcset-lifecycle.md) §1。
 - `partition_count = group_count × (k+m)`，必须 ≤ `10^partition_width - 1`。
 - 写 PG `t_arcset`，`status=building`；不再有 `defined`。
-- `--target-root` 写入 `current_path`；固定目录仍是目标能力。
+- `--target-root` 写入 `current_path`；未指定且设置 `PACKFS_STORE_ROOT`/`--store-root` 时，使用 `$STORE_ROOT/arcsets/arcset_<id>/` 并写入 `arcset_key` / `default_root`。
 
 ### 5.2 `arcset append`
 
@@ -454,7 +458,7 @@ packfs arcset export --id=ID [--target-root=DIR]
 
 ### 6.2 PostgreSQL
 
-完整 DDL 见 [`build/postgres/arcset_schema.sql`](../../build/postgres/arcset_schema.sql)；目标表结构见 [objects.md](objects.md) §7。
+完整 DDL 见 [`build/postgres/arcset_schema.sql`](../../build/postgres/arcset_schema.sql)（v1 baseline）和 `internal/db/postgres_migrations/`；目标表结构见 [objects.md](objects.md) §7。
 
 | 表 | 关键字段 |
 |----|----------|
@@ -535,6 +539,7 @@ create(plan) ──> building ──mark-built──> built + frozen
 4. 控制面：`arcset list --id` 已删除；`arcset show/export` 使用派生字段。
 5. WebUI pipeline、示例脚本和 CLI 文档已同步。
 6. 旧命令与旧字段已清理。
+7. `dataset create` / `arcset create` 已支持 `PACKFS_STORE_ROOT`/`--store-root` 固定目录默认路径；`dataset list` / WebUI / `fs mount --source-root` 已支持固定目录发现；`node_root` 待补。
 
 ## 9. 待定
 

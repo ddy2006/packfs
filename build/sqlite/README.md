@@ -146,7 +146,7 @@ DATA shard 的物理副本，构建期以本表为准。dataset 交接给 arcset
 | `group_size` | 每组最大文件数；0 表示不限制 |
 | `shard_count` | 计划或已构建的 DATA shard 数量 |
 
-`default_root` / `node_root` 属于目标设计，当前未作为本表的标准字段写入；当前定位主要使用 `shard_root`。
+`default_root` 在固定目录 create 时写入 dataset metadata；`node_root` 仍属于目标设计，尚未写入。当前定位主要使用 `shard_root` / `current_path`。
 
 ## 5. 与 PostgreSQL 的交接
 

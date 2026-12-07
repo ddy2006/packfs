@@ -4,12 +4,25 @@
 
 > 表结构按 [docs/design/objects.md](../../docs/design/objects.md) 实现：`t_stripe` 是一等对象，`t_shard` 只引用 `stripe`；`t_arcset.status` 为 `building/completed`，`build_phase` / `parity_degraded` 查询时派生。
 
+## Schema 版本
+
+- `arcset_schema.sql` 是 v1 baseline，执行后会写入 `schema_migrations(1, '0001_initial.sql')`。
+- 后续迁移放在 `internal/db/postgres_migrations/000N_*.sql`，由 `packfs db migrate` 按版本应用；已应用的版本不会重复执行。
+- 新库：先执行 baseline，再执行 `packfs db migrate` 补齐当前版本。
+- Docker 镜像只在初始化时执行 baseline；镜像升级后需要再执行 `packfs db migrate`。
+- 已有库升级：直接执行 `packfs db migrate`；旧库没有 `schema_migrations` 时，会把 v1 当作基线补记。
+
+```sh
+PACKFS_PG_URL='postgres://...' packfs db migrate
+# {"schema_version":1}
+```
+
 ## 1. 作用与边界
 
 - PostgreSQL 保存 arcset 的全局身份、dataset relation、DATA/EC/PAD 布局和物理副本。
 - 不保存 `t_file` / `t_segment`；这些在 dataset SQLite 中。
 - 没有跨库外键。dataset SQLite 与 PostgreSQL 通过 `dataset_uid`（以及 `dataset_seq`）做逻辑关联。
-- 本 schema 的源文件是 `build/postgres/arcset_schema.sql`；`internal/db/postgres_schema.sql` 是嵌入副本，修改时必须同步。
+- `build/postgres/arcset_schema.sql` 是 v1 baseline，只用于新库初始化；后续 schema 变更写入 `internal/db/postgres_migrations/000N_*.sql`，并用 `packfs db migrate` 应用。
 - `t_fs_mount` 已废弃；新代码不写入，挂载状态以本机 OS 挂载表为准。
 
 ## 2. 表关系

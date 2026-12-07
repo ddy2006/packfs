@@ -1,12 +1,12 @@
 # packfs shard 目录、位置模型与表结构（讨论稿）
 
-> 状态：部分实现（核心）；旧命令已移除，`examples/astro` 已迁移并验收，WebUI 已切换到元数据面 API。固定目录、`$STORE_ROOT`/`arcset_key` 与 `default_root`/`node_root` 仍为目标能力。
+> 状态：部分实现（核心）；旧命令已移除，`examples/astro` 已迁移并验收，WebUI 已切换到元数据面 API。固定目录 create/发现已实现；dataset 作用域 copy/verify/unpack seq、FUSE/fsck 已接副本回退；`node_root` 和全量 unpack 回退仍待补。
 > 范围：目录规范、shard 逻辑模型、物理副本、定位规则、packfs-cli 结果元数据。
 > 不在本文展开：GC、容量口径、EC 调度细节。
 >
 > 文档地位：本文是固定目录、副本、定位、交接与增量构建的目标模型。相关文档已按本文回写；如仍有冲突，以本文为准。
 >
-> 权威边界：两层 DB 总览与 schema 清单见 [storage-architecture.md](storage-architecture.md)，DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准；下游命名契约见 [downstream-handoff.md](downstream-handoff.md)，本文只定义规范路径与 partition。
+> 权威边界：两层 DB 总览与 schema 清单见 [storage-architecture.md](storage-architecture.md)，DDL 以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql`（v1 baseline）和 `internal/db/postgres_migrations/` 为准；下游命名契约见 [downstream-handoff.md](downstream-handoff.md)，本文只定义规范路径与 partition。
 
 ## 1. 固定目录
 
@@ -25,7 +25,7 @@ $STORE_ROOT/
 ```
 
 - dataset 元数据在 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`；arcset 元数据在 PostgreSQL。`$STORE_ROOT/arcsets/<arcset_key>/` 只保存 shard 文件、导出清单、日志和临时文件；shard 实际数据可以在全局目录、计算节点、对象存储、离线介质。
-- `--dataset-db` 未指定时，dataset 作用域命令默认使用当前目录的 `./dataset.db`；`dataset create` 默认在当前目录创建 `dataset.db`。
+- `--dataset-db` 未指定且未设置 `PACKFS_STORE_ROOT`/`--store-root` 时，dataset 作用域命令默认使用当前目录的 `./dataset.db`；`dataset create` 在 store root 下使用固定目录。
 - `arcset.json` 是 `arcset export` 生成的清单，不是权威元数据，也不参与定位。
 - 运行状态只存在 `dataset.db` 或 PG，不设本地 `state/` 目录。
 - packfs 只定义到 partition；对象存储池名、离线介质编号只作为物理位置元数据。
@@ -33,7 +33,7 @@ $STORE_ROOT/
 - 不再有 `def/`；分组计划直接写入 `t_shard` + `t_segment`。
 - 不再有 `arcsets/<arcset_key>/datasets/`，也不再有 `media/`。
 - `dataset_key` 默认 `ds<uid 前 8 位>`；`arcset_key` 固定为 `arcset_<id>`，不使用可变的 arcset 名称。
-- 当前实现仍以显式 `--dataset-db` / `--shard-root` / `--target-root` 路径为主，不会自动创建 `$STORE_ROOT/datasets/<dataset_key>/` 或 `$STORE_ROOT/arcsets/<arcset_key>/`；固定目录为目标模型。
+- `dataset create` / `arcset create` 已支持固定目录默认路径；`dataset list`、WebUI、`fs mount --source-root` 已识别 `<dataset_key>/dataset.db`。显式 `--dataset-db` / `--shard-root` / `--target-root` 优先；`node_root` 仍待补。
 - `dataset.db` 只由控制面写：`dataset create`、`dataset import-shard`、`dataset mark-built` 等命令；串行脚本直接调用，分布式流水线由 router 调用。构建节点只读，不直接写库。
 
 ## 2. 规范路径与 partition
@@ -294,7 +294,7 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 - 按目录指定：`--dataset-db=<dir>/dataset.db`（或 dataset 目录）。直接以该目录的 `dataset.db` 为准，shard 相对路径为 `<dir>/shard/<shard_name>`。
 - 按 dataset 名/全局目录：`$STORE_ROOT/datasets/<dataset_key>/dataset.db`，其后规则相同。
 
-两种入口使用相同的 dataset 模式解析规则：
+三种入口使用相同的 dataset 模式解析规则：
 
 1. 先看 `<dataset_dir>/shard/` 下是否有 shard；有则直接读。
 2. 没有则查该 dataset SQLite 的 `t_shard_replica`；这是构建期快照。
@@ -302,7 +302,7 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 4. dataset 如果未注册 arcset（可移植或独立 dataset），本地和 SQLite 副本都不可用就直接报错，不回退。
 5. PG 回退只用于读取，不修改 dataset SQLite 的副本记录。
 
-> `shard path` 在 dataset 作用域支持本地/SQLite 副本及 PG 回退；`shard copy`、`shard verify` 和 `shard unpack --dataset-seq` 当前只使用本地 `shard/` 与 SQLite 副本，未接入 PG 回退。`shard unpack` 全量模式、`fs mount` 和 `fsck --dataset-db` 当前只实现第 1 步（`shard_root + logical_path`），其余为目标能力。
+> `shard path` / `shard copy` / `shard verify` / `shard unpack --dataset-seq` 在 dataset 作用域支持本地/SQLite 副本及 PG 回退；`fs mount` 和 `fsck --dataset-db` 也按同一规则解析。`shard unpack` 全量模式仍只读 `shard_root`。
 
 ### 4.2 arcset 级
 

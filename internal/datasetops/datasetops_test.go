@@ -99,6 +99,81 @@ func TestCreateDefaultShardRootIsPerDataset(t *testing.T) {
 	}
 }
 
+func TestCreateStoreRootLayout(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	storeRoot := filepath.Join(tmp, "store")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.dat"), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+		RootDir:   src,
+		Name:      "store-layout",
+		StoreRoot: storeRoot,
+		Format:    "bin",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	key := dataset.DiscoveredDatasetKey(result.Dataset.UID)
+	wantRoot := filepath.Join(storeRoot, "datasets", key)
+	wantDB := filepath.Join(wantRoot, "dataset.db")
+	if result.SQLitePath != wantDB {
+		t.Fatalf("sqlite_path = %q, want %q", result.SQLitePath, wantDB)
+	}
+	meta := result.Dataset.Metadata
+	if got := meta["dataset_key"]; got != key {
+		t.Fatalf("dataset_key = %v, want %s", got, key)
+	}
+	if got := meta["default_root"]; got != wantRoot {
+		t.Fatalf("default_root = %v, want %s", got, wantRoot)
+	}
+	if got := meta["shard_root"]; got != filepath.Join(wantRoot, "shard") {
+		t.Fatalf("shard_root = %v", got)
+	}
+}
+
+func TestScanStoreRootLayout(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	storeRoot := filepath.Join(tmp, "store")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.dat"), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+		RootDir:   src,
+		Name:      "store-scan",
+		StoreRoot: storeRoot,
+		Format:    "bin",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	datasetsDir := filepath.Join(storeRoot, "datasets")
+	infos, err := datasetops.Scan(context.Background(), datasetsDir)
+	if err != nil || len(infos) != 1 {
+		t.Fatalf("scan: len=%d err=%v", len(infos), err)
+	}
+	if infos[0].SQLitePath != result.SQLitePath {
+		t.Fatalf("scan path=%q, want %q", infos[0].SQLitePath, result.SQLitePath)
+	}
+	info, err := datasetops.LoadInfoByUID(context.Background(), datasetsDir, result.Dataset.UID)
+	if err != nil || info.SQLitePath != result.SQLitePath {
+		t.Fatalf("load by uid: %+v err=%v", info, err)
+	}
+	key, _ := result.Dataset.Metadata["dataset_key"].(string)
+	infos, err = datasetops.Scan(context.Background(), filepath.Join(datasetsDir, key))
+	if err != nil || len(infos) != 1 {
+		t.Fatalf("scan dataset dir: len=%d err=%v", len(infos), err)
+	}
+}
+
 func TestValidateUID(t *testing.T) {
 	if err := dataset.ValidateUID("11111111-1111-4111-8111-111111111111"); err != nil {
 		t.Fatal(err)

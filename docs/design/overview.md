@@ -74,7 +74,7 @@ dataset create（计划）
 | 挂载 | 本机 OS 挂载表 | 不持久化；`t_fs_mount` 废弃 |
 
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
-- 完整 DDL 以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准；字段与命令对应关系见 [commands-db.md](commands-db.md)。
+- 完整 DDL 以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql`（PG v1 baseline）和 `internal/db/postgres_migrations/` 为准；字段与命令对应关系见 [commands-db.md](commands-db.md)。
 
 ## 5. 状态模型
 

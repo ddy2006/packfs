@@ -23,8 +23,8 @@
 ## 2. 身份与路径
 
 - `dataset_uid`：本地生成 UUID；写入 dataset SQLite 的 `t_dataset.uid`，PG 的 `t_dataset_ref.uid` 与之对应。
-- dataset SQLite：默认当前目录的 `./dataset.db`；`--dataset-db` 可覆盖。
-- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/dataset.db`；`shard/`、`logs/`、`tmp/` 是 dataset 目录下的相对目录。当前实现仍以显式 `--dataset-db`/`--shard-root` 为主，固定目录为目标能力。
+- dataset SQLite：默认当前目录的 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时，`dataset create` 使用固定目录；`--dataset-db` 可覆盖。
+- 固定目录模式：`$STORE_ROOT/datasets/<dataset_key>/dataset.db`；`shard/`、`logs/`、`tmp/` 是 dataset 目录下的相对目录。create 默认路径和发现链路已实现，`node_root` 仍待补。
 - `dataset_key`：缺省 `ds<UID 去连字符后的前 8 位>`；显式 `--dataset-key` 优先；冲突直接报错。
 - SQLite 内的 `t_dataset.id`、`t_shard.id` 只在本地有效，不用于跨库引用。
 - PG 的 DATA shard 逻辑键：`(dataset_ref, seq)`；`seq` 来自 dataset SQLite。归属 arcset 由 `t_stripe.arcset` 表达。
@@ -65,7 +65,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 ## 5. PostgreSQL schema
 
-完整 DDL 见 [`build/postgres/arcset_schema.sql`](../../build/postgres/arcset_schema.sql)。
+完整 DDL 见 [`build/postgres/arcset_schema.sql`](../../build/postgres/arcset_schema.sql)（v1 baseline）；后续版本在 `internal/db/postgres_migrations/`，用 `packfs db migrate` 应用。
 
 | 表 | 关键字段 | 说明 |
 |----|----------|------|
@@ -148,7 +148,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 ## 8. 挂载
 
-- dataset 挂载：目标模型是读取 dataset SQLite 和 `t_shard_replica`，本地副本不可用且 dataset 已注册时可回退 PG；当前 `fs mount` 和 `fsck --dataset-db` 仍按 `shard_root + logical_path` 读取，副本回退尚未实现。dataset SQLite 只读。
+- dataset 挂载：读取 dataset SQLite 和 `t_shard_replica`，本地副本不可用且 dataset 已注册时可回退 PG；`fs mount` 和 `fsck --dataset-db` 已接入，全量 `shard unpack` 仍只读 `shard_root`。dataset SQLite 只读。
 - arcset 挂载：读 PG 的 arcset/relation/shard/replica，再按 `dataset_ref.sqlite_path`（可用 `--dataset-db-dir` 或 `--dataset-db` 覆盖）打开各 dataset SQLite 的 file/segment；跨库在应用层 join。
 - 挂载不写数据库；`fs mount` / `fs umount` / `fs list` 以本机 OS 挂载表为准。dataset 挂载不依赖 PG；arcset 挂载需要 PG。
 - 读取缺失 shard 返回 `ENOENT`；详见 [fuse.md](fuse.md)。

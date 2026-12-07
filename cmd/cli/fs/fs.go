@@ -111,11 +111,11 @@ func mountCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("source-root", "", "directory containing the dataset *.db")
+	cmd.Flags().String("source-root", "", "directory containing flat *.db or <dataset_key>/dataset.db")
 	cmd.Flags().String("dataset-db", "", "dataset SQLite to mount")
-	cmd.Flags().String("dataset-uid", "", "dataset UID when --source-root has multiple *.db")
+	cmd.Flags().String("dataset-uid", "", "dataset UID when --source-root has multiple datasets")
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID to mount")
-	cmd.Flags().String("dataset-db-dir", "", "override directory for dataset SQLite files of an arcset")
+	cmd.Flags().String("dataset-db-dir", "", "override directory for dataset SQLite files (flat or fixed layout)")
 	cmd.Flags().String("mount-point", "", "mount point directory")
 	return cmd
 }
@@ -236,7 +236,7 @@ func fsckCmd() *cobra.Command {
 	}
 	cmd.Flags().String("dataset-db", "", "dataset SQLite to check")
 	cmd.Flags().Int64("arcset-id", 0, "arcset ID to check")
-	cmd.Flags().String("dataset-db-dir", "", "override directory for dataset SQLite files of an arcset")
+	cmd.Flags().String("dataset-db-dir", "", "override directory for dataset SQLite files (flat or fixed layout)")
 	cmd.Flags().Bool("checksum", false, "verify shard SHA-256")
 	cmd.Flags().Bool("ec", false, "verify EC stripes")
 	cmd.Flags().Bool("json", false, "output JSON")

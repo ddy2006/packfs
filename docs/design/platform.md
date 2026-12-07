@@ -6,9 +6,12 @@
 
 现状（2026-12）：核心链路已切到两层存储，`logical_path`、`t_shard_replica` 和增量导入已落地；WebUI 已拆为独立 `packfs-webui` 并使用新端点，旧 API 已删除。
 
+已实现（2026-12-07）：
+
+- PG schema 版本化：`schema_migrations` 表 + `internal/db/postgres_migrations/000N_*.sql` 嵌入式迁移；`packfs db migrate` 按版本补齐；`build/postgres/arcset_schema.sql` 保持 v1 baseline，只用于新库初始化。
+
 仍需补：
 
-- PG schema 版本化迁移；`build/postgres/arcset_schema.sql` 为初始化脚本，`internal/db/postgres_schema.sql` 为嵌入式测试副本，两者必须同步。
 - PG 集成测试已补基础（临时 schema）；仍缺故障注入与高并发测试。
 - 旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 已移除；旧代码和旧 API 已清理。
 - `arcset show/expand` 已实现；expand/create 有测试，show 仍缺专门断言；并行 EC 未在数据面实现。
@@ -23,7 +26,7 @@
 - `internal/ec`：多 chunk 的流式 encode/verify/reconstruct 正确性；尚无硬性内存上限断言和 100GB 基准。
 - `internal/builddata`：placement 单元测试；PG 下的幂等、删除 PG 行后的崩溃重试测试。
 - `internal/fuse`：dataset 索引/DirTree、arcset 跨库索引、bin/tar 读取、跨 shard、Open 检查测试；Linux FUSE3 真实挂载已验收，本机 macFUSE 仍阻塞。
-- `internal/db`：仍缺 dataset SQLite schema、PG schema、迁移测试。
+- `internal/db`：已有 PG 迁移 v1 应用/幂等测试；仍缺 dataset SQLite schema 和迁移断点/故障测试。
 - 故障注入：已覆盖 placement 单行缺失重试；仍缺 PG 写入中途失败、进程中断等更强故障注入。
 - WebUI：无浏览器自动化；API 层已覆盖。
 
@@ -38,7 +41,7 @@
 
 仍待同步：
 
-- dataset FUSE 挂载的副本/PG 回退尚未实现，`fuse.md` 已标注为目标能力。
+- dataset FUSE 挂载和 `fsck --dataset-db` 已接入副本/PG 回退；全量 `shard unpack` 仍只读 `shard_root`。
 
 ## 4. 自动补全
 

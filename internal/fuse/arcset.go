@@ -66,12 +66,16 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 	for _, rel := range relations {
 		sqlitePath := rel.SQLitePath
 		if opts.DatasetDBDir != "" {
-			perUID := filepath.Join(opts.DatasetDBDir, rel.UID+".db")
-			if _, err := os.Stat(perUID); err == nil {
+			perUID := dataset.DBPath(opts.DatasetDBDir, rel.UID)
+			perKey := filepath.Join(opts.DatasetDBDir, dataset.DiscoveredDatasetKey(rel.UID), "dataset.db")
+			switch {
+			case fileExists(perUID):
 				sqlitePath = perUID
-			} else if single := filepath.Join(opts.DatasetDBDir, "dataset.db"); fileExists(single) {
-				sqlitePath = single
-			} else {
+			case fileExists(perKey):
+				sqlitePath = perKey
+			case fileExists(filepath.Join(opts.DatasetDBDir, "dataset.db")):
+				sqlitePath = filepath.Join(opts.DatasetDBDir, "dataset.db")
+			default:
 				sqlitePath = perUID
 			}
 		}

@@ -25,6 +25,7 @@ type CreateOptions struct {
 	Name           string
 	DBDir          string
 	DatasetDB      string // explicit SQLite path; default ./dataset.db in CLI
+	StoreRoot      string // fixed-directory root; used when DatasetDB and DBDir are empty
 	TargetRoot     string // shard output root (--shard-root)
 	Format         string
 	Compress       string
@@ -72,8 +73,9 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		return nil, err
 	}
 
-	var sqlitePath string
-	if opts.DatasetDB != "" {
+	var sqlitePath, defaultRoot string
+	switch {
+	case opts.DatasetDB != "":
 		sqlitePath, err = filepath.Abs(opts.DatasetDB)
 		if err != nil {
 			return nil, fmt.Errorf("resolve dataset sqlite path: %w", err)
@@ -81,11 +83,23 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		if err := os.MkdirAll(filepath.Dir(sqlitePath), 0755); err != nil {
 			return nil, fmt.Errorf("create dataset sqlite directory: %w", err)
 		}
-	} else {
-		dbDir := opts.DBDir
-		if dbDir == "" {
-			dbDir = dataset.DefaultDBDir()
+	case opts.DBDir != "":
+		if err := os.MkdirAll(opts.DBDir, 0755); err != nil {
+			return nil, fmt.Errorf("create dataset db directory: %w", err)
 		}
+		sqlitePath = dataset.DBPath(opts.DBDir, uid)
+	case opts.StoreRoot != "":
+		storeRoot, err := filepath.Abs(opts.StoreRoot)
+		if err != nil {
+			return nil, fmt.Errorf("resolve store root: %w", err)
+		}
+		defaultRoot = filepath.Join(storeRoot, "datasets", dataset.DiscoveredDatasetKey(uid))
+		sqlitePath = filepath.Join(defaultRoot, "dataset.db")
+		if err := os.MkdirAll(defaultRoot, 0755); err != nil {
+			return nil, fmt.Errorf("create dataset directory: %w", err)
+		}
+	default:
+		dbDir := dataset.DefaultDBDir()
 		if err := os.MkdirAll(dbDir, 0755); err != nil {
 			return nil, fmt.Errorf("create dataset db directory: %w", err)
 		}
@@ -124,11 +138,14 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 
 	targetRoot := opts.TargetRoot
 	if targetRoot == "" {
-		if opts.DBDir != "" {
+		switch {
+		case defaultRoot != "":
+			targetRoot = filepath.Join(defaultRoot, "shard")
+		case opts.DBDir != "":
 			// WebUI keeps many SQLite files in one directory. Isolate each
 			// dataset's shard files by UID to avoid filename collisions.
 			targetRoot = filepath.Join(opts.DBDir, uid, "shard")
-		} else {
+		default:
 			targetRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
 		}
 	}
@@ -139,6 +156,10 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	meta := ds.Metadata
 	if meta == nil {
 		meta = map[string]any{}
+	}
+	meta["dataset_key"] = dataset.DiscoveredDatasetKey(uid)
+	if defaultRoot != "" {
+		meta["default_root"] = defaultRoot
 	}
 	meta["format"] = format
 	meta["compress"] = opts.Compress
@@ -516,18 +537,64 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 	return ds, len(shards), nil
 }
 
-// Scan lists datasets in a dataset directory.
-func Scan(ctx context.Context, dbDir string) ([]Info, error) {
-	entries, err := os.ReadDir(dbDir)
+// FindSQLitePaths returns dataset SQLite paths under root. It supports both
+// the flat <uid>.db layout and the fixed <dataset_key>/dataset.db layout.
+func FindSQLitePaths(root string) ([]string, error) {
+	abs, err := filepath.Abs(root)
 	if err != nil {
-		return nil, fmt.Errorf("read dataset db directory %s: %w", dbDir, err)
+		return nil, fmt.Errorf("resolve dataset root: %w", err)
 	}
-	var out []Info
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, fmt.Errorf("stat dataset root %s: %w", abs, err)
+	}
+	if !info.IsDir() {
+		if strings.HasSuffix(abs, ".db") {
+			return []string{abs}, nil
+		}
+		return nil, fmt.Errorf("dataset root %s is not a directory", abs)
+	}
+
+	seen := make(map[string]struct{})
+	paths := make([]string, 0)
+	add := func(path string) {
+		if _, ok := seen[path]; ok {
+			return
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			return
+		}
+		seen[path] = struct{}{}
+		paths = append(paths, path)
+	}
+
+	add(filepath.Join(abs, "dataset.db"))
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, fmt.Errorf("read dataset root %s: %w", abs, err)
+	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".db") {
+		if entry.IsDir() {
+			add(filepath.Join(abs, entry.Name(), "dataset.db"))
 			continue
 		}
-		path := filepath.Join(dbDir, entry.Name())
+		if strings.HasSuffix(entry.Name(), ".db") {
+			add(filepath.Join(abs, entry.Name()))
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+// Scan lists datasets in a dataset directory.
+func Scan(ctx context.Context, dbDir string) ([]Info, error) {
+	paths, err := FindSQLitePaths(dbDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Info
+	for _, path := range paths {
 		info, err := LoadInfo(ctx, path)
 		if err != nil {
 			return nil, err
@@ -568,19 +635,51 @@ func LoadInfo(ctx context.Context, sqlitePath string) ([]Info, error) {
 	return out, nil
 }
 
-// LoadInfoByUID opens <dbDir>/<uid>.db.
-func LoadInfoByUID(ctx context.Context, dbDir, uid string) (*Info, error) {
+// FindSQLiteByUID returns the dataset SQLite path without opening it. It
+// supports flat <uid>.db, fixed <dataset_key>/dataset.db, and a dataset
+// directory containing dataset.db.
+func FindSQLiteByUID(dbDir, uid string) (string, error) {
 	if err := dataset.ValidateUID(uid); err != nil {
-		return nil, err
+		return "", err
 	}
-	infos, err := LoadInfo(ctx, dataset.DBPath(dbDir, uid))
+	abs, err := filepath.Abs(dbDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve dataset root: %w", err)
+	}
+	candidates := []string{
+		dataset.DBPath(abs, uid),
+		filepath.Join(abs, dataset.DiscoveredDatasetKey(uid), "dataset.db"),
+		filepath.Join(abs, "dataset.db"),
+	}
+	for _, path := range candidates {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("dataset %s not found under %s", uid, abs)
+}
+
+// FindInfoByUID finds one dataset by UID in flat or fixed-directory layout.
+func FindInfoByUID(ctx context.Context, dbDir, uid string) (*Info, error) {
+	path, err := FindSQLiteByUID(dbDir, uid)
 	if err != nil {
 		return nil, err
 	}
-	if len(infos) == 0 {
-		return nil, fmt.Errorf("dataset %s not found", uid)
+	infos, err := LoadInfo(ctx, path)
+	if err != nil {
+		return nil, err
 	}
-	return &infos[0], nil
+	for i := range infos {
+		if infos[i].Dataset.UID == uid {
+			return &infos[i], nil
+		}
+	}
+	return nil, fmt.Errorf("dataset %s not found in %s", uid, path)
+}
+
+// LoadInfoByUID opens a dataset by UID in flat or fixed-directory layout.
+func LoadInfoByUID(ctx context.Context, dbDir, uid string) (*Info, error) {
+	return FindInfoByUID(ctx, dbDir, uid)
 }
 
 // FindSingle returns the only dataset row in a dataset SQLite.

@@ -14,10 +14,11 @@
 | 文档 | 内容 | 优先级 | 状态 |
 |------|------|--------|------|
 | [overview.md](overview.md) | 系统概览、领域模型、核心流程、文档地图 | P0 | 初稿 |
+| [roadmap.md](roadmap.md) | 当前功能缺口、优先级、执行顺序与性能待办 | P0 | 2026-12-07 |
 | [objects.md](objects.md) | 四类对象 arcset/dataset/stripe/shard、状态、关系、命令分层、t_stripe | P0 | 目标设计（2026-12-07） |
 | [../data-plane/README.md](../data-plane/README.md) | 数据面 I/O、性能、执行模型、基准索引 | P0 | 已重组，逐步补充 |
 | [storage-architecture.md](storage-architecture.md) | 两层数据库：dataset SQLite + 全局 PostgreSQL | P0 | 已确认 |
-| [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 部分实现（核心）；固定目录/默认根为目标 |
+| [shard-location.md](shard-location.md) | 固定目录、逻辑 shard/物理副本、定位、交接、增量构建 | P0 | 部分实现（核心）；固定目录/副本回退已实现，node_root 为目标 |
 | [ec-streaming.md](ec-streaming.md) | 100GB shard 的流式 EC 编解码/恢复/校验 | P0 | 已确认；stripe 命令迁移待代码 |
 | [validate.md](validate.md) | stripe 级 DATA SHA、dataset 校验流水线、EC 加载与恢复 | P0 | 已实现（2026-12-07） |
 | [../data-plane/local-io.md](../data-plane/local-io.md) | 百 GB 级 shard 分块流式 I/O、SHA 生命周期、设备自适应、tmpfs 与基准扩展 | P0 | P0 代码完成，待 dcu 验证；bin 双路径/EC/recover/preload/unpack/copy 已接入 |
@@ -31,7 +32,7 @@
 | [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | API 新端点已实现；WebUI 已拆为独立服务；串行 job 已接入 |
 | [webui-workflow.md](webui-workflow.md) | WebUI 单机串行 job、REST job 接口、CLI 数据面执行；生产由 scalebox 接管 | P1 | MVP 已实现 |
 | [packaging.md](packaging.md) | 压缩校验、输出目录、分组计划、并行、ISO、分布式约定 | P1 | 已实现（核心）；旧 scalebox 示例已删除 |
-| [platform.md](platform.md) | PostgreSQL、测试、文档同步、补全 | P1 | 部分实现 |
+| [platform.md](platform.md) | PostgreSQL、测试、文档同步、补全 | P1 | PG 版本化已完成；测试/补全部分 |
 
 ## 文档权威来源
 
@@ -39,7 +40,7 @@
 
 | 主题 | 权威文档 | 说明 |
 |------|----------|------|
-| 两层存储总览、schema 清单 | [storage-architecture.md](storage-architecture.md) | DDL 最终以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql` 为准 |
+| 两层存储总览、schema 清单 | [storage-architecture.md](storage-architecture.md) | DDL 以 `build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql`（v1 baseline）和 `internal/db/postgres_migrations/` 为准 |
 | 固定目录、规范路径、partition、副本、定位、交接、增量 | [shard-location.md](shard-location.md) | 与旧文档相关章节冲突时以本文为准 |
 | 数据面总体目标、范围、profile、基准索引 | [../data-plane/README.md](../data-plane/README.md) | |
 | 数据面操作字节/流数/缓存/CPU 模型 | [../data-plane/workloads.md](../data-plane/workloads.md) | |
@@ -72,10 +73,10 @@
 
 尚未完成：
 
-- 固定目录模型尚未落地：`$STORE_ROOT/datasets/<dataset_key>/`、`$STORE_ROOT/arcsets/<arcset_key>/`、`arcset_key`、`default_root`/`node_root` 仍是目标能力。
-- dataset 的 FUSE 挂载和 `fsck --dataset-db` 仍只读 `shard_root`，尚未接入 `t_shard_replica` 与 PG 回退。
+- 固定目录 create 默认路径和发现链路已落地：`PACKFS_STORE_ROOT`/`--store-root` 下使用 `$STORE_ROOT/datasets/<dataset_key>/` 和 `$STORE_ROOT/arcsets/<arcset_key>/`；`dataset list`、WebUI、`fs mount --source-root` 已识别嵌套布局；`node_root` 仍待补。
+- dataset 的 `shard copy/verify`、`shard unpack --dataset-seq`、FUSE 挂载和 `fsck --dataset-db` 已接入 `t_shard_replica` 与可选 PG 回退；`shard unpack` 全量模式仍只读 `shard_root`。
 - macOS + osxfuse 环境未能完成真实挂载；Linux 已验收。
-- 尚无 100GB 级内存基准、PG schema 迁移测试和 WebUI 浏览器自动化。
+- 尚无 100GB 级内存基准、PG 迁移断点/故障测试和 WebUI 浏览器自动化。
 
 ## 待确认的核心问题
 

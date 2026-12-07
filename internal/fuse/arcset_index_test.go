@@ -18,7 +18,7 @@ func TestBuildArcsetIndex(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	src := filepath.Join(tmp, "src")
-	shardDir := filepath.Join(tmp, "shards")
+	storeRoot := filepath.Join(tmp, "store")
 	arcDir := filepath.Join(tmp, "arc")
 	if err := os.MkdirAll(src, 0755); err != nil {
 		t.Fatal(err)
@@ -32,8 +32,7 @@ func TestBuildArcsetIndex(t *testing.T) {
 	dsResult, err := datasetops.CreateBuilt(ctx, datasetops.CreateOptions{
 		RootDir:       src,
 		Name:          "fuse-ds",
-		DBDir:         filepath.Join(tmp, "db"),
-		TargetRoot:    shardDir,
+		StoreRoot:     storeRoot,
 		Format:        "bin",
 		ShardMaxBytes: 1 << 20,
 	})
@@ -83,7 +82,7 @@ func TestBuildArcsetIndex(t *testing.T) {
 
 	idx, err = BuildArcsetIndex(ctx, pool, ArcsetMountOptions{
 		ArcsetID:     arcID,
-		DatasetDBDir: filepath.Dir(dsResult.SQLitePath),
+		DatasetDBDir: filepath.Join(storeRoot, "datasets"),
 	})
 	if err != nil {
 		t.Fatalf("build arcset index with --dataset-db-dir: %v", err)

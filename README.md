@@ -10,7 +10,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 ## 快速开始
 
 ```sh
-# 1) 创建 dataset 计划；默认使用当前目录的 ./dataset.db
+# 1) 创建 dataset 计划；默认使用当前目录 ./dataset.db，设置 PACKFS_STORE_ROOT 时使用固定目录
 packfs dataset create --root-dir=/data/source
 
 # 2) 查看计划；异步打包单个 shard，并写回 dataset 元数据
@@ -55,10 +55,11 @@ packfs arcset export --id=1
 环境变量：
 
 - `PACKFS_PG_URL`：arcset 全局 PostgreSQL DSN。
-- dataset SQLite 缺省为当前目录 `./dataset.db`；`--dataset-db` 覆盖。
+- 已有 PG 数据库升级 schema：`packfs db migrate`。
+- dataset SQLite 缺省为当前目录 `./dataset.db`；`PACKFS_STORE_ROOT` 下 `dataset create` 使用固定目录；`--dataset-db` 覆盖。
 - `PACKFS_TEST_PG_URL`：仅测试用；PG 集成测试在临时 schema 中运行，未设置时跳过。
 
-完整应用验收见 `examples/astro/MANUAL.md` 与 `examples/astro/README.md`；WebUI 通过独立命令 `packfs-webui --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`。WebUI 已切换到元数据面 API，数据面命令仍由 CLI/worker 执行。
+完整应用验收见 `examples/astro/MANUAL.md` 与 `examples/astro/README.md`；WebUI 全流程见 `examples/astro/WEBUI.md`。WebUI 通过独立命令 `packfs-webui --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`。WebUI 已切换到元数据面 API，数据面命令仍由 CLI/worker 执行。
 
 ## 打包格式
 

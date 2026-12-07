@@ -26,6 +26,13 @@ func createCmd() *cobra.Command {
 			compress, _ := cmd.Flags().GetString("compress")
 			shardMaxBytes, _ := cmd.Flags().GetInt64("shard-max-bytes")
 			datasetDB, _ := cmd.Flags().GetString("dataset-db")
+			storeRoot, _ := cmd.Flags().GetString("store-root")
+			if storeRoot == "" {
+				storeRoot = os.Getenv("PACKFS_STORE_ROOT")
+			}
+			if datasetDB == "" && storeRoot == "" {
+				datasetDB = "./dataset.db"
+			}
 			shardRoot, _ := cmd.Flags().GetString("shard-root")
 			sortRegex, _ := cmd.Flags().GetString("shard-sort-regex")
 			sortIndex, _ := cmd.Flags().GetString("shard-sort-index")
@@ -38,6 +45,7 @@ func createCmd() *cobra.Command {
 				RootDir:        rootDir,
 				Name:           name,
 				DatasetDB:      datasetDB,
+				StoreRoot:      storeRoot,
 				TargetRoot:     shardRoot,
 				Format:         format,
 				Compress:       compress,
@@ -60,7 +68,8 @@ func createCmd() *cobra.Command {
 	}
 	cmd.Flags().String("root-dir", "", "root directory to scan recursively")
 	cmd.Flags().String("name", "", "dataset name (default: last component of root-dir)")
-	cmd.Flags().String("dataset-db", "./dataset.db", "path to dataset SQLite")
+	cmd.Flags().String("dataset-db", "", "path to dataset SQLite (default ./dataset.db or $PACKFS_STORE_ROOT/datasets/<dataset_key>/dataset.db)")
+	cmd.Flags().String("store-root", "", "store root for fixed-directory layout (default $PACKFS_STORE_ROOT)")
 	cmd.Flags().String("shard-root", "", "output root for DATA shards (default <dataset_dir>/shard)")
 	cmd.Flags().String("format", "bin", "shard format: bin / tar / iso")
 	cmd.Flags().String("compress", "", "compression: zstd / xz / segment:zstd / segment:xz")

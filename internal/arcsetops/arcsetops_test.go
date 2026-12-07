@@ -2,6 +2,9 @@ package arcsetops_test
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/ddy2006/packfs/internal/arcset"
@@ -60,9 +63,46 @@ func TestCreateAndExpand(t *testing.T) {
 	}
 }
 
+func TestCreateStoreRootLayout(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	storeRoot := t.TempDir()
+
+	res, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name:              "store-layout-arc",
+		StoreRoot:         storeRoot,
+		EC:                "4+2",
+		Groups:            1,
+		PartitionCapacity: 1 << 30,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	key := fmt.Sprintf("arcset_%d", res.Arcset.ID)
+	wantRoot := filepath.Join(storeRoot, "arcsets", key)
+	if res.Arcset.CurrentPath != wantRoot {
+		t.Fatalf("current_path = %q, want %q", res.Arcset.CurrentPath, wantRoot)
+	}
+	if info, err := os.Stat(wantRoot); err != nil || !info.IsDir() {
+		t.Fatalf("arcset directory: %v", err)
+	}
+	if got := res.Arcset.Metadata["arcset_key"]; got != key {
+		t.Fatalf("arcset_key = %v, want %s", got, key)
+	}
+	if got := res.Arcset.Metadata["default_root"]; got != wantRoot {
+		t.Fatalf("default_root = %v, want %s", got, wantRoot)
+	}
+}
+
 func TestCreateRejectsInvalidOptions(t *testing.T) {
 	pool := pgtest.Open(t)
 	ctx := context.Background()
+	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "bad", EC: "4+2", Groups: 1,
+		PartitionCapacity: 1 << 30,
+	}); err == nil {
+		t.Fatal("expected root error")
+	}
 	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "bad", TargetRoot: "/tmp/bad", EC: "4+2", Groups: 0,
 		PartitionCapacity: 1 << 30,

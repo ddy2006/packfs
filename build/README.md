@@ -7,7 +7,7 @@
 | 文件 | 数据库 | 用途 |
 |------|--------|------|
 | `sqlite/dataset_schema.sql` | 每个 dataset 一个 SQLite | `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`；计划与构建结果 |
-| `postgres/arcset_schema.sql` | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica` |
+| `postgres/arcset_schema.sql` | 全局 PostgreSQL v1 baseline | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`；后续迁移由 `packfs db migrate` 应用 |
 
 - dataset SQLite 在 `dataset mark-built` 后冻结；`arcset append` 不冻结。
 - PostgreSQL 不保存 file/segment 明细；DATA shard 的 `file_size` / `sha256` 是快照。
@@ -38,7 +38,13 @@ curl http://127.0.0.1:8080/api/health
 - WebUI 默认只绑定宿主机 `127.0.0.1:8080`，不直接暴露到外网；需要远程访问时自行加反向代理和认证。
 - WebUI 镜像使用 CGO（`mattn/go-sqlite3`），运行阶段为 Debian slim，不使用 scratch/alpine。
 - WebUI 镜像内置 `packfs` CLI，用于 `New Pipeline` 的 `shard pack/verify/pad/ec` 和 `arcset export`；CLI 与 WebUI 来自同一构建上下文。
-- 数据卷为 `build_packfs-pgdata`；首次启动时执行 `arcset_schema.sql`。修改 schema 后需重建卷：
+- 数据卷为 `build_packfs-pgdata`；首次启动时执行 v1 baseline `arcset_schema.sql`。已有库升级使用 `packfs db migrate`，不要依赖重建卷：
+
+```sh
+docker compose -f build/compose.yaml exec webui packfs db migrate
+```
+
+只有明确要丢弃现有数据时，才重建卷：
 
 ```sh
 docker compose -f build/compose.yaml down -v

@@ -68,6 +68,16 @@ func (s ShardPath) Available() bool {
 	return false
 }
 
+// AnyUnavailable reports whether any shard lacks an available replica.
+func AnyUnavailable(shards []ShardPath) bool {
+	for _, sh := range shards {
+		if !sh.Available() {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolveDataset resolves DATA shards from a dataset SQLite.
 func ResolveDataset(ctx context.Context, dsDBPath string, filter Filter, pool *pgxpool.Pool) ([]ShardPath, error) {
 	dsDB, err := db.OpenDatasetSQLite(dsDBPath, true)

@@ -220,7 +220,7 @@ export PACKFS_PG_URL="postgres://packfs:pass@127.0.0.1:${PG_PORT}/packfs?sslmode
 > export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:55432/packfs?sslmode=disable'
 > ```
 >
-> 复用容器时不要重复执行 `build/postgres/arcset_schema.sql`。
+> 复用容器时不要重复执行 `build/postgres/arcset_schema.sql`；旧库升级执行 `packfs db migrate`。
 
 ## 8. arcset 定义、append、import-data
 
@@ -458,7 +458,7 @@ rm -rf "$WORK"
 
 ## 常见错误
 
-- `relation "t_arcset" does not exist`：没有导入 `build/postgres/arcset_schema.sql`。
+- `relation "t_arcset" does not exist`：新库没有导入 `build/postgres/arcset_schema.sql`，或已有库未执行 `packfs db migrate`。
 - `dataset sqlite already contains dataset`：`--dataset-db` 指向了已有计划；换新路径或删除旧库。
 - `shard N is planned, want packed`：还有 shard 未执行 `shard pack` + `dataset import-shard`。
 - `NEED_STAGE`：所需 shard 没有可用副本，先看 `shard path` 的 `available` / `reason`。

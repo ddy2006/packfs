@@ -54,11 +54,11 @@ internal/<package>/
 - 日志：`github.com/sirupsen/logrus`
 - SQLite：`github.com/mattn/go-sqlite3`，占位符用 `?`
 - 压缩：`github.com/klauspost/compress/zstd`、`github.com/ulikunitz/xz`
-- schema 嵌入：`internal/db/dataset_schema.sql`、`internal/db/postgres_schema.sql`
+- schema 嵌入：`internal/db/dataset_schema.sql`、`internal/db/postgres_migrations/*.sql`
 
 ## 数据库
 
 - dataset：每个 dataset 一个 SQLite，入口 `internal/db.OpenDatasetSQLite(path, readOnly)`；新文件自动应用 `dataset_schema.sql`。
 - arcset：全局 PostgreSQL，入口 `internal/db.OpenPostgres(ctx)` / `PACKFS_PG_URL`；`arcset.PGStore`。
-- schema 源文件：`build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql`；`internal/db/*_schema.sql` 为嵌入式副本，修改时必须同步。
+- schema 源文件：`build/sqlite/dataset_schema.sql`、`build/postgres/arcset_schema.sql`（v1 baseline）；PG 后续迁移在 `internal/db/postgres_migrations/000N_*.sql`，用 `packfs db migrate` 应用。
 - 旧全局 `SQLITE_DB` / `OpenSQLite` 已删除；新代码不要依赖。

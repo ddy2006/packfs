@@ -99,6 +99,30 @@ func CheckDataset(ctx context.Context, sqlitePath string, opts Options) (*Report
 	}
 	report.Shards = len(shards)
 
+	resolved, err := location.ResolveDataset(ctx, sqlitePath, location.Filter{}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve dataset shards: %w", err)
+	}
+	if location.AnyUnavailable(resolved) {
+		pool, _ := db.OpenPostgres(ctx)
+		if pool != nil {
+			defer pool.Close()
+			resolved, err = location.ResolveDataset(ctx, sqlitePath, location.Filter{}, pool)
+			if err != nil {
+				return nil, fmt.Errorf("resolve dataset shards with PG fallback: %w", err)
+			}
+		}
+	}
+	shardPaths := make(map[string]string, len(resolved))
+	for _, sp := range resolved {
+		for _, r := range sp.Replicas {
+			if r.Available {
+				shardPaths[sp.LogicalPath] = r.Path
+				break
+			}
+		}
+	}
+
 	files, err := store.ListFiles(ctx, ds.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list dataset files: %w", err)
@@ -112,6 +136,9 @@ func CheckDataset(ctx context.Context, sqlitePath string, opts Options) (*Report
 	fileSegments := map[string][]shard.UnpackInfo{}
 	for _, sh := range shards {
 		path := filepath.Join(shardRoot, sh.FilePath)
+		if resolved := shardPaths[sh.FilePath]; resolved != "" {
+			path = resolved
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			report.add("missing_shard", sh.FilePath, err.Error())

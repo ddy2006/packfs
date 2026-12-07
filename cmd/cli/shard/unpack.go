@@ -40,6 +40,7 @@ func unpackCmd() *cobra.Command {
 				chunk = int(v)
 			}
 			unpackOpts := shard.UnpackOptions{IOMode: ioMode, ChunkSize: chunk}
+			ctx := context.Background()
 			absDB, err := filepath.Abs(dbPath)
 			if err != nil {
 				return errors.WrapE(err, "resolve dataset sqlite path")
@@ -67,12 +68,16 @@ func unpackCmd() *cobra.Command {
 			shardStore := shard.NewDatasetStore(dsDB)
 
 			if seq >= 0 {
-				sh, err := shardStore.FindBySeq(context.Background(), ds.ID, seq)
+				sh, err := shardStore.FindBySeq(ctx, ds.ID, seq)
 				if err != nil {
 					return err
 				}
 				path := filepath.Join(shardRoot, sh.FilePath)
-				shards, err := location.ResolveDataset(context.Background(), absDB, location.Filter{DatasetSeq: &seq}, nil)
+				pool := openOptionalPG(ctx)
+				if pool != nil {
+					defer pool.Close()
+				}
+				shards, err := location.ResolveDataset(ctx, absDB, location.Filter{DatasetSeq: &seq}, pool)
 				if err == nil && len(shards) == 1 {
 					for _, r := range shards[0].Replicas {
 						if r.Available {
@@ -81,7 +86,7 @@ func unpackCmd() *cobra.Command {
 						}
 					}
 				}
-				count, err := shard.UnpackShardFileWithOptions(context.Background(), shardStore, sh.ID,
+				count, err := shard.UnpackShardFileWithOptions(ctx, shardStore, sh.ID,
 					path, targetRoot, compress, format, unpackOpts)
 				if err != nil {
 					return err
@@ -90,7 +95,7 @@ func unpackCmd() *cobra.Command {
 				return nil
 			}
 
-			count, err := shard.UnpackDatasetWithOptions(context.Background(), shardStore, ds.ID,
+			count, err := shard.UnpackDatasetWithOptions(ctx, shardStore, ds.ID,
 				shardRoot, targetRoot, compress, format, unpackOpts)
 			if err != nil {
 				return err

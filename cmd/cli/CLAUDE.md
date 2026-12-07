@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `cmd/cli/`.
 
-> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。命令见 `docs/design/commands-db.md`；数据面为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data/import-parity/import-recovered`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API 已删除。
+> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用固定目录。命令见 `docs/design/commands-db.md`；数据面为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data/import-parity/import-recovered`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API 已删除。
 
 ## 架构
 
@@ -93,8 +93,11 @@ packfs fs mount --arcset-id=... --dataset-db-dir=...
 packfs fs list [--json]
 packfs fs umount --mount-point=...
 packfs fs fsck --dataset-db=... | --arcset-id=... [--dataset-db-dir=...] [--checksum] [--ec] [--json]
+
+# 数据库维护
+packfs db migrate
 ```
 
-`--dataset-db` 缺省为当前目录的 `./dataset.db`。数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。WebUI 已拆为独立 `packfs-webui`，不在 CLI 命令树内。
+`--dataset-db` 缺省为当前目录的 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用固定目录。数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。旧 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 不保留。WebUI 已拆为独立 `packfs-webui`，不在 CLI 命令树内。
 
 `--io-mode=stream|legacy` 选择数据面实现：默认 `stream`；`legacy` 复现旧路径用于性能对比。也可用 `PACKFS_SHARDIO_MODE`。`pack` 仅 bin 生效，tar/iso 不受影响；`unpack` 的 stream 仅覆盖 bin，tar/iso 仍走旧实现；`dataset create` / `mark-built` 的 legacy 模式保留源文件 SHA / 全量重读。

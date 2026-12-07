@@ -58,7 +58,7 @@ dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` 
 └── arcset.json          # export 产物，按需生成
 ```
 
-- 当前 `arcset create --target-root` 直接指定 `<arcset_dir>`；`$STORE_ROOT/arcsets/<arcset_key>` 自动命名仍是目标能力。
+- `arcset create --target-root` 直接指定 `<arcset_dir>`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时使用 `$STORE_ROOT/arcsets/arcset_<id>` 并写入 `arcset_key` / `default_root`。
 - **partition 目录**：`partition-width` 位零填充数字，默认 2 位（`00..99`），最大 3 位（`000..999`）。`partition = group_no × (k+m) + pos`，全局从 0 开始。
 - **文件名**：
   - 数据：`<seq>D-<dataset_key>-<dataset 原 shard 文件名>`
