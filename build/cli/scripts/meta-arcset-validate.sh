@@ -32,10 +32,7 @@ while read -r g s; do
         --stripe-seq="$s" "$@"; then
         failed=1
     fi
-done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json | python3 -c '
-import json,sys
-for st in json.load(sys.stdin)["stripes"]:
-    print(st["group_no"], st["stripe_seq"])
-')
+done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json |
+    jq -r '.stripes[] | "\(.group_no) \(.stripe_seq)"')
 
 [ "$failed" -eq 0 ] || die "one or more stripes failed validation"

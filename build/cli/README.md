@@ -177,7 +177,7 @@ data-dataset-unpack.sh --dataset-seq=0
 
 ## 完整流程
 
-`pipeline.sh` 串起 dataset -> DATA -> arcset -> PAD/EC -> validate/export，并按 `stripe list` 循环处理每个 stripe：
+`pipeline.sh` 串起 dataset -> DATA -> arcset -> PAD/EC -> validate -> complete -> export，并按 `stripe list` 循环处理每个 stripe：
 
 ```sh
 mkdir -p /srv/packfs-work/source
@@ -211,6 +211,7 @@ meta-arcset-import-ec.sh --result "$RESULT_ROOT/arcset-pad.result"
 data-arcset-ec.sh
 meta-arcset-import-ec.sh --result "$RESULT_ROOT/arcset-ec.result"
 meta-arcset-validate.sh
+packfs arcset complete --id="$arcset_id"
 meta-arcset-export.sh
 ```
 

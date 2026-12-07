@@ -386,7 +386,15 @@ cat "$WORK/meta/recover/replicas.tsv"
   --id="$AS_ID" \
   --metadata-dir="$WORK/meta/recover"
 
+# import-recovered 会删除该 stripe 的旧 EC 并置 stale，需要重新生成 EC。
+"$PACKFS" stripe ec --arcset-id="$AS_ID" --group="$LOST_G" --stripe-seq="$LOST_S" \
+  --metadata-out="$WORK/meta/recover-ec"
+"$PACKFS" arcset import-parity --id="$AS_ID" --metadata-dir="$WORK/meta/recover-ec"
+
 "$PACKFS" stripe validate --arcset-id="$AS_ID" --group="$LOST_G" --stripe-seq="$LOST_S"
+
+"$PACKFS" arcset complete --id="$AS_ID"
+"$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"
 ```
 
 手工校验恢复后的文件：
@@ -398,8 +406,10 @@ shasum -a 256 "$ARC_DIR/$LOST_PATH"
 预期：
 - `stripe recover` 输出 `type=DATA` 和原 SHA-256
 - `arcset import-recovered` 输出 `imported=1`
+- `stripe ec` 重新生成 m 个 EC；`arcset import-parity` 后该 stripe 回到 `ec_ready`
 - validate 通过
 - 恢复文件位于 `$ARC_DIR/$LOST_PATH`
+- 最终 `arcset export` 仍包含 72 个 shard
 
 ## 14. 可选：FUSE 挂载
 
@@ -439,10 +449,12 @@ rm -rf "$WORK"
 | stripe pad | 每个 stripe `pads=0`（本例 stripe 已满） |
 | stripe ec | 12 个 stripe，共 24 个 EC shard |
 | arcset import-parity | `imported=24` |
-| validate | `status=ok`，arcset `completed` |
+| validate | 每个 stripe `failed=0`；不改变 status/health |
+| arcset complete | `status=completed` |
 | export | 生成 `arcset.json` |
 | fsck | `ok=true` |
 | recover | 恢复文件 SHA-256 与原记录一致 |
+| recover 后 stripe ec | 重新生成 EC，stripe 回到 `ec_ready` |
 
 ## 常见错误
 
@@ -450,4 +462,3 @@ rm -rf "$WORK"
 - `dataset sqlite already contains dataset`：`--dataset-db` 指向了已有计划；换新路径或删除旧库。
 - `shard N is planned, want packed`：还有 shard 未执行 `shard pack` + `dataset import-shard`。
 - `NEED_STAGE`：所需 shard 没有可用副本，先看 `shard path` 的 `available` / `reason`。
-- `arcset is busy in build_phase=ec`：旧实现错误，已删除；`append` 不再因 EC 构建阻塞。

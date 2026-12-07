@@ -4,7 +4,7 @@
 #   simulate -> dataset create -> shard pack/import -> mark-built
 #   -> shard unpack -> arcset create/append/import-data
 #   -> stripe pad/import-parity -> stripe ec/import-parity -> per-stripe validate -> complete/export
-#   -> stripe recover/import-recovered -> validate
+#   -> stripe recover/import-recovered -> stripe ec/import-parity -> validate -> complete/export
 #
 # Usage:
 #   bash full-pipeline.sh
@@ -212,6 +212,12 @@ for sh in json.load(sys.stdin):
   fi
   echo "  recovered=$LOST_PATH"
 
+  echo ">>> stripe ec after recover + arcset import-parity"
+  RECOVER_EC_META="$META_DIR/recover-ec-$LOST_G-$LOST_S"
+  "$PACKFS" stripe ec --arcset-id="$AS_ID" --group="$LOST_G" --stripe-seq="$LOST_S" \
+    --metadata-out="$RECOVER_EC_META"
+  "$PACKFS" arcset import-parity --id="$AS_ID" --metadata-dir="$RECOVER_EC_META"
+
   "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
 import json,sys
 for st in json.load(sys.stdin)["stripes"]:
@@ -219,6 +225,13 @@ for st in json.load(sys.stdin)["stripes"]:
 ' | while read -r g s; do
     "$PACKFS" stripe validate --arcset-id="$AS_ID" --group="$g" --stripe-seq="$s"
   done
+  "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
+import json,sys
+bad=[(st["group_no"],st["stripe_seq"],st["state"]) for st in json.load(sys.stdin)["stripes"] if st["state"] != "ec_ready"]
+if bad:
+    print("ERROR: stripes not ec_ready: %s" % bad, file=sys.stderr)
+    sys.exit(1)
+'
   "$PACKFS" arcset complete --id="$AS_ID"
   "$PACKFS" arcset export --id="$AS_ID" --target-root="$ARC_DIR"
 fi

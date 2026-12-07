@@ -166,7 +166,8 @@ simulate
 → stripe ec + arcset import-parity
 → 按 stripe 执行 stripe validate
 → arcset complete → arcset export
-→ 删除一个 DATA 副本 → stripe recover → arcset import-recovered → 按 stripe validate → arcset complete
+→ 删除一个 DATA 副本 → stripe recover → arcset import-recovered
+→ stripe ec + arcset import-parity（恢复后重建 EC）→ 按 stripe validate → arcset complete → arcset export
 ```
 
 > 示例脚本使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`。
@@ -177,4 +178,5 @@ simulate
 - 解包文件数与原始文件数一致
 - 每个 stripe 的 `stripe validate` 通过
 - 删除一个 DATA 副本后 `stripe recover` 重建；SHA-256 与 `shard path` 记录一致
+- 恢复后 `stripe ec` + `arcset import-parity` 重建 EC，`stripe list` 所有 stripe 为 `ec_ready`
 - `arcset complete` 通过，随后 `arcset export` 可重复执行

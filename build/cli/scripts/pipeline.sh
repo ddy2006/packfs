@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end example: dataset plan -> DATA pack/import -> arcset -> PAD/EC
-# -> validate/export.
+# -> validate/complete/export.
 #
 # This script is intentionally orchestration-only. Each step remains available
 # as a separate data-* or meta-* script, and every metadata import reads the
@@ -65,11 +65,8 @@ while read -r g s; do
     PACKFS_GROUP="$g" PACKFS_STRIPE_SEQ="$s" PACKFS_PAD_META_DIR="$dir" \
         data-arcset-pad.sh --id="$arcset_id"
     "$PACKFS_BIN" arcset import-parity --id="$arcset_id" --metadata-dir="$dir"
-done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json | python3 -c '
-import json,sys
-for st in json.load(sys.stdin)["stripes"]:
-    print(st["group_no"], st["stripe_seq"])
-')
+done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json |
+    jq -r '.stripes[] | "\(.group_no) \(.stripe_seq)"')
 
 log "pipeline: EC (data plane) + import-parity (metadata plane)"
 ec_root="${META_ROOT}/arcset-ec"
@@ -78,14 +75,12 @@ while read -r g s; do
     PACKFS_GROUP="$g" PACKFS_STRIPE_SEQ="$s" PACKFS_EC_META_DIR="$dir" \
         data-arcset-ec.sh --id="$arcset_id"
     "$PACKFS_BIN" arcset import-parity --id="$arcset_id" --metadata-dir="$dir"
-done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json | python3 -c '
-import json,sys
-for st in json.load(sys.stdin)["stripes"]:
-    print(st["group_no"], st["stripe_seq"])
-')
+done < <("$PACKFS_BIN" stripe list --arcset-id="$arcset_id" --json |
+    jq -r '.stripes[] | "\(.group_no) \(.stripe_seq)"')
 
-log "pipeline: validate/export (metadata plane)"
+log "pipeline: validate/complete/export (metadata plane)"
 meta-arcset-validate.sh --id="$arcset_id"
+"$PACKFS_BIN" arcset complete --id="$arcset_id"
 meta-arcset-export.sh --id="$arcset_id"
 
 log "pipeline complete: arcset_id=${arcset_id}"
