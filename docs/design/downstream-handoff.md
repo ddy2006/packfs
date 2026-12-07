@@ -73,7 +73,7 @@ data shard 当前使用标准序号（如 `0000.tar`），不带 partition 前�
 
 ## 4. 文件进入 arcset
 
-- dataset→arcset 只写 placement/replica 元数据，不移动文件；使用 `arcset import-shard`（逐 shard）或 `arcset import-data`（批量）。
+- dataset→arcset 只写 placement/replica 元数据，不移动文件；使用 `arcset import-data`（批量或按 dataset/shard）；恢复结果用 `arcset import-recovered`。
 - 数据拷贝由 `shard copy`（仅 POSIX 可见目录）或下游完成；object/offline 和无共享挂载的远程节点由下游负责。
 - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
 - 不记录 relation 的 absorbed 状态；arcset `t_shard` 中 DATA 行存在即表示该 shard 已导入。

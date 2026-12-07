@@ -43,7 +43,7 @@
 
 - packfs CLI 保持单机执行；分布式由外部调度器（如 scalebox）调度。
 - 数据面 worker 执行：`shard pack`、`stripe pad`、`stripe ec`、`stripe recover`、`shard copy`。
-- 控制面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset complete`、`arcset export`。
+- 控制面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data`、`arcset import-recovered`、`arcset import-parity`、`arcset complete`、`arcset export`。
 - **控制面串行**：同一 stripe 的元数据写操作由 router 串行调用；不同 stripe 可以并行。packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 - **路径可见性**：`--dataset-db` 和 `--arcset-id` 必须对执行节点可见；共享存储或本地副本由外部调度器负责。
@@ -57,7 +57,7 @@
 
 - dataset 阶段：DATA shard 默认使用标准序号（如 `0000.tar`），不带分区前缀；用户自定义文件名尚未实现。
 - arcset 阶段：partition 目录（默认 2 位、最大 3 位）+ 文件名 seq 前缀：`<partition>/<seq>D-<dataset_key>-<原名>`、`<partition>/<seq>E.<ext>`、`<partition>/<seq>P.<ext>`。`seq` 固定宽度，默认 3，最大 5。
-- PAD 由 `stripe pad` 生成 0 字节文件；`arcset import-ec` 登记元数据。
+- PAD 由 `stripe pad` 生成 0 字节文件；`arcset import-parity` 登记元数据。
 - PAD 只占条带位置，不消耗 `used_capacity`；新增 dataset 时优先复用 PAD 位置，并重算受影响 stripe 的 EC。
 - recover 时 PAD 缺失按全零处理，可直接重新生成空文件。
 - 下游存储系统必须接受 PAD 类型并把空文件写入对应分区。

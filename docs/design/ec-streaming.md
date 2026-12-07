@@ -7,7 +7,7 @@
 ## 实现状态（2026-12）
 
 - 已实现 `EncodeStripeStreaming`、`ReconstructStripeStreaming`、`VerifyStripeStreaming`，默认 chunk 8MiB。
-- 数据面：`stripe ec` / `stripe pad` 负责编码和 PAD，`stripe recover` 负责 DATA 恢复；元数据由 `arcset import-ec` / `arcset import-shard` 写入。
+- 数据面：`stripe ec` / `stripe pad` 负责编码和 PAD，`stripe recover` 负责 DATA 恢复；元数据由 `arcset import-parity` / `arcset import-recovered` 写入。
 - 目标设计一次调用只处理一个 stripe；并行由外部按 stripe 调度。当前 `shard ec` 仍支持批量过滤。
 - `VerifyStripeStreaming` / `VerifyStripeStreamingHashed` 仍保留兼容测试；validate/fsck 不再调用。
 - 旧非流式 API 不再作为新调用路径。
@@ -59,8 +59,8 @@
    - 只将目标 DATA 位置的块写入临时文件。
 4. 最后一个 chunk 按 `original_size` 截断。
 5. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
-6. checksum 不更新；数据面 `stripe recover` 只写重建文件和 TSV，元数据由 `arcset import-shard` 更新；`stripe validate` 只报告 stripe 级 DATA 结果。
-7. EC 修复走 `stripe ec`：重新生成全部 m 个 EC，再由 `arcset import-ec` 更新元数据。
+6. checksum 不更新；数据面 `stripe recover` 只写重建文件和 TSV，元数据由 `arcset import-recovered` 更新；`stripe validate` 只报告 stripe 级 DATA 结果。
+7. EC 修复走 `stripe ec`：重新生成全部 m 个 EC，再由 `arcset import-parity` 更新元数据。
 
 当前 `recoverec.RunData` 仍保留 `--target=data|ec|all`；迁移后删除 EC 目标，只保留 DATA。
 
@@ -81,7 +81,7 @@
   - 0-based `stripe_seq` / `pos`；
   - 使用 partition 目录与 `<seq>D-...` / `<seq>E.<ext>` / `<seq>P.<ext>` 命名；
   - 不再使用旧的 `<stripe>D<position>_` 1-based 命名。
-- 编码器只接收最终文件路径；placement 由 `arcset import-shard`/`import-data` 在 PG 中记录，EC/PAD 由 `arcset import-ec` 记录。
+- 编码器只接收最终文件路径；placement 由 `arcset import-data` 在 PG 中记录，恢复的 DATA 由 `arcset import-recovered` 更新，EC/PAD 由 `arcset import-parity` 记录。
 - EC/PAD 文件写入对应 partition 目录；PAD 0 字节。
 
 ## 7. 失败与恢复

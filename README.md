@@ -32,19 +32,23 @@ packfs arcset import-data --id=1
 
 # 6) 生成 PAD/EC（数据面），导入 EC 元数据
 packfs stripe pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/pad
-packfs arcset import-ec --id=1 --metadata-dir=/data/pad
+packfs arcset import-parity --id=1 --metadata-dir=/data/pad
 packfs stripe ec --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/ec
-packfs arcset import-ec --id=1 --metadata-dir=/data/ec
+packfs arcset import-parity --id=1 --metadata-dir=/data/ec
 
-# 7) 按 stripe 校验 DATA；失败时按 stripe 恢复
+# 7) 查看条带、按 stripe 校验 DATA；失败时按 stripe 恢复
+packfs stripe list --arcset-id=1 --json
+packfs stripe show --arcset-id=1 --group=0 --stripe-seq=0
 packfs stripe validate --arcset-id=1 --group=0 --stripe-seq=0
 packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/recover
-packfs arcset import-shard --id=1 --metadata-dir=/data/recover
+packfs arcset import-recovered --id=1 --metadata-dir=/data/recover
 
 # 8) 布局完整性检查后导出
 packfs arcset complete --id=1
 packfs arcset export --id=1
 ```
+
+> 以上是目标命令；当前二进制仍使用 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard/import-ec`，切换前以 `docs/design/objects.md` 第 10 节差异表为准。
 
 `arcset complete` 只检查 PG 布局完整性并置 `status=completed`，不读取 shard 文件，也不代表全量 SHA/EC 校验通过。`arcset export` 要求 `status=completed`，manifest 会带出 `health` 和 `parity_degraded`。
 

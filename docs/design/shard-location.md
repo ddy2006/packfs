@@ -159,7 +159,7 @@ CREATE TABLE t_shard (
   type TEXT NOT NULL CHECK (type = 'DATA'),
   logical_path TEXT NOT NULL,  -- 规范相对路径，通常为 <shard_name>
   state TEXT NOT NULL DEFAULT 'planned'
-    CHECK (state IN ('planned','packing','packed','failed')),
+    CHECK (state IN ('planned','packed')),
   file_size INTEGER,
   sha256 TEXT,
   metadata JSON,
@@ -247,7 +247,7 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 数据操作与元数据操作分开：
 
 - 数据操作：`shard pack`、`stripe pad`、`stripe ec`、`stripe recover`、`shard copy` 等，只读元数据、写 shard 文件，不写库。
-- 元数据操作：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec` 等，写 dataset SQLite 或 PG。
+- 元数据操作：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data`、`arcset import-recovered`、`arcset import-parity` 等，写 dataset SQLite 或 PG。
 - 串行环境由脚本直接调用这些命令；分布式环境由数据面 worker 执行 shard 命令，router 执行元数据命令，构建节点不写库。
 
 示例：3 个文件、2 个 shard。
@@ -341,7 +341,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 - `shards.tsv`：一行一个 shard；
 - `replicas.tsv`：一行一个物理副本。
 
-实际入库由控制面执行；`shard pack`/`stripe ec`/`stripe pad` 不直接写库。单机模式由脚本调用数据命令后执行 `dataset import-shard` 或 `arcset import-ec`；分布式模式由 router 调用元数据命令。
+实际入库由控制面执行；`shard pack`/`stripe ec`/`stripe pad` 不直接写库。单机模式由脚本调用数据命令后执行 `dataset import-shard` 或 `arcset import-parity`；分布式模式由 router 调用元数据命令。
 
 ### 5.1 DATA shard（`shard pack`）
 
@@ -375,7 +375,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 - arcset 目录：`kind=global`，`root` 为实际输出根（当前写绝对路径；为空时按 arcset `default_root`/`current_path` 解析），`rel_path=<partition>/<logical_name>`
 - 节点本地：`kind=node`，`node_ip`，`root` 为节点绝对路径，`rel_path=<partition>/<logical_name>`
 
-### 5.3 DATA 进入 arcset（`arcset import-shard` / `import-data`）
+### 5.3 DATA 进入 arcset（`arcset import-data`）
 
 返回每个 DATA shard 的放置结果：
 
@@ -439,8 +439,8 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 4. **增量导入 arcset DATA**
 
    ```sh
-   # 逐 shard
-   packfs arcset import-shard --id=1 --dataset-uid=... --dataset-seq=N
+   # 单 shard
+   packfs arcset import-data --id=1 --dataset-uid=... --dataset-seq=N
    # 批量对账/补漏
    packfs arcset import-data --id=1 [--dataset-uid=...]
    ```
@@ -453,14 +453,14 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
    ```sh
    packfs stripe ec --arcset-id=1 --group=G --stripe-seq=S --metadata-out=...
-   packfs arcset import-ec --id=1 --metadata-dir=...
+   packfs arcset import-parity --id=1 --metadata-dir=...
    ```
 
    最后一个不满 stripe：
 
    ```sh
    packfs stripe pad --arcset-id=1 --group=G --stripe-seq=S --metadata-out=...
-   packfs arcset import-ec --id=1 --metadata-dir=...
+   packfs arcset import-parity --id=1 --metadata-dir=...
    ```
 
    DATA 不在本节点时先用 `shard path` 查看副本，必要时 `shard copy` staging；不可访问则 `NEED_STAGE`。
@@ -471,7 +471,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
    packfs stripe validate --arcset-id=1 --group=0 --stripe-seq=N
    # 失败时先收集有效 DATA/EC，再按 stripe 恢复坏 DATA
    packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=N --metadata-out=...
-   packfs arcset import-shard --id=1 --metadata-dir=...
+   packfs arcset import-recovered --id=1 --metadata-dir=...
    packfs arcset complete --id=1
    packfs arcset export --id=1
    ```
@@ -482,14 +482,14 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 ### 7.2 命令面
 
-- 数据面：`shard pack`、`shard unpack`、`stripe pad`、`stripe ec`、`stripe recover`、`stripe validate`、`shard copy`、`shard verify`、`shard path`。
-- 控制面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-shard`、`arcset import-data`、`arcset import-ec`、`arcset complete`、`arcset export`。
+- 数据面：`shard pack`、`shard unpack`、`stripe list`、`stripe show`、`stripe pad`、`stripe ec`、`stripe recover`、`stripe validate`、`shard copy`、`shard verify`、`shard path`。
+- 控制面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data`、`arcset import-recovered`、`arcset import-parity`、`arcset complete`、`arcset export`。
 - 数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。
 
 ### 7.3 待确认
 
 - EC staging 是写 `t_shard_replica(state=staging)`，还是只用 `tmp/` 临时文件。
-- `stripe recover` 只输出 DATA，用 `import-shard` 导入；EC 修复用 `stripe ec`，输出用 `import-ec` 导入。
+- `stripe recover` 只输出 DATA，用 `import-recovered` 导入；EC 修复用 `stripe ec`，输出用 `import-parity` 导入。
 - `stripe validate` 是否拆成 `shard verify` + `arcset update-health`。
 - `t_dataset_ref.sqlite_path` 是否保留绝对路径，还是由 `$STORE_ROOT` + key 推导。
 - 数据面命令是否额外支持 `--task-file`，供无 DB 权限的数据节点使用。

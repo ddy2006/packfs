@@ -2,7 +2,7 @@
 
 > 2026-12 设计：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`。旧命令 `shard make/validate`、`dataset unpack`、`arcset build-data/make-ec/recover` 已移除。完整命令语义见 `docs/design/commands-db.md`。
 >
-> 目标对象模型使用 `stripe pad/ec/validate/recover`；当前二进制仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`，迁移后本文同步。
+> 目标对象模型使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；当前二进制仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`、`arcset import-shard`、`arcset import-ec`，迁移后本文同步。
 
 ## 代码架构
 
@@ -31,7 +31,7 @@ internal/<domain>/  →  领域模型 + Store 接口 + 业务逻辑
 - 数据面命令只读写 shard 文件，不写 SQLite/PG；元数据面命令只写 SQLite/PG，不搬运大文件。
 - `--dataset-db` 未指定时使用当前目录的 `./dataset.db`。
 - 数据面命令必须有元数据源：dataset 作用域用 `--dataset-db`，arcset 作用域用 `--arcset-id`。
-- 元数据存在但数据文件缺失时，`shard path` 返回 `available=false`，`shard verify` 报告 `missing_shard`；`shard pack/ec/copy` 报 `NEED_STAGE` 或数据不可用。
+- 元数据存在但数据文件缺失时，`shard path` 返回 `available=false`，`shard verify` 报告 `missing_shard`；`shard pack` / `stripe ec` / `shard copy` 报 `NEED_STAGE` 或数据不可用。
 - 同一 arcset 的控制面写操作由 router 串行调用；packfs 不内置 arcset 锁。
 
 ## 数据面：shard
@@ -64,16 +64,16 @@ packfs shard path (--dataset-db=./dataset.db | --arcset-id=1) \
   [--dataset-seq=N] [--partition=P] [--stripe-seq=S] [--pos=P] \
   [--json|--tsv] [--require-available]
 
-# 在 POSIX 可见目录间复制/迁移
+# 在 POSIX 可见目录间复制；不提供 --move
 packfs shard copy (--dataset-db=./dataset.db | --arcset-id=1) \
   (--dataset-seq=N | --partition=P --stripe-seq=S --pos=P) \
   --to-kind=global|node [--to-node=IP] --to-root=DIR \
-  [--from-kind=...] [--move] [--io-mode=stream|legacy] \
+  [--from-kind=...] [--io-mode=stream|legacy] \
   [--io-chunk-size=8MiB] [--metadata-out=DIR]
 
 # 只读校验
 packfs shard verify (--dataset-db=./dataset.db | --arcset-id=1) \
-  [--dataset-seq=N] [--checksum] [--json]
+  [--dataset-seq=N] [--group=G] [--stripe-seq=S] [--pos=P] [--checksum] [--json]
 ```
 
 `shard path` / `shard copy` / `shard verify` 指定 `--arcset-id` 时走 PG；否则按 dataset 作用域使用 `--dataset-db`。
@@ -102,7 +102,7 @@ packfs dataset remove-replica [--dataset-db=./dataset.db] --dataset-seq=N \
 packfs dataset mark-built [--dataset-db=./dataset.db] [--io-mode=stream|legacy]
 
 # 查询计划 / packed 状态
-packfs dataset list-shards [--dataset-db=./dataset.db] [--state=planned|packed|failed]
+packfs dataset list-shards [--dataset-db=./dataset.db] [--state=planned|packed]
 packfs dataset list [--dataset-dir=DIR] [--name=astro] [--status=built]
 ```
 
@@ -128,22 +128,24 @@ packfs arcset create \
 packfs arcset append --id=1 [--dataset-db=./dataset.db] [--dataset-key=KEY]
 
 # 登记 DATA placement（不移动文件）
-packfs arcset import-shard --id=1 --dataset-uid=UID --dataset-seq=N
-packfs arcset import-data --id=1 [--dataset-uid=UID]
+packfs arcset import-data --id=1 [--dataset-uid=UID] [--dataset-seq=N]
 
-# 导入 stripe ec / stripe pad 结果
-packfs arcset import-ec --id=1 --metadata-dir=DIR
+# 导入恢复的 DATA / EC/PAD 元数据
+packfs arcset import-recovered --id=1 --metadata-dir=DIR
+packfs arcset import-parity --id=1 --metadata-dir=DIR
 
 # 副本登记/删除
 packfs arcset add-replica --id=1 --metadata-dir=DIR
 packfs arcset remove-replica --id=1 --partition=P --stripe-seq=S --pos=P \
   [--kind=...] [--node=IP] [--root=DIR]
 
-# 校验、扩容、导出、查询
+# 条带查询、校验、扩容、导出
+packfs stripe list --arcset-id=1 [--group=G] [--state=open|full|ec_ready|stale] [--json]
+packfs stripe show --arcset-id=1 [--group=0] --stripe-seq=N [--json]
 packfs stripe validate --arcset-id=1 [--group=0] --stripe-seq=N
 packfs arcset expand --id=1 --add-groups=N
 packfs arcset export --id=1 [--target-root=DIR]
-packfs arcset list [--id=1] [--status=completed]
+packfs arcset list [--status=completed]
 packfs arcset show --id=1
 ```
 
@@ -151,13 +153,13 @@ packfs arcset show --id=1
 |--------|----------|
 | `create` | `--name`、`--target-root`、`--ec`、`--groups`、`--layout`、`--partition-width`、`--seq-width`、`--partition-capacity`、`--shard-max-bytes` |
 | `append` | `--id`、`--dataset-db`、`--dataset-key` |
-| `import-shard` | `--id`、`--dataset-uid`、`--dataset-seq`；可选 `--metadata-dir` 导入恢复结果 |
-| `import-data` | `--id`、`--dataset-uid` |
-| `import-ec` | `--id`、`--metadata-dir` |
+| `import-data` | `--id`、`--dataset-uid`、`--dataset-seq` |
+| `import-recovered` | `--id`、`--metadata-dir` |
+| `import-parity` | `--id`、`--metadata-dir` |
 | `add-replica` / `remove-replica` | `--id`、`--metadata-dir` / placement 坐标 |
 | `expand` | `--id`、`--add-groups` |
 | `export` | `--id`、`--target-root` |
-| `list` | `--id`（列出该 arcset 的 dataset）、`--status` |
+| `list` | `--status`；单个 arcset 的 dataset 用 `show` |
 | `show` | `--id` |
 
 ## fs

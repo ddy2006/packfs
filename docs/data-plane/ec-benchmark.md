@@ -5,6 +5,8 @@
 > 目标：为 `stripe ec`、`stripe validate`、`stripe recover` 的流式实现建立可重复基线；确定生成、校验、恢复的 CPU 并发、峰值内存和 I/O；为代码优化、机械盘 RAID/NVMe、不同内存/核数、单节点多实例和 k+m 选型提供依据；最终提高 EC 相关操作吞吐。
 > 数据面分块 I/O、SHA 生命周期、设备自适应和 `shardio` 设计见 [local-io.md](local-io.md)；validate/recover/pack/unpack/copy 的后续实验见 [benchmark.md](benchmark.md)。
 >
+> **2026-12 命令名迁移**：目标设计使用 `arcset import-parity`（原 `import-ec`）和 `arcset import-recovered`（原 `import-shard --metadata-dir`）。本文历史命令输出保留旧名，便于复现旧数据。
+>
 > **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA SHA，不读 EC、不做 RS；EC 校验移到恢复流水线（`shard verify --checksum`）。本文中旧的 RS validate 数据保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
 >
 > **2026-12-07 命令迁移**：目标命令为 `stripe ec` / `stripe validate` / `stripe recover`；本文历史基准中的 `arcset validate` / `arcset recover` / `shard ec` / `shard pad` / `shard recover` 保留原名，仅作历史记录。

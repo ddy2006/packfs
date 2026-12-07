@@ -2,7 +2,7 @@
 
 `build/cli` 把 `packfs` CLI 编进容器，并在镜像里提供数据面 / 元数据面脚本。构建阶段编译 Go 代码，运行阶段只保留二进制、`jq` 和脚本。
 
-> 目标命令使用 `stripe pad/ec/validate/recover`；当前脚本仍调用 `shard pad/ec/recover`、`arcset validate/recover`，迁移后同步。
+> 目标命令使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；当前脚本仍调用 `shard pad/ec/recover`、`arcset validate/recover`、`arcset import-ec`、`arcset import-shard`，迁移后同步。
 
 ## 构建
 
@@ -168,8 +168,8 @@ data-dataset-unpack.sh --dataset-seq=0
 | `meta-arcset-create.sh` | `arcset create` | 写 `arcset-create.result` |
 | `meta-arcset-append.sh` | `arcset append` | `--id` 或 `arcset-create.result`；`--dataset-result dataset-pack.result` |
 | `meta-arcset-import-data.sh` | `arcset import-data` | `--id` 或 `arcset-create.result` |
-| `meta-arcset-import-ec.sh` | `arcset import-ec` | `--result arcset-pad.result` / `arcset-ec.result` |
-| `meta-arcset-import-recovered.sh` | `arcset import-shard` / `import-ec` | `--result arcset-recover.result`，按 TSV 列数选择命令（13 列为 DATA，11 列为 EC/PAD） |
+| `meta-arcset-import-ec.sh` | `arcset import-parity` | `--result arcset-pad.result` / `arcset-ec.result`；脚本名暂保留 |
+| `meta-arcset-import-recovered.sh` | `arcset import-recovered` / `import-parity` | `--result arcset-recover.result`，按 TSV 列数选择命令（13 列为 DATA，11 列为 EC/PAD） |
 | `meta-arcset-validate.sh` | `arcset validate` | `PACKFS_VALIDATE_STAGE` 默认 `all` |
 | `meta-arcset-export.sh` | `arcset export` | `PACKFS_EXPORT_ROOT` 默认 `$PACKFS_ARC_ROOT` |
 
@@ -220,5 +220,5 @@ meta-arcset-export.sh
 
 - `pipeline.sh` 不会清理已有 dataset SQLite；重复执行前换目录或删除 `$PACKFS_WORK_ROOT/dataset`。
 - `shard pack` 每次重新生成输出；`dataset import-shard` 会拒绝与已 packed checksum 不一致的记录。
-- `arcset import-ec` 只登记元数据，不做文件内容校验；`arcset validate` 负责 checksum 和条带校验。
+- `arcset import-parity` 只登记元数据，不做文件内容校验；`stripe validate` 负责 DATA/PAD 的 checksum 和条带检查。
 - 镜像不包含 FUSE 运行时；在容器内使用 `packfs fs mount` 需要额外挂载 `/dev/fuse` 并授予相应权限。

@@ -181,11 +181,11 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 
   ```sh
   packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N --metadata-out=DIR
-  packfs arcset import-shard --id=ID --metadata-dir=DIR
+  packfs arcset import-recovered --id=ID --metadata-dir=DIR
   ```
 
-- `stripe recover` 校验 k+m 个位置，选出 k 个有效 survivor，一次重建该 stripe 全部坏 DATA；只写文件，元数据由 `import-shard` 导入。
-- EC 修复用 `stripe ec --group/--stripe-seq` 重新生成，再 `arcset import-ec`。
+- `stripe recover` 校验 k+m 个位置，选出 k 个有效 survivor，一次重建该 stripe 全部坏 DATA；只写文件，元数据由 `import-recovered` 导入。
+- EC 修复用 `stripe ec --group/--stripe-seq` 重新生成，再 `arcset import-parity`。
 - EC 校验只在恢复需要时发生；正常 DATA 完整时不读 EC。
 - 全量 DATA 校验和恢复完成后，`arcset complete` 只检查 PG 布局并置 `completed`；`arcset export` 要求 `completed`。
 

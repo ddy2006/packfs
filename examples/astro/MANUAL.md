@@ -2,7 +2,7 @@
 
 本文不使用封装脚本，按步骤直接调用 `packfs` 命令，便于观察每一步的输入、输出和数据库状态。
 
-> 目标命令使用 `stripe pad/ec/validate/recover`；当前二进制和示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`，迁移后本文同步更新。
+> 目标命令使用 `stripe list/show/pad/ec/validate/recover`、`arcset import-parity/import-recovered`；当前二进制和示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`、`arcset import-ec`、`arcset import-shard`，迁移后本文同步更新。
 
 对应脚本：
 - `pack-serial.sh`：dataset 计划、pack/import、mark-built、unpack。
@@ -268,7 +268,7 @@ append 与导入 DATA placement：
 
 cat "$WORK/meta/pad/shards.tsv" 2>/dev/null || true
 
-"$PACKFS" arcset import-ec \
+"$PACKFS" arcset import-parity \
   --id="$AS_ID" \
   --metadata-dir="$WORK/meta/pad"
 ```
@@ -285,7 +285,7 @@ cat "$WORK/meta/pad/shards.tsv" 2>/dev/null || true
 cat "$WORK/meta/ec/shards.tsv"
 cat "$WORK/meta/ec/replicas.tsv"
 
-"$PACKFS" arcset import-ec \
+"$PACKFS" arcset import-parity \
   --id="$AS_ID" \
   --metadata-dir="$WORK/meta/ec"
 ```
@@ -379,7 +379,7 @@ cat "$WORK/meta/recover/replicas.tsv"
 导入恢复结果（元数据面）：
 
 ```sh
-"$PACKFS" arcset import-shard \
+"$PACKFS" arcset import-recovered \
   --id="$AS_ID" \
   --metadata-dir="$WORK/meta/recover"
 
@@ -395,7 +395,7 @@ shasum -a 256 "$ARC_DIR/$LOST_PATH"
 
 预期：
 - `shard recover` 输出 `type=DATA` 和原 SHA-256
-- `arcset import-shard` 输出 `imported=1`
+- `arcset import-recovered` 输出 `imported=1`
 - validate 通过
 - 恢复文件位于 `$ARC_DIR/$LOST_PATH`
 
@@ -436,7 +436,7 @@ rm -rf "$WORK"
 | arcset import-data | `imported=48` |
 | shard pad | `pads=0`（本例 stripe 已满） |
 | shard ec | 24 个 EC shard |
-| arcset import-ec | `imported=24` |
+| arcset import-parity | `imported=24` |
 | validate | `status=ok`，arcset `completed` |
 | export | 生成 `arcset.json` |
 | fsck | `ok=true` |
@@ -448,4 +448,4 @@ rm -rf "$WORK"
 - `dataset sqlite already contains dataset`：`--dataset-db` 指向了已有计划；换新路径或删除旧库。
 - `shard N is planned, want packed`：还有 shard 未执行 `shard pack` + `dataset import-shard`。
 - `NEED_STAGE`：所需 shard 没有可用副本，先看 `shard path` 的 `available` / `reason`。
-- `arcset is busy in build_phase=ec`：EC 构建中 append 被拒绝，等 EC 完成再重试。
+- `arcset is busy in build_phase=ec`：当前实现仍用持久 `build_phase` 拒绝 EC 构建中的 append；目标设计改为由 stripe 派生并按 stripe 串行。

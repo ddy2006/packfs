@@ -2,6 +2,8 @@
 
 本目录的 [`dataset_schema.sql`](dataset_schema.sql) 定义单个 dataset 的本地元数据。每个 dataset 一个 SQLite 文件，默认文件名为 `<dataset_uid>.db`。
 
+> 目标设计见 [docs/design/objects.md](../../docs/design/objects.md)：`t_shard.state` 只保留 `planned` / `packed`，删除 `packing` / `failed`。当前 SQL 尚未迁移，本文仍描述当前结构。
+
 ## 1. 作用与边界
 
 - dataset SQLite 是 file → segment → DATA shard 计划和构建结果的权威来源。

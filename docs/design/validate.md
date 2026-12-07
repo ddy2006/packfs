@@ -10,7 +10,7 @@
 - 一个 stripe 是 `k+m` 个位置；DATA 校验只读其中 `k` 个 DATA 位置。PAD 位置只查存在性和 `size=0`。
 - 命令参数：`--arcset-id`、`--group`（缺省 0）、`--stripe-seq`（必填）。
 - 校验失败返回失败的 shard 数量和位置；整个 arcset 的校验由外部流水线按 stripe 循环调用。
-- EC shard 不在 `stripe validate` 中预校验；恢复时按需从 offline 介质取回，用 `shard verify` 校验 EC SHA，集齐 k 个有效 survivor 后启动恢复。
+- EC shard 不在 `stripe validate` 中预校验；恢复时按需从 offline 介质取回，用 `shard verify --checksum --group/--stripe-seq` 校验 EC SHA，集齐 k 个有效 survivor 后启动恢复。
 - `completed` 由 `arcset complete` 的元数据完整性检查显式设置；stripe validate 不更新全局状态。
 - RS 只用于 `stripe ec` 编码和 `stripe recover` 重建；validate 不做 RS，也没有 `--deep`。
 
@@ -37,7 +37,7 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
   - 真实 DATA：存在、大小、SHA-256；
   - PAD：存在、`size=0`。
 - 不读 EC；不校验 EC 与 DATA 的关系。
-- 不更新 arcset 的全局 `status` / `health` / `parity_degraded`；只返回本 stripe 结果。
+- 不更新 arcset 的全局 `status` / `health`；`parity_degraded` 是查询时由 stripe 派生的展示字段。只返回本 stripe 结果。
 - 失败时返回失败 shard 数量、位置和原因；成功返回 `failed=0`。
 - 整个 arcset 是流水线：外部按 group/stripe 循环调用，汇总每个 stripe 的 `failed`。
 - 全量 DATA 校验完成后，由 `arcset complete` 检查布局完整性并置 `completed`；validate 本身不改变状态。
@@ -63,7 +63,7 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 
 1. 统计该 stripe 的有效 DATA shard；无效 DATA 不作为 survivor。
 2. 如果有效 DATA 已 ≥ k，直接恢复缺失 DATA。
-3. 如果有效 DATA < k，按需从 offline 介质取回 EC shard；每次取回后调用 `shard verify` 校验 EC SHA。
+3. 如果有效 DATA < k，按需从 offline 介质取回 EC shard；每次取回后调用 `shard verify --checksum --group/--stripe-seq` 校验 EC SHA。
 4. 丢弃 SHA 失败或不可读的 EC；继续取回，直到有效 survivor（有效 DATA + 有效 EC）≥ k。
 5. 调用 `stripe recover` 按 stripe 重建缺失 DATA；输出 SHA 与期望值比较，失败不发布。
 6. 如果所有可获取 EC 都无效，有效 survivor < k，恢复失败。
@@ -82,8 +82,8 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 - 以该 stripe 的 k+m 个位置为基本单元；`--group` 缺省 0，`--stripe-seq` 必填。
 - 对 DATA/EC 校验大小和 SHA-256，对 PAD 校验 `size=0`；无效 DATA 不作为 survivor。
 - 选出 k 个有效 survivor，一次重建该 stripe 所有坏 DATA；输出 SHA 与元数据不一致时不发布。
-- 只重建 DATA。EC 修复用 `stripe ec --group/--stripe-seq` 重新生成，再 `arcset import-ec`。
-- 不写 PG；输出 `shards.tsv` + `replicas.tsv`，由 `arcset import-shard --metadata-dir` 导入。
+- 只重建 DATA。EC 修复用 `stripe ec --group/--stripe-seq` 重新生成，再 `arcset import-parity`。
+- 不写 PG；输出 `shards.tsv` + `replicas.tsv`，由 `arcset import-recovered --metadata-dir` 导入。
 - 不更新全局 `status`/`health`。
 
 成本：恢复前先校验 k+m 个位置（读一遍 D+E），再用 k 个 survivor 重建（再读一遍 k 个）。恢复是低频路径，优先正确性；正常校验路径仍只读 DATA。
@@ -93,7 +93,7 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 `shard verify` 是数据和 EC 的 shard 级校验原语：
 
 - `--dataset-db`：校验 dataset 的 DATA shard。
-- `--arcset-id`：校验 arcset 的 DATA/EC/PAD shard。
+- `--arcset-id`：校验 arcset 的 DATA/EC/PAD shard；支持 `--group` / `--stripe-seq` / `--pos` 过滤。
 - 默认只检查副本可用性和大小；`--checksum` 计算 SHA-256。
 - DATA/EC 比较 SHA；PAD 只检查 `size=0`。
 - 只接受 `state=online` 的 replica；`offline`、`kind=offline` 返回 `NEED_STAGE`；`staging` 建议跳过，等 promote 后再校验。
@@ -121,7 +121,7 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 
 `stripe validate` 只校验 DATA，不宣称整个 arcset 的冗余已验证，也不更新全局状态：
 
-- DATA 全有效只表示本 stripe 的 DATA 有效；EC 状态由 `parity_degraded` 和恢复时的 `shard verify` 表达。
+- DATA 全有效只表示本 stripe 的 DATA 有效；EC 状态由查询时派生的 `parity_degraded` 和恢复时的 `shard verify` 表达。
 - 单 stripe `validate` 不更新 `status` / `health`；全量汇总由外部流水线完成。
 - `completed` 表示**布局完整、可导出**，由 `arcset complete --id` 显式设置，不表示全量 SHA/EC 校验通过。
 - `arcset complete` 只读 PG 元数据，不读 shard 文件：
@@ -129,7 +129,7 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
   - DATA 行有 SHA、stripe 归属和 pos；
   - `m>0` 时每个 stripe 的 k+m 位置齐全，DATA/EC SHA 非空，PAD `file_size=0`；
   - `m=0` 时只检查现有 DATA 行，不要求最后 stripe 填满。
-- `complete` 不修改 `health` / `parity_degraded`；`health` 由全量校验/恢复编排维护。
+- `complete` 不修改 `health`；`parity_degraded` 由 stripe 查询时派生，不落库。`health` 由全量校验/恢复编排维护。
 - `arcset export` 只要求 `status=completed`；manifest 带出 `health`/`parity_degraded`，export 是快照，不是验收。
 
 ## 8. 成本
@@ -149,7 +149,7 @@ stripe validate 每个 stripe：读 D=800GB，不读 E
 
 - `stripe validate` 只接受 `--arcset-id`、`--group`（缺省 0）、`--stripe-seq`（必填）；无 `--stage`、无 `--ec-chunk-size`。
 - 只读该 stripe 的 DATA/PAD 位置，返回失败 shard 数量和位置，不写 PG。
-- `stripe recover` 按 stripe 恢复全部坏 DATA，输出元数据供 `arcset import-shard` 导入。
+- `stripe recover` 按 stripe 恢复全部坏 DATA，输出元数据供 `arcset import-recovered` 导入。
 - `arcset complete` 按 stripe 检查 full + `ec_state=ready`；不读 shard、不改 `health`。
 
 当前代码：

@@ -2,6 +2,8 @@
 
 本目录的 [`arcset_schema.sql`](arcset_schema.sql) 定义 packfs 的全局 arcset 元数据。dataset 的文件、segment 和 DATA shard 计划保存在每个 dataset 自己的 SQLite 中，不在本库。
 
+> 目标设计见 [docs/design/objects.md](../../docs/design/objects.md)：新增 `t_stripe`，`t_shard` 只引用 `stripe`，删除 `t_arcset.status=defined`、`build_phase`、`parity_degraded`。当前 SQL 尚未迁移，本文仍描述当前结构。
+
 ## 1. 作用与边界
 
 - PostgreSQL 保存 arcset 的全局身份、dataset relation、DATA/EC/PAD 布局和物理副本。
@@ -46,7 +48,7 @@ arcset 的生命周期和参数。arcset 是多个 dataset 的 EC 容器。
 | `name` | `TEXT` | `NOT NULL`、`UNIQUE` | arcset 名称 |
 | `label` | `TEXT` | 可空 | 展示标签 |
 | `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | arcset 参数和扩展信息，见 §4 |
-| `status` | `TEXT` | `NOT NULL DEFAULT 'defined'`，取值 `defined/building/completed` | 生命周期主状态；`completed` 表示当前内容校验通过，不是封存 |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'defined'`，取值 `defined/building/completed` | 生命周期主状态；`completed` 表示布局完整、可导出，不是封存，也不代表全量校验通过 |
 | `build_phase` | `TEXT` | `NOT NULL DEFAULT 'none'`，取值 `data/ec/none` | `building` 下的阶段；非 `building` 时为 `none` |
 | `health` | `TEXT` | `NOT NULL DEFAULT 'ok'`，取值 `ok/degraded/failed` | 当前内容健康状态，与 `status` 正交 |
 | `parity_degraded` | `BOOLEAN` | `NOT NULL DEFAULT false` | DATA 完整但 EC 副本缺失时为 `true` |

@@ -68,7 +68,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 核心链路使用两层存储，见 `docs/design/storage-architecture.md`：
 
 - 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
-- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
+- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
 - 旧 `SQLITE_DB` / `~/data/packfs.db` 路径已删除；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
@@ -80,22 +80,22 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 dataset SQLite:  building ──shard pack/import──> built + frozen
                     ▲
                     └── arcset append 不冻结
-arcset:          defined ──> building ──> completed
-                                ▲             │
-                                └── append ───┘
+arcset:          building ──> completed
+                    ▲             │
+                    └── append ───┘
 ```
 
 - `building` / `built`：dataset SQLite 状态；`dataset create` 只写计划，全部 shard packed 后 `dataset mark-built` 置 `built` 并冻结。
 - `frozen`：`dataset mark-built` 后只读；`arcset append` 不冻结。
 - 不记录 relation 的 registered/absorbed 状态；arcset DATA shard 行表示已导入。
-- `defined` / `building` / `completed`：arcset 状态；`build_phase` / `health` / `parity_degraded` 见 `docs/design/arcset-lifecycle.md`。
+- `building` / `completed`：arcset 状态；`build_phase` / `parity_degraded` 查询时由 stripe 派生，`health` 由外部全量校验维护。详见 `docs/design/arcset-lifecycle.md`。
 - 介质写入状态属于下游存储系统，packfs 不记录。
 
 ## EC 纠删码
 
-目标设计：`stripe ec` / `stripe pad` 生成 EC/PAD 文件，`arcset import-ec` 写元数据；一次一个 stripe。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
+目标设计：`stripe ec` / `stripe pad` 生成 EC/PAD 文件，`arcset import-parity` 写元数据；一次一个 stripe。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
 
-> 当前 CLI 代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`；对象模型和迁移差异见 `docs/design/objects.md`。
+> 当前 CLI 代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`、`arcset import-shard`、`arcset import-ec`；对象模型和迁移差异见 `docs/design/objects.md`。
 
 100GB 级 shard 使用 `internal/ec/stream.go` 的分块流式编码/恢复/校验；旧 `internal/ec` 非流式 API 仅供测试兼容。
 
@@ -113,12 +113,15 @@ packfs arcset import-data --id=1
 
 # EC/PAD（数据面 + 元数据面；按 stripe 循环）
 packfs stripe pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/pad
-packfs arcset import-ec --id=1 --metadata-dir=/work/pad
+packfs arcset import-parity --id=1 --metadata-dir=/work/pad
 packfs stripe ec --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/ec
-packfs arcset import-ec --id=1 --metadata-dir=/work/ec
+packfs arcset import-parity --id=1 --metadata-dir=/work/ec
 
-# 恢复该 stripe 的全部坏 DATA
-packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=0
+# 查看条带；恢复该 stripe 的全部坏 DATA
+packfs stripe list --arcset-id=1 --json
+packfs stripe show --arcset-id=1 --group=0 --stripe-seq=0
+packfs stripe recover --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/recover
+packfs arcset import-recovered --id=1 --metadata-dir=/work/recover
 ```
 
 EC 后的文件命名：`<partition>/<seq>D-<dataset_key>-<原名>`（数据）/ `<partition>/<seq>E.<ext>`（校验）/ `<partition>/<seq>P.<ext>`（PAD）。

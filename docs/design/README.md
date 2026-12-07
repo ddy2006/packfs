@@ -62,17 +62,17 @@
 已实现并验收：
 
 - dataset：`dataset create` 计划、`shard pack`、`dataset import-shard`、`dataset mark-built`、`dataset list-shards`、副本登记。
-- arcset 控制面：`create`、`append`（不冻结）、`import-shard`、`import-data`、`import-ec`、`complete`、`expand`、`export`、`list/show`。complete 只做布局完整性检查。
-- 数据面：`shard pack/preload/unpack/copy/verify/path`；`stripe pad/ec/validate/recover`（目标设计，代码待迁移）。EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
+- arcset 控制面：`create`、`append`（不冻结）、`import-shard`、`import-data`、`import-ec`、`import-recovered`、`complete`、`expand`、`export`、`list/show`。complete 只做布局完整性检查。
+- 数据面：`shard pack/preload/unpack/copy/verify/path`、`shard ec/pad/recover`；`stripe list/show/pad/ec/validate/recover` 是目标设计，代码待迁移。EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
 - FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表；Linux FUSE3 实测通过。
 - `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 通过全流程验收。
 - WebUI 已拆为独立 `packfs-webui` 并切换到新 API（分页、shard 详情、副本、import-recovered）；旧 API、`makeec`、`recoverec.Run`、旧 astro 示例已删除。
 
-目标设计：`objects.md` 定义四类对象和 `stripe` 命令；当前代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`，切换前以 `objects.md` 第 10 节差异表为准。
+目标设计：`objects.md` 定义四类对象和 `stripe` 命令；当前代码仍使用 `shard ec/pad`、`arcset validate/recover`、`shard recover`、`arcset import-shard`、`arcset import-ec`，切换前以 `objects.md` 第 10 节差异表为准。
 
 尚未完成：
 
-- `t_stripe` 与 `stripe pad/ec/validate/recover` 的目标结构尚未落到代码；当前仍是 `t_shard` 直挂 arcset 和旧命令。
+- `t_stripe` 与 `stripe list/show/pad/ec/validate/recover` 的目标结构尚未落到代码；当前仍是 `t_shard` 直挂 arcset 和旧命令。
 - 固定目录模型尚未落地：`$STORE_ROOT/datasets/<dataset_key>/`、`$STORE_ROOT/arcsets/<arcset_key>/`、`arcset_key`、`default_root`/`node_root` 仍是目标能力。
 - dataset 的 FUSE 挂载和 `fsck --dataset-db` 仍只读 `shard_root`，尚未接入 `t_shard_replica` 与 PG 回退。
 - macOS + osxfuse 环境未能完成真实挂载；Linux 已验收。

@@ -44,7 +44,7 @@
 | 特性 | 原因 |
 |---|---|
 | 用 `/dev/shm` 承载 100 GB shard/EC 输出 | 占用 RAM、双份拷贝、多实例易 OOM；直接写目标文件更简单 |
-| 新增 `registered` 状态 | 现有 `planned`/`packing`/`packed` 足够，不增加 schema 状态 |
+| 新增 `registered` 状态 | 现有 `planned`/`packed` 足够，不增加 schema 状态 |
 | 每次写完读回全量校验 | 写时 SHA 已覆盖生成内容；全量读回使 I/O 翻倍，正确性由后续 validate/恢复校验保证 |
 | 通用 import 事务框架 | 不做框架；每个 import 只保证自身最小事务和幂等即可 |
 | 全 k+m、全磁盘、全核数、全实例矩阵 | 测试成本和信息增益不成比例 |
@@ -107,7 +107,7 @@ PACKFS_SHARDIO_MODE=stream|legacy
 - `dataset create` 在元数据命令里计算源文件 SHA-256，100 GB 档约 2 小时。
 - `dataset mark-built` 写完后重新读取全部 shard，再次计算 SHA-256，100 GB 档约 1.5–2 小时。
 - `shard pack` 的 `readSourceSegment` 一次分配整个 segment，100 GB shard 约 100 GB RSS；压缩路径还会回读输出文件算 SHA。
-- `stripe ec` 生成 EC 文件后没有计算 EC shard 的 SHA，`arcset import-ec` 写入空 SHA。
+- `stripe ec` 生成 EC 文件后没有计算 EC shard 的 SHA，`arcset import-parity` 写入空 SHA。
 - `stripe recover` 重建完成后用 `SHA256File` 再读一遍恢复文件，产生二次 I/O。
 - 没有统一的 I/O profile；HDD RAID、SATA SSD、NVMe 使用相同 chunk/并发假设。
 - 没有统一的进度、阶段耗时和内存/队列指标，百 GB 操作只能靠外部 `/proc` 采样。
@@ -141,7 +141,7 @@ SHA-256 是**元数据字段**，但它的计算属于**数据面**。元数据�
 | `stripe ec` | 数据面 | 流式读 DATA shard、写 EC shard、同步计算每个 EC 的 SHA | 计算 |
 | `stripe recover` | 数据面 | 读存活 shard、重建缺失 shard、同步计算 SHA | 计算 |
 | `dataset import-shard` | 元数据 | 消费 TSV，写 `packed`、文件大小、SHA、副本 | 只记录 |
-| `arcset import-data` / `import-ec` | 元数据 | 建立 PG placement，记录 SHA | 只记录 |
+| `arcset import-data` / `import-parity` / `import-recovered` | 元数据 | `import-data` 建立 DATA placement；`import-parity` 记录 EC/PAD；`import-recovered` 更新恢复的 DATA | 只记录 |
 | `arcset validate-plan` | 元数据 | 检查 arcset 数量、placement、副本、期望 SHA，输出验证计划 | 不计算 |
 | `shard verify` | 数据面 | 消费验证计划，读取 DATA/EC，校验 SHA；不做 RS | 校验 |
 | `arcset import-validation` | 元数据 | 消费验证结果，更新 health/status | 只记录 |
@@ -159,7 +159,7 @@ metadata plan  -> data execute -> metadata import
 |---|---|---|---|
 | dataset pack | `dataset plan-pack` 输出 shard/segment 计划 | `shard pack --plan` | `dataset import-shard` |
 | prebuilt | `dataset plan-preload` / `add-replica` | `shard preload --plan` | `dataset import-shard` |
-| EC 生成 | `arcset plan-ec` 输出 stripe/路径/输出路径 | `stripe ec --plan` | `arcset import-ec` |
+| EC 生成 | `arcset plan-ec` 输出 stripe/路径/输出路径 | `stripe ec --plan` | `arcset import-parity` |
 | 恢复 | `arcset plan-recover` 输出缺失 shard 和存活 shard 路径 | `stripe recover --plan` | `arcset import-recovered` |
 | 校验 | `arcset validate-plan` 输出 shard/条带清单和期望 SHA | `shard verify --plan` | `arcset import-validation` |
 
@@ -189,7 +189,7 @@ metadata plan  -> data execute -> metadata import
 
 ### 2.2 预置 shard 的状态
 
-推荐不新增 schema 状态，复用现有 `planned` / `packing` / `packed`：
+推荐不新增 schema 状态，只使用 `planned` / `packed`；不引入 `packing` / `failed`：
 
 ```text
 dataset create
@@ -202,7 +202,7 @@ dataset import-shard（元数据面消费 TSV）
   -> packed + SHA + 副本
 ```
 
-如果需要让“已登记但 SHA 未完成”可见，可将该阶段标为 `packing`；`packed` 只表示 SHA 已采集并写入元数据。`arcset import-data` 只接受 `packed`，避免把未计算 SHA 的 shard 带入 EC。
+`packed` 只表示 SHA 已采集并写入元数据。`arcset import-data` 只接受 `packed`，避免把未计算 SHA 的 shard 带入 EC；SHA 未完成时 shard 仍是 `planned`，由数据面重跑，不新增 `packing` 状态。
 
 `preload` 不复制文件；预置 shard 路径与 shard root 在同一文件系统时可用硬链接。200 GB 文件拆成两个 100 GB shard 的场景不能直接硬链接，需要预先生成两个 shard 文件，或仍走 `shard pack`。
 
@@ -537,7 +537,7 @@ recover:  k × chunk × readDepth
 ## 12. 待决问题
 
 - `shard preload` 已定为 `packfs shard` 子命令；测试脚本只负责准备硬链接和调用。
-- 预置 shard 使用现有 `planned`/`packing`/`packed`，不新增 `registered`；`packing` 由哪个元数据命令设置？
+- 预置 shard 只使用 `planned` / `packed`，不新增 `registered`；不引入 `packing`。SHA 未完成时保持 `planned`，由数据面重跑。
 - `io_uring` 是否值得引入，取决于 NVMe 实测；不在第一版默认依赖。
 - `O_DIRECT` 是否只作为基准选项，不进入生产默认？
 - 设备探测只做 profile 默认值，还是允许运行时根据队列/CPU 反馈调整？

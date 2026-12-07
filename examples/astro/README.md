@@ -151,7 +151,7 @@ packfs fs umount --mount-point=/tmp/packfs-mnt
 | `Makefile` | `build` / `run` / `run-ec` / `test` / `shell` / `clean` |
 | `docker-test.sh` | 环境变量控制的 Docker 测试入口 |
 
-旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除；分布式调度由外部流水线直接调用 `shard pack/ec/pad/recover/copy`。
+旧 `scalebox/`、`ec_app/`、`gen-def.sh`、`pack-scalebox.sh` 已删除；目标设计由外部流水线调用 `shard pack/copy` 与 `stripe pad/ec/recover`，当前脚本仍使用旧命令。
 
 `full-pipeline.sh` 实际执行：
 
@@ -162,14 +162,14 @@ simulate
 → dataset mark-built
 → shard unpack（校验）
 → arcset create / append / import-data
-→ stripe pad + arcset import-ec
-→ stripe ec + arcset import-ec
+→ stripe pad + arcset import-parity
+→ stripe ec + arcset import-parity
 → 按 stripe 执行 stripe validate
 → arcset complete → arcset export
-→ 删除一个 DATA 副本 → stripe recover → arcset import-shard → 按 stripe validate → arcset complete
+→ 删除一个 DATA 副本 → stripe recover → arcset import-recovered → 按 stripe validate → arcset complete
 ```
 
-> 目标命令按 `stripe` 命名；当前示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`，迁移后同步。
+> 目标命令按 `stripe` 命名，并新增 `arcset import-parity` / `import-recovered`；当前示例脚本仍使用 `shard pad/ec/recover`、`arcset validate/recover`、`arcset import-ec`、`arcset import-shard`，迁移后同步。
 
 ## 验收标准
 

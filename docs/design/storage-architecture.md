@@ -52,7 +52,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 |----|----------|------|
 | `t_dataset` | `id`、`uid`、`name`、`status`、`metadata`、`current_path` | `id` 仅本地；`uid` 全局唯一；`status` 为 `building` / `built` |
 | `t_file` | `id`、`file_path`、`file_size`、`metadata`、`sha256`、`dataset` | 原始文件清单 |
-| `t_shard` | `id`、`dataset`、`seq`、`type=DATA`、`logical_path`、`state`、`file_size`、`sha256`、`metadata` | 打包计划与结果；`state=planned/packing/packed/failed` |
+| `t_shard` | `id`、`dataset`、`seq`、`type=DATA`、`logical_path`、`state`、`file_size`、`sha256`、`metadata` | 打包计划与结果；`state=planned/packed`；`packing` / `failed` 不是持久状态 |
 | `t_shard_replica` | `shard`、`kind`、`node_ip`、`root`、`rel_path`、`state`、`priority`、`metadata` | 构建期副本快照 |
 | `t_segment` | `offset`、`size`、`csize`、`shard`、`file`、`file_offset`、`file_size` | shard 内片段 |
 
@@ -70,7 +70,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 | 表 | 关键字段 | 说明 |
 |----|----------|------|
 | `t_dataset_ref` | `id`、`uid`、`name`、`sqlite_path` | 全局 dataset 身份；`id` 为 PG 主键 |
-| `t_arcset` | `id`、`name`、`metadata`、`status`、`health` | arcset 参数与状态；`build_phase` / `parity_degraded` 由 stripe 派生 |
+| `t_arcset` | `id`、`name`、`metadata`、`status`、`health` | arcset 参数与状态；`status` 只有 `building` / `completed`；`build_phase` / `parity_degraded` 查询时由 stripe 派生 |
 | `r_arcset_dataset_ref` | `arcset`、`dataset_ref`、`dataset_key`、`append_order` | `UNIQUE(dataset_ref)` 保证一 dataset 一 arcset |
 | `t_stripe` | `id`、`arcset`、`group_no`、`stripe_seq`、`padded_size`、`ec_state`、`metadata` | 一等 stripe 对象；每个 arcset 的 placement 子对象 |
 | `t_shard` | `stripe`、`dataset_ref`、`dataset_key`、`seq`、`type`、`logical_path`、`partition`、`pos`、`file_size`、`sha256` | DATA/EC/PAD 布局与快照；归属 stripe |
@@ -96,7 +96,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 - `missing` / `corrupt` 由 `shard verify` / `stripe validate` 的逐 shard 结果表达；arcset `health` 的更新由外部编排处理。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合；PAD 为 0；查询按 `t_stripe.arcset` join。
 - EC/PAD 的 `dataset_ref` 为空；条带序号由所属 `t_stripe` 表达。
-- `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`t_arcset.build_phase` / `parity_degraded` 由它派生。
+- `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`t_arcset.build_phase` / `parity_degraded` 查询时由它派生，不落库。
 
 ## 6. 跨库操作顺序
 
@@ -116,15 +116,15 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 ### arcset DATA 导入
 
-1. `arcset import-shard`：按 `(append_order, dataset_seq)` 顺序，读取已 packed shard，创建/复用 `t_stripe`，写入 PG `t_shard(DATA)` + `t_shard_replica`。
-2. `arcset import-data`：批量对账/补漏，逻辑同单 shard。
+1. `arcset import-data`：按 `(append_order, dataset_seq)` 顺序，读取已 packed shard，创建/复用 `t_stripe`，写入 PG `t_shard(DATA)` + `t_shard_replica`。
+2. `arcset import-data --dataset-uid --dataset-seq`：单 shard 对账/补漏，逻辑相同。
 3. 不移动/复制文件；物理位置仍指向 dataset 根或 node 根；跨节点传输由 `shard copy` 或下游完成。
-4. PAD 复用：替换 PAD 行，删除该 stripe 的 EC 行，`ec_state=stale`。
+4. PAD 复用：替换 PAD 行；已有 EC 行或 `ec_state=ready/stale` 时删除该 stripe 的 EC 行并置 `stale`，从未有 EC 则保持 `pending`。
 
 ### EC/PAD 导入
 
 1. `stripe ec` / `stripe pad`：生成 EC/PAD 文件和元数据，不写 PG。
-2. `arcset import-ec`：校验后写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`；EC 行齐全后把 stripe `ec_state` 置为 `ready`，只导入 PAD 时保持 `pending`。
+2. `arcset import-parity`：校验后写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`；EC 行齐全后把 stripe `ec_state` 置为 `ready`，只导入 PAD 时保持 `pending`。
 3. `stripe validate`：stripe 级 DATA SHA；EC 校验在恢复时按需进行，不更新全局状态。
 4. `arcset complete`：检查 stripe/shard 布局完整性后置 `status=completed`；不读 shard、不改 `health`。之后可 `arcset export`，见 [validate.md](validate.md)。
 
@@ -132,14 +132,14 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 - `shard copy`：只处理当前进程可见的 POSIX 目录（本地盘/共享挂载）；复制后校验大小和 SHA-256。
 - `dataset add-replica` / `arcset add-replica`：登记目标副本。
-- `--move` 场景先 `add-replica` 再 `remove-replica`，确保任何时刻至少一个可读副本。
+- 不提供 `--move`；复制完成后由外部 `rm` 删除源文件。如需保证可读副本连续，先 `add-replica` 再 `remove-replica`。
 - object/offline、无共享挂载的远程节点：由下游使用 `shard path` 的输出完成复制，再回写副本元数据。
 
 ## 7. 一致性、并发与文件移动
 
 - 没有跨库事务；PG `t_shard` 行是 placement 的记录。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合。
-- **控制面串行**：同一 stripe 的 `import-shard`、`import-data`、`import-ec`、`stripe validate`、`stripe recover`、`complete` 由 router 串行调用；不同 stripe 可以并行。packfs 不内置 arcset 锁。
+- **控制面串行**：同一 stripe 的 `import-data`、`import-recovered`、`import-parity`、`stripe validate`、`stripe recover`、`complete` 由 router 串行调用；不同 stripe 可以并行。packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 的操作必须幂等。
 - **不再移动文件**：dataset→arcset 的数据导入只写元数据；物理文件留在原副本，按需复制。
 - 重试必须幂等：`(dataset, dataset_seq)`、`(stripe, pos)` 和 `(stripe, logical_path)` 唯一；checksum 可校验；已有行和文件可复用。

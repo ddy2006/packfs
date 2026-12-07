@@ -25,10 +25,10 @@
 | **PostgreSQL 全局库** | arcset 层权威库：`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`（DATA/EC/PAD）、`t_shard_replica`；`t_fs_mount` 已废弃 | — |
 | **dataset_uid** | dataset 的全局标识，本地生成 UUID；写入 dataset SQLite 和 PG 的 `t_dataset_ref` | — |
 | **dataset status** | dataset SQLite 生命周期：`building` / `built`；`dataset create` 只写计划，`shard pack` + `dataset import-shard` 逐个 packed，`dataset mark-built` 置 `built` 并冻结 | — |
-| **shard state（dataset）** | dataset `t_shard.state`：`planned` / `packed`；`packing` / `failed` 不作为持久状态 | — |
-| **stripe state** | `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`open/full/ec_ready` 由 shard 计数派生 | — |
-| **shard command** | 数据面 `shard` 命名空间：`pack` / `preload` / `unpack` / `copy` / `verify` / `path` | — |
-| **stripe command** | 数据面 `stripe` 命名空间：`pad` / `ec` / `validate` / `recover`；一次一个 stripe | — |
+| **shard state（dataset）** | dataset `t_shard.state`：只有 `planned` / `packed`；`packing` / `failed` 不是持久状态 | — |
+| **stripe state** | `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`open/full/ec_ready/stale` 由 shard 计数和 `ec_state` 派生 | — |
+| **shard command** | 数据面 `shard` 命名空间：`pack` / `preload` / `unpack` / `copy` / `verify` / `path`；arcset 作用域的 `verify` 支持 stripe/pos 过滤 | — |
+| **stripe command** | 数据面 `stripe` 命名空间：`list` / `show` / `pad` / `ec` / `validate` / `recover`；除 `list` 外一次一个 stripe | — |
 | **logical_path** | shard 的规范相对路径：dataset 为 `<shard_name>`，arcset 为 `<partition>/<logical_name>` | — |
 | **t_shard_replica** | shard 的物理副本：`kind`（global/node/object/offline）、`node_ip`、`root`、`rel_path`、`state`、`priority` | — |
 | **frozen（冻结）** | dataset SQLite 在 `dataset mark-built` 后转为只读；`arcset append` 不触发冻结 | — |
@@ -45,12 +45,14 @@
 | **raw_capacity** | 原始容量（规划值） = `(k+m) × group_count × partition_capacity`；`m=0` 时等于 `data_capacity` | — |
 | **expand（扩容）** | 增加 `group_count`，追加 partition，扩大 arcset 容量；不改变已有 shard | 增加一组 k+m 盘介质 |
 | **prefix** | partition 目录（默认 2 位）+ 文件名 seq 前缀：`00/000D-...` / `00/001E.<ext>` / `00/002P.<ext>` | — |
-| **status** | arcset 生命周期：`defined` / `building` / `completed` | — |
-| **build_phase** | `building` 下的阶段：`data` / `ec` / `none`；由 stripe 状态派生，不存 `t_arcset` | — |
-| **health** | arcset 健康状态：`ok` / `degraded` / `failed` | — |
+| **status** | arcset 生命周期：`building` / `completed`；不再有 `defined` | — |
+| **build_phase** | `building` 下的阶段：`data` / `ec` / `none`；查询时由 stripe 状态派生，不存 `t_arcset` | — |
+| **health** | arcset 健康状态：`ok` / `degraded` / `failed`；由外部全量校验/恢复编排维护 | — |
 | **completed** | 布局完整、可导出；由 `arcset complete` 设置，不表示全量 SHA/EC 校验通过；仍可 append / expand，不是封存态 | — |
 | **complete** | 控制面命令：检查 DATA 行数、stripe 完整性和 SHA 字段后置 `completed`；不读 shard、不改 health | — |
-| **parity_degraded** | EC/PAD 缺失或已知损坏的标记；由 stripe `ec_state` 派生 | — |
+| **parity_degraded** | EC/PAD 缺失或已知损坏的派生展示字段；查询时由 stripe `ec_state` 计算，不存 `t_arcset` | — |
+| **import-parity** | arcset 控制面命令：消费 `stripe ec` / `stripe pad` 结果，登记 EC/PAD 行和副本；替代旧 `import-ec` | — |
+| **import-recovered** | arcset 控制面命令：消费 `stripe recover` 的 DATA 结果，更新已有 DATA 行；替代旧 `import-shard --metadata-dir` | — |
 | **export** | 对 `completed` arcset 生成 `arcset.json` 快照；不改变 status，不做数据校验 | — |
 | **on_media** | 下游存储系统记录的介质写入状态；packfs 不记录 | 已写入介质 |
 | **stripe operation** | 按 stripe 执行的 EC 生成/重算/恢复，幂等；调用/重试由外部调度器负责 | — |

@@ -47,10 +47,11 @@ dataset create（计划）
   -> dataset mark-built（校验 checksum/数量，冻结 SQLite）
   -> arcset append（注册 relation，不冻结 dataset）
   -> arcset import-data（登记 DATA placement）
-  -> stripe pad -> arcset import-ec
-  -> stripe ec -> arcset import-ec
+  -> stripe pad -> arcset import-parity
+  -> stripe ec -> arcset import-parity
+  -> stripe list / stripe show（只读检查）
   -> stripe validate --arcset-id=ID --group=0 --stripe-seq=N（外部按 stripe 循环）
-  -> 失败时 stripe recover --arcset-id=ID --group=G --stripe-seq=S -> arcset import-shard
+  -> 失败时 stripe recover --arcset-id=ID --group=G --stripe-seq=S -> arcset import-recovered
   -> arcset complete -> arcset export
 ```
 
@@ -82,13 +83,13 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
                     ▲
                     └── arcset append 不冻结
 
-stripe:          open ──pad/ec──> full ──import-ec──> ec_ready
-                    ▲                 │                  │
-                    └── stale <───────┴── import-data ───┘
+stripe:          open ──pad/ec──> full ──import-parity──> ec_ready
+                    ▲                 │                       │
+                    └── stale <───────┴── import-data / import-recovered ─┘
 
-arcset:          defined ──> building ──> completed
-                                ▲             │
-                                └── append ───┘
+arcset:          building ──> completed
+                    ▲             │
+                    └── append ───┘
 ```
 
 | 状态 | 实体 | 含义 |
@@ -97,7 +98,7 @@ arcset:          defined ──> building ──> completed
 | frozen | dataset SQLite | `dataset mark-built` 后只读；append 不冻结 |
 | `planned` / `packed` | dataset shard | 仅有计划 / 已有物理文件和 SHA |
 | `open` / `full` / `ec_ready` / `stale` | stripe | 派生状态；`ec_state` 为 `none/pending/ready/stale` |
-| `defined` / `building` / `completed` | arcset | 生命周期状态；`build_phase` 由 stripe 派生 |
+| `building` / `completed` | arcset | 生命周期状态；`build_phase` 查询时由 stripe 派生，不落库 |
 | `ok` / `degraded` / `failed` | arcset health | 数据健康/恢复状态，与 status 正交 |
 
 完整模型、操作矩阵和 `completed` 语义见 [arcset-lifecycle.md](arcset-lifecycle.md)；四类对象与 `t_stripe` 见 [objects.md](objects.md)。
@@ -130,7 +131,7 @@ arcset:          defined ──> building ──> completed
 ## 9. 幂等性与一致性
 
 - dataset SQLite：`dataset import-shard` 按 `(dataset, seq)` 幂等 upsert。
-- PG：`t_stripe` 按 `(arcset, group_no, stripe_seq)` 幂等；`t_shard` 按 `(stripe, pos)` 和 `(dataset_ref, seq)` 幂等；`arcset import-shard` / `import-data` / `import-ec` 可按 checksum 重试。
+- PG：`t_stripe` 按 `(arcset, group_no, stripe_seq)` 幂等；`t_shard` 按 `(stripe, pos)` 和 `(dataset_ref, seq)` 幂等；`arcset import-data` / `import-recovered` / `import-parity` 可按 checksum 重试。
 - 控制面串行：同一 stripe 的 import/ec/validate/complete 由外部 router 串行调用；packfs 不内置 arcset 锁。
 - 数据面可并行：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 
