@@ -160,9 +160,6 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 	if req.PlanFile != "" && !filepath.IsAbs(req.PlanFile) {
 		return nil, fmt.Errorf("plan_file must be an absolute path")
 	}
-	if req.ShardMaxBytes <= 0 {
-		return nil, fmt.Errorf("shard_max_bytes must be positive")
-	}
 	if req.Format != "" {
 		if err := shard.ValidateFormat(req.Format); err != nil {
 			return nil, err
@@ -212,9 +209,11 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 		if a.ShardMaxBytes <= 0 {
 			return nil, fmt.Errorf("arcset.shard_max_bytes must be positive")
 		}
-		if req.ShardMaxBytes != a.ShardMaxBytes {
-			return nil, fmt.Errorf("shard_max_bytes must match arcset.shard_max_bytes")
-		}
+		// full_pipeline has one shard_max_bytes value: the arcset value is
+		// canonical and is mirrored to the dataset side.
+		req.ShardMaxBytes = a.ShardMaxBytes
+	} else if req.ShardMaxBytes <= 0 {
+		return nil, fmt.Errorf("shard_max_bytes must be positive")
 	}
 
 	steps := []string{

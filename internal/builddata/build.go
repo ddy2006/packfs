@@ -4,6 +4,7 @@ package builddata
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/shard"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,7 +46,7 @@ func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, erro
 		if opts.DatasetUID != "" && rel.UID != opts.DatasetUID {
 			continue
 		}
-		n, err := im.importDataset(ctx, rel, opts.DatasetSeq)
+		n, err := im.importDataset(ctx, rel, opts.DatasetSeq, false)
 		if err != nil {
 			return built, err
 		}
@@ -62,9 +64,9 @@ type Importer struct {
 	k, m            int
 	groupCount      int
 	stripesPerGroup int64
+	shardMaxBytes   int64
 	partitionWidth  int
 	seqWidth        int
-	capacity        int64
 	layout          string
 
 	relations  []arcset.RelationDatasetRow
@@ -100,11 +102,14 @@ func NewImporter(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Impo
 	}
 	stripesPerGroup := metaInt64(a.Metadata, "stripes_per_group")
 	if stripesPerGroup <= 0 {
-		return nil, fmt.Errorf("arcset %d has no stripes_per_group", a.ID)
+		return nil, fmt.Errorf("arcset %d metadata is missing stripes_per_group", a.ID)
 	}
-	capacity := metaInt64(a.Metadata, "partition_capacity")
-	if capacity <= 0 {
-		return nil, fmt.Errorf("partition_capacity is not set")
+	shardMaxBytes := metaInt64(a.Metadata, "shard_max_bytes")
+	if shardMaxBytes <= 0 {
+		return nil, fmt.Errorf("arcset %d metadata is missing shard_max_bytes", a.ID)
+	}
+	if capacity := metaInt64(a.Metadata, "partition_capacity"); capacity <= 0 {
+		return nil, fmt.Errorf("arcset %d metadata is missing partition_capacity", a.ID)
 	}
 	layout := metaString(a.Metadata, "layout")
 	if layout == "" {
@@ -127,8 +132,9 @@ func NewImporter(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Impo
 		store: store, a: a,
 		k: k, m: m,
 		groupCount: groupCount, stripesPerGroup: stripesPerGroup,
+		shardMaxBytes:  shardMaxBytes,
 		partitionWidth: partitionWidth, seqWidth: seqWidth,
-		capacity: capacity, layout: layout,
+		layout:     layout,
 		relations:  relations,
 		byUID:      make(map[string]arcset.RelationDatasetRow, len(relations)),
 		baseOrder:  make(map[string]int64, len(relations)),
@@ -138,7 +144,7 @@ func NewImporter(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Impo
 	for _, rel := range relations {
 		count := metaInt64(rel.Metadata, "shard_count")
 		if count <= 0 {
-			return nil, fmt.Errorf("dataset %s has no shard_count", rel.UID)
+			return nil, fmt.Errorf("dataset %s metadata is missing shard_count", rel.UID)
 		}
 		im.byUID[rel.UID] = rel
 		im.baseOrder[rel.UID] = base
@@ -156,6 +162,20 @@ func ImportShard(ctx context.Context, pool *pgxpool.Pool, arcsetID int64,
 		return 0, err
 	}
 	return im.ImportShard(ctx, datasetUID, datasetSeq)
+}
+
+// ImportDataset imports every packed DATA shard of one registered dataset.
+// It opens the dataset SQLite once, so callers importing many shards should
+// prefer it over repeated ImportShard calls.
+func (im *Importer) ImportDataset(ctx context.Context, datasetUID string) (int, error) {
+	if datasetUID == "" {
+		return 0, fmt.Errorf("dataset uid is required")
+	}
+	rel, ok := im.byUID[datasetUID]
+	if !ok {
+		return 0, fmt.Errorf("dataset %s is not registered in arcset %d", datasetUID, im.a.ID)
+	}
+	return im.importDataset(ctx, rel, nil, true)
 }
 
 // ImportShard imports one shard using the cached arcset metadata and dataset
@@ -193,7 +213,7 @@ func (im *Importer) ImportShard(ctx context.Context, datasetUID string, datasetS
 }
 
 func (im *Importer) importDataset(ctx context.Context, rel arcset.RelationDatasetRow,
-	onlySeq *int) (int, error) {
+	onlySeq *int, requireAll bool) (int, error) {
 	dsDB, ds, err := openDataset(ctx, rel)
 	if err != nil {
 		return 0, err
@@ -204,6 +224,10 @@ func (im *Importer) importDataset(ctx context.Context, rel arcset.RelationDatase
 	if err != nil {
 		return 0, fmt.Errorf("list dataset shards: %w", err)
 	}
+	if requireAll && int64(len(shards)) != im.shardCount[rel.UID] {
+		return 0, fmt.Errorf("dataset %s has %d shards, want %d",
+			rel.UID, len(shards), im.shardCount[rel.UID])
+	}
 	placed := 0
 	found := false
 	for _, sh := range shards {
@@ -212,7 +236,7 @@ func (im *Importer) importDataset(ctx context.Context, rel arcset.RelationDatase
 		}
 		found = true
 		if sh.State != "packed" {
-			if onlySeq != nil {
+			if requireAll || onlySeq != nil {
 				return placed, fmt.Errorf("dataset %s seq %d is %s, want packed",
 					rel.UID, sh.Seq, sh.State)
 			}
@@ -237,12 +261,17 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 		return 0, fmt.Errorf("dataset %s seq %d exceeds shard_count %d",
 			rel.UID, sh.Seq, im.shardCount[rel.UID])
 	}
+
+	shardRoot, _ := ds.Metadata["shard_root"].(string)
+	if shardRoot == "" {
+		shardRoot = ds.CurrentPath
+	}
 	existing, err := im.store.FindDataShard(ctx, int64(im.a.ID), rel.DatasetRef, sh.Seq)
 	if err != nil {
 		return 0, err
 	}
 	if existing != nil {
-		return 0, nil
+		return 0, im.ensureReplica(ctx, existing.ID, shardRoot, sh.FilePath)
 	}
 
 	group, stripe, pos, partition, err := im.position(rel, sh.Seq)
@@ -250,10 +279,6 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 		return 0, err
 	}
 
-	shardRoot, _ := ds.Metadata["shard_root"].(string)
-	if shardRoot == "" {
-		shardRoot = ds.CurrentPath
-	}
 	size := sh.FileSize
 	if size == 0 {
 		info, err := os.Stat(filepath.Join(shardRoot, sh.FilePath))
@@ -261,6 +286,10 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 			return 0, fmt.Errorf("stat shard %s: %w", sh.FilePath, err)
 		}
 		size = info.Size()
+	}
+	if size > im.shardMaxBytes {
+		return 0, fmt.Errorf("shard %s size %d exceeds shard_max_bytes %d",
+			sh.FilePath, size, im.shardMaxBytes)
 	}
 
 	st, err := im.store.FindStripe(ctx, int64(im.a.ID), group, stripe)
@@ -292,24 +321,10 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 			group, stripe, pos, target.Type)
 	}
 
+	// Capacity is guaranteed by logical slots: each partition holds at most
+	// stripes_per_group shards of one stripe position, and every shard is
+	// bounded by shard_max_bytes. No per-import SUM scan is needed.
 	invalidEC := st != nil && (st.ECCount > 0 || st.ECState == "ready" || st.ECState == "stale")
-	used, err := im.store.SumFileSizeByPartition(ctx, int64(im.a.ID), partition)
-	if err != nil {
-		return 0, err
-	}
-	if invalidEC {
-		// EC rows of this stripe will be removed; do not count them against the
-		// target partition when deciding whether the DATA shard fits.
-		for _, row := range stripeRows {
-			if row.Type == "EC" && row.Partition != nil && *row.Partition == partition {
-				used -= row.FileSize
-			}
-		}
-	}
-	if used+size > im.capacity {
-		return 0, fmt.Errorf("partition %d has %d bytes used, shard %s needs %d, capacity %d",
-			partition, used, sh.FilePath, size, im.capacity)
-	}
 	if invalidEC {
 		if err := im.store.DeleteECShards(ctx, int64(im.a.ID), group, stripe); err != nil {
 			return 0, err
@@ -334,11 +349,31 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 	row.FileSize = size
 	row.Type = "DATA"
 	row.SHA256 = stringPtr(sh.Checksum)
-	row.Metadata = map[string]any{"data_bytes": sh.FileSize}
-	if err := persistPlacedShard(ctx, im.store, im.a, row, shardRoot, sh.FilePath); err != nil {
+	row.Metadata = map[string]any{"data_bytes": size}
+	if err := persistPlacedShard(ctx, im.store, row, shardRoot, sh.FilePath); err != nil {
+		if isUniqueViolation(err) {
+			existing, findErr := im.store.FindDataShard(ctx, int64(im.a.ID), rel.DatasetRef, sh.Seq)
+			if findErr == nil && existing != nil {
+				return 0, im.ensureReplica(ctx, existing.ID, shardRoot, sh.FilePath)
+			}
+		}
 		return 0, err
 	}
 	return 1, nil
+}
+
+func (im *Importer) ensureReplica(ctx context.Context, shardID int64, root, relPath string) error {
+	replicas, err := im.store.ListShardReplicas(ctx, shardID)
+	if err != nil {
+		return err
+	}
+	if len(replicas) > 0 {
+		return nil
+	}
+	return im.store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
+		ShardID: shardID, Kind: "global", Root: root,
+		RelPath: relPath, State: "online", Priority: 0,
+	})
 }
 
 // position maps dataset_seq to the fixed logical slot derived from the sum of
@@ -355,15 +390,8 @@ func (im *Importer) position(rel arcset.RelationDatasetRow, seq int) (group, str
 	group = int(stripeGlobal / im.stripesPerGroup)
 	stripe = int(stripeGlobal % im.stripesPerGroup)
 	pos = int(globalOrder % int64(im.k))
-	partition = im.partition(group, pos, stripe)
+	partition = arcset.PartitionFor(im.layout, group, pos, stripe, im.k, im.m)
 	return group, stripe, pos, partition, nil
-}
-
-func (im *Importer) partition(group, pos, stripe int) int {
-	if im.layout == "raid5" {
-		return group*(im.k+im.m) + ((pos + stripe) % (im.k + im.m))
-	}
-	return group*(im.k+im.m) + pos
 }
 
 func openDataset(ctx context.Context, rel arcset.RelationDatasetRow) (*sql.DB, *dataset.Dataset, error) {
@@ -386,7 +414,7 @@ func openDataset(ctx context.Context, rel arcset.RelationDatasetRow) (*sql.DB, *
 	return dsDB, ds, nil
 }
 
-func persistPlacedShard(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
+func persistPlacedShard(ctx context.Context, store *arcset.PGStore,
 	row *arcset.ShardRow, shardRoot, shardFile string) error {
 	if row.ID == 0 {
 		if err := store.InsertShard(ctx, row); err != nil {
@@ -471,4 +499,9 @@ func derefInt64(p *int64) int64 {
 		return 0
 	}
 	return *p
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

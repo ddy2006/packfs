@@ -118,7 +118,6 @@ type Step struct {
   "shard_root": "/data/packfs/datasets/astro/shard",
   "format": "tar",
   "compress": "",
-  "shard_max_bytes": 10485760,
   "group_regex": "ch([0-9]+)",
   "group_index": 1,
   "group_size": 40,
@@ -248,7 +247,7 @@ HTTP 状态：
 注意：
 
 - CLI 命令为 `arcset import-parity`。WebUI 的两个内部步骤 `arcset.import_pad` / `arcset.import_ec` 都映射到同一个导入逻辑。
-- `full_pipeline` 要求 dataset 与 arcset 的 `shard_max_bytes` 都 > 0 且相等；`arcset.append` 也会再次校验，不一致时该步骤失败，不做自动覆盖。
+- `full_pipeline` 只使用一个 `shard_max_bytes` 输入：以 `arcset.shard_max_bytes` 为准，服务端派生 dataset 侧的值；顶层字段可省略。`dataset_pipeline` 仍必须提供顶层 `shard_max_bytes`。`arcset.append` 会再次校验 dataset 与 arcset 一致。
 - `m=0` 时跳过 `stripe.pad`、`arcset.import_pad`、`stripe.ec` 和 `arcset.import_ec`；这两个导入步骤都调用同一个 `arcset import-parity`。`stripe.validate` 仍按 stripe 校验 DATA。
 - `stripe.validate` 不置 `completed`；校验成功后由 `arcset.complete` 显式置 `completed`，再执行可选 export。
 - `completed` 只表示布局完整、可导出，不表示全量 SHA/EC 校验通过；UI 文案不要写“冻结”或“校验完成”。

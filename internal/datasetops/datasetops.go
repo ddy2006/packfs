@@ -350,6 +350,10 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 		return nil, fmt.Errorf("metadata contains no shard rows")
 	}
 
+	shardMaxBytes := metaInt64(ds.Metadata, "shard_max_bytes")
+	if shardMaxBytes <= 0 {
+		return nil, fmt.Errorf("dataset %s metadata is missing shard_max_bytes", ds.UID)
+	}
 	shardStore := shard.NewDatasetStore(dsDB)
 	result := &ImportResult{DatasetUID: ds.UID}
 	for _, rec := range shards {
@@ -358,6 +362,10 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 		}
 		if rec.Type != "" && rec.Type != "DATA" {
 			return nil, fmt.Errorf("dataset import-shard only accepts DATA shards, got %s", rec.Type)
+		}
+		if rec.FileSize > shardMaxBytes {
+			return nil, fmt.Errorf("shard dataset_seq=%d size %d exceeds shard_max_bytes %d",
+				rec.DatasetSeq, rec.FileSize, shardMaxBytes)
 		}
 		sh, err := shardStore.FindBySeq(ctx, ds.ID, rec.DatasetSeq)
 		if err != nil {

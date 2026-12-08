@@ -258,13 +258,9 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 		if err != nil {
 			return stepError(j, err)
 		}
-		imported := 0
-		for seq := 0; seq < shardCount; seq++ {
-			n, err := importer.ImportShard(ctx, datasetUID, seq)
-			if err != nil {
-				return stepError(j, err)
-			}
-			imported += n
+		imported, err := importer.ImportDataset(ctx, datasetUID)
+		if err != nil {
+			return stepError(j, err)
 		}
 		endStep(j, map[string]any{"imported": imported, "shards": shardCount})
 

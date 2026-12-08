@@ -117,7 +117,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 		"partition_capacity": opts.PartitionCapacity,
 		"shard_max_bytes":    opts.ShardMaxBytes,
 		"stripes_per_group":  stripesPerGroup,
-		"data_capacity":      int64(ecCfg.K) * int64(opts.Groups) * opts.PartitionCapacity,
+		"data_capacity":      int64(ecCfg.K) * int64(opts.Groups) * stripesPerGroup * opts.ShardMaxBytes,
 		"raw_capacity":       int64(ecCfg.Total()) * int64(opts.Groups) * opts.PartitionCapacity,
 		"create_time":        time.Now().Format(time.RFC3339),
 	}

@@ -312,7 +312,10 @@ func (s *Server) importArcsetDataShard(w http.ResponseWriter, r *http.Request) {
 		DatasetUID string `json:"dataset_uid"`
 		DatasetSeq *int   `json:"dataset_seq"`
 	}
-	_ = decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
 	if req.DatasetUID == "" || req.DatasetSeq == nil {
 		writeError(w, http.StatusBadRequest, "dataset_uid and dataset_seq are required")
 		return

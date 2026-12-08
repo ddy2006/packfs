@@ -206,7 +206,7 @@ arcset 查询在 dataset 查询基础上增加 `s.seq`，用 `(dataset_ref, seq)
 ### 5.3 shard 写入约束
 
 - `bin`：允许同一文件拆成多个 segment、跨多个 shard；`shard pack` 必须按源文件 `Offset` 读取，并把 `file_offset` 写入 `t_segment`。
-- `tar`：同一文件不拆分，一个文件整体进入一个 shard；超过 `shard_max_bytes` 时允许该 shard 超限并告警。
+- `tar`：同一文件不拆分，一个文件整体进入一个 shard；打包结果超过 `shard_max_bytes` 时 pack/import 直接拒绝。
 - `iso`：现有代码保留，不删除；不纳入新功能，FUSE 不支持挂载。
 - `shard pack` 对 tar/iso 的多 segment 定义直接报错。
 - 未实现压缩（如 `zstd_seekable`）在 `dataset create` / `shard pack` 入口直接报错。
@@ -393,7 +393,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 | C8 | fsck 只读，不修改状态 |
 | C9 | 不增加 host/pid；挂载只在本机可见 |
 | C10 | shard 缺失时 `Open` 返回 `ENOENT` |
-| D1 | tar/iso 单文件超过 `shard_max_bytes` 时整体入一个 shard 并告警 |
+| D1 | tar/iso 单文件超过 `shard_max_bytes` 时 pack/import 直接拒绝 |
 | D2 | dataset 和 arcset 都不写数据库挂载记录；`t_fs_mount` 废弃 |
 | D3 | dataset 挂载按 `shard_root` → `t_shard_replica` → PG 回退解析；全量 `shard unpack` 仍只用 `shard_root` |
 | D4 | `--dataset-db-dir` 仅在显式指定时覆盖 PG 的 `sqlite_path` |

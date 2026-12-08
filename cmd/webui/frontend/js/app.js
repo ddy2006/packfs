@@ -506,7 +506,7 @@
         { name: 'plan_file', label: 'Plan file', wide: true, placeholder: 'optional, absolute path to plan.tsv' },
         { name: 'format', label: 'Format', type: 'select', value: 'bin', options: [{ value: 'bin', label: 'bin' }, { value: 'tar', label: 'tar' }, { value: 'iso', label: 'iso' }] },
         { name: 'compress', label: 'Compress', type: 'select', value: '', options: [{ value: '', label: 'none' }, { value: 'zstd', label: 'zstd' }, { value: 'xz', label: 'xz' }, { value: 'segment:zstd', label: 'segment:zstd' }, { value: 'segment:xz', label: 'segment:xz' }] },
-        { name: 'shard_max_bytes', label: 'Shard max bytes', type: 'number', value: '1073741824', min: 1 },
+        { name: 'shard_max_bytes', label: 'Shard max bytes (dataset/arcset)', type: 'number', value: '1073741824', min: 1 },
         { name: 'group_regex', label: 'Group regex', placeholder: 'optional, e.g. ch([0-9]+)' },
         { name: 'group_index', label: 'Group index', type: 'number', value: '1', min: 0 },
         { name: 'group_size', label: 'Group size', type: 'number', value: '0', min: 0 },
@@ -521,7 +521,6 @@
         { name: 'arcset_groups', label: 'Arcset groups', type: 'number', value: '1', min: 1 },
         { name: 'arcset_layout', label: 'Arcset layout', type: 'select', value: 'raid3', options: [{ value: 'raid3', label: 'raid3' }, { value: 'raid5', label: 'raid5' }] },
         { name: 'arcset_partition_capacity', label: 'Partition capacity', value: '10GB', placeholder: 'e.g. 10GB' },
-        { name: 'arcset_shard_max_bytes', label: 'Arcset shard max bytes', type: 'number', value: '1073741824', min: 1 },
       ],
       onSubmit: async (v, close) => {
         const num = (s, fallback) => {
@@ -555,7 +554,7 @@
             groups: num(v.arcset_groups, 1),
             layout: v.arcset_layout,
             partition_capacity: v.arcset_partition_capacity.trim(),
-            shard_max_bytes: num(v.arcset_shard_max_bytes),
+            shard_max_bytes: num(v.shard_max_bytes),
           };
         }
         const res = await api('/api/jobs', { method: 'POST', body });

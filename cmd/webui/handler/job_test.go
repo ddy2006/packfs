@@ -222,6 +222,23 @@ func TestJobParamsPlanFile(t *testing.T) {
 	}
 }
 
+func TestFullPipelineDerivesShardMaxFromArcset(t *testing.T) {
+	root := t.TempDir()
+	req := &createJobRequest{
+		Type: "full_pipeline", RootDir: root,
+		Arcset: &createArcsetSpec{
+			Name: "arc", TargetRoot: root, EC: "4+2",
+			PartitionCapacity: "1GiB", ShardMaxBytes: 1 << 20,
+		},
+	}
+	if _, err := validateJobRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if req.ShardMaxBytes != 1<<20 {
+		t.Fatalf("derived shard_max_bytes=%d, want %d", req.ShardMaxBytes, 1<<20)
+	}
+}
+
 func TestFullPipelineStepsIncludeComplete(t *testing.T) {
 	root := t.TempDir()
 	for _, ec := range []string{"4", "4+2"} {

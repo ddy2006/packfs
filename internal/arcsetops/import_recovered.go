@@ -28,10 +28,18 @@ func ImportRecoveredData(ctx context.Context, pool *pgxpool.Pool, arcsetID int64
 	if err != nil {
 		return 0, fmt.Errorf("parse arcset ec: %w", err)
 	}
+	shardMaxBytes := metaInt64(a.Metadata, "shard_max_bytes")
+	if shardMaxBytes <= 0 {
+		return 0, fmt.Errorf("arcset metadata is missing shard_max_bytes")
+	}
 	imported := 0
 	for _, rec := range shards {
 		if rec.Type != "DATA" {
 			return imported, fmt.Errorf("recovered import expects DATA, got %s", rec.Type)
+		}
+		if rec.FileSize > shardMaxBytes {
+			return imported, fmt.Errorf("shard %s size %d exceeds shard_max_bytes %d",
+				rec.LogicalPath, rec.FileSize, shardMaxBytes)
 		}
 		ref, err := store.FindDatasetRefByUID(ctx, rec.DatasetUID)
 		if err != nil {

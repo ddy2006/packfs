@@ -4,12 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/arcsetops"
 	"github.com/ddy2006/packfs/internal/builddata"
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/ecbuild"
 	"github.com/ddy2006/packfs/internal/pgtest"
@@ -188,8 +190,102 @@ func TestImportShardOutOfOrder(t *testing.T) {
 	if n, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, 2); err != nil || n != 0 {
 		t.Fatalf("duplicate import: n=%d err=%v", n, err)
 	}
+	row, err := store.FindDataShard(ctx, id, appended.Relation.DatasetRef, 2)
+	if err != nil || row == nil {
+		t.Fatalf("find seq 2: %+v err=%v", row, err)
+	}
+	if err := store.DeleteShardReplicas(ctx, row.ID); err != nil {
+		t.Fatalf("delete replicas: %v", err)
+	}
+	if n, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, 2); err != nil || n != 0 {
+		t.Fatalf("idempotent import: n=%d err=%v", n, err)
+	}
+	replicas, err := store.ListShardReplicas(ctx, row.ID)
+	if err != nil || len(replicas) != 1 {
+		t.Fatalf("replicas after idempotent import: %+v err=%v", replicas, err)
+	}
 	if _, err := arcsetops.Complete(ctx, pool, id); err != nil {
 		t.Fatalf("complete: %v", err)
+	}
+}
+
+func TestImportDatasetRequiresPackedShards(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := os.WriteFile(filepath.Join(src, "f"+pad(i)+".dat"), make([]byte, 100), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds, err := datasetops.Create(ctx, datasetops.CreateOptions{
+		RootDir: src, Name: "planned-ds", DBDir: filepath.Join(tmp, "db"),
+		TargetRoot: filepath.Join(tmp, "shards"), Format: "bin", ShardMaxBytes: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "planned-arc", TargetRoot: filepath.Join(tmp, "arc"),
+		EC: "4", Groups: 1, PartitionCapacity: 1 << 30, ShardMaxBytes: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := int64(arc.Arcset.ID)
+	if _, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: ds.SQLitePath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	im, err := builddata.NewImporter(ctx, pool, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := im.ImportDataset(ctx, ds.Dataset.UID); err == nil ||
+		!strings.Contains(err.Error(), "want packed") {
+		t.Fatalf("planned dataset import err=%v", err)
+	}
+}
+
+func TestImportShardRejectsOversize(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	tmp := t.TempDir()
+	ds := newBuildDataset(t, tmp, "oversize-ds", 2, 100)
+
+	if err := os.Chmod(ds.SQLitePath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	dsDB, err := db.OpenDatasetSQLite(ds.SQLitePath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dsDB.Exec(`UPDATE t_shard SET file_size = 101 WHERE seq = 0`); err != nil {
+		t.Fatal(err)
+	}
+	dsDB.Close()
+
+	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "oversize-arc", TargetRoot: filepath.Join(tmp, "arc"),
+		EC: "4", Groups: 1, PartitionCapacity: 1 << 30, ShardMaxBytes: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := int64(arc.Arcset.ID)
+	if _, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: ds.SQLitePath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, 0); err == nil ||
+		!strings.Contains(err.Error(), "exceeds shard_max_bytes") {
+		t.Fatalf("oversize import err=%v", err)
 	}
 }
 

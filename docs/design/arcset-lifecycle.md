@@ -28,9 +28,9 @@ packfs arcset create --name=arc2 --target-root=/data/arcsets/arc2 \
 - `shard-max-bytes`：必填且 > 0；同一 arcset 下所有 dataset 的 `shard_max_bytes` 必须与 arcset 一致。`arcset append` 校验该值。
 - `stripes_per_group = floor(partition_capacity / shard_max_bytes)`：`arcset create` 自动推导并写入 `t_arcset.metadata`，后续 placement 只读该参数；结果必须 ≥ 1。允许人工调整 metadata，但已有 DATA shard 后修改会改变逻辑映射，必须重建 arcset。
 - 容量：
-  - 可用数据容量（规划值） = `k × group_count × partition_capacity`
+  - 逻辑数据容量（`data_capacity`） = `k × group_count × stripes_per_group × shard_max_bytes`
   - 逻辑 DATA 槽位 = `k × group_count × stripes_per_group`
-  - 原始容量 = `(k+m) × group_count × partition_capacity`；`m=0` 时两者相等。
+  - 物理规划容量（`raw_capacity`） = `(k+m) × group_count × partition_capacity`
 - 每个 partition 维护：
   - `partition_capacity`：总容量；
   - `used_capacity`：已写入 shard 的实际大小（压缩后）；
@@ -44,7 +44,7 @@ packfs arcset create --name=arc2 --target-root=/data/arcsets/arc2 \
 
 默认使用标准序号名（如 `0000.tar`、`0001.tar`），不带分区前缀；应用可通过 `dataset create --plan-file` 提供自定义 shard 名。arcset 阶段只增加 partition 目录和文件名前缀。
 
-dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` / `iso`。bin 支持大文件跨 shard；tar/iso 不拆分文件，单文件超过 `shard_max_bytes` 时整体入一个 shard 并告警。`iso` 现有代码保留，但不纳入 FUSE 新功能。
+dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` / `iso`。bin 支持大文件跨 shard；tar/iso 不拆分文件，单文件或打包结果超过 `shard_max_bytes` 时 pack/import 直接失败，需要调大参数或改用 bin。`iso` 现有代码保留，但不纳入 FUSE 新功能。
 
 ### arcset 阶段（partition 目录 + seq 前缀）
 
@@ -174,11 +174,11 @@ raid5: group_no * (k+m) + ((pos + stripe_seq) % (k+m))
 
 1. 条带按 `(arcset, group_no, stripe_seq)` 幂等创建/复用；不使用“最早未满条带”动态扫描。
 2. `m>0` 时，缺失的 DATA 位置可用 PAD（0 字节）补齐；`m=0` 时不补 PAD，最后一条带可不足 k，后续 dataset 继续填充。
-3. 每个 shard 导入前检查目标 partition 的实际使用量：`used_capacity + shard.file_size <= partition_capacity`；不足直接报错，不换组。
-4. `used_capacity` 按 `SUM(t_shard.file_size)` 计算，DATA 与 EC 计入，PAD 为 0。
+3. 每个 shard 导入前检查实际文件大小：`file_size <= shard_max_bytes`；超限直接报错，不换组。
+4. 不再按 partition 执行 `SUM(t_shard.file_size)`；容量由逻辑槽位保证：每个 stripe 在每个 partition 最多一个 shard，一个 partition 最多 `stripes_per_group` 个 shard，且每个 shard ≤ `shard_max_bytes`，因此总用量 ≤ `stripes_per_group × shard_max_bytes ≤ partition_capacity`。
 5. 每个 stripe 在每个 partition 最多一个 shard；一个 partition 可容纳多个条带的 shard。
 6. 条带 `padded_size` = 该条带最大 DATA shard 大小；EC shard 大小 = `padded_size`，较小的 DATA 在 EC 计算时补零。
-7. `shard_max_bytes` 是推导 `stripes_per_group` 的上界；实际压缩后大小仍以导入时容量检查为准。
+7. `shard_max_bytes` 同时是 DATA/EC/PAD 的实际大小上界；压缩后大小超过该值同样拒绝。
 
 ### 5.3 PAD 替换与条带重算（仅 m>0）
 
@@ -193,7 +193,7 @@ raid5: group_no * (k+m) + ((pos + stripe_seq) % (k+m))
 不新增 `t_partition` 表：
 
 - `partition_capacity`、`shard_max_bytes`、`stripes_per_group` 存在 arcset metadata；
-- `used_capacity` 由 `SUM(t_shard.file_size) JOIN t_stripe ON t_stripe.id=t_shard.stripe WHERE t_stripe.arcset=? AND t_shard.partition=?` 计算。
+- `used_capacity` 仅用于 show/export 展示，由 `SUM(t_shard.file_size) JOIN t_stripe ON t_stripe.id=t_shard.stripe WHERE t_stripe.arcset=? AND t_shard.partition=?` 计算；import 路径不再执行该查询。
 - `available_capacity = partition_capacity - used_capacity`；
 - `partition_count = group_count × (k+m)`，由 `group_count` 推导。
 
@@ -315,7 +315,7 @@ failed ──外部补齐 shard──> degraded
 1. **append dataset**
    - 允许 dataset SQLite `status=building` 或 `built`；在 PG 注册 `t_dataset_ref` 与 `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
    - append 不构建 shard、不冻结 SQLite；冻结由 `dataset mark-built` 完成。
-   - append 校验 dataset 的 `shard_max_bytes` 与 arcset 一致且 > 0；容量在 `arcset import-data-shard` 时按实际 shard 大小检查。
+   - append 校验 dataset 的 `shard_max_bytes` 与 arcset 一致且 > 0；`arcset import-data-shard` 校验实际 shard 大小不超过该值。
    - 不因其他 stripe 正在 EC 而阻塞；替换目标 PAD 时，由 `import-data-shard` 把受影响 stripe 置为 `stale`（已有/曾有 EC）；从未有 EC 则保持 `pending`。
    - 若 arcset 为 `status=completed`，追加新 dataset 时回到 `building`。
 2. **import data**

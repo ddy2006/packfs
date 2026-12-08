@@ -4,11 +4,42 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/shardmeta"
 )
+
+func TestImportShardRejectsOversize(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.dat"), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+		RootDir: src, Name: "oversize", DBDir: filepath.Join(tmp, "db"),
+		TargetRoot: filepath.Join(tmp, "shards"), Format: "bin", ShardMaxBytes: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaDir := filepath.Join(tmp, "meta")
+	if err := shardmeta.WriteDataset(metaDir, shardmeta.ShardRecord{
+		DatasetUID: res.Dataset.UID, DatasetSeq: 0, Type: "DATA",
+		LogicalPath: "0000.bin", FileSize: 11,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = datasetops.ImportShard(context.Background(), res.SQLitePath, metaDir)
+	if err == nil || !strings.Contains(err.Error(), "exceeds shard_max_bytes") {
+		t.Fatalf("import oversize err=%v", err)
+	}
+}
 
 func TestCreateBuildScanMarkBuilt(t *testing.T) {
 	tmp := t.TempDir()

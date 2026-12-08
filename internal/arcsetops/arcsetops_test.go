@@ -12,6 +12,34 @@ import (
 	"github.com/ddy2006/packfs/internal/pgtest"
 )
 
+func TestCreateLogicalDataCapacity(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	res, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "logical-cap", TargetRoot: "/tmp/logical-cap",
+		EC: "4", Groups: 1, PartitionCapacity: 1000, ShardMaxBytes: 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StripesPerGroup != 3 {
+		t.Fatalf("stripes_per_group=%d, want 3", res.StripesPerGroup)
+	}
+	if got := metaInt(res.Arcset.Metadata, "data_capacity"); got != 3600 {
+		t.Fatalf("data_capacity=%d, want 3600", got)
+	}
+	if got := metaInt(res.Arcset.Metadata, "raw_capacity"); got != 4000 {
+		t.Fatalf("raw_capacity=%d, want 4000", got)
+	}
+	exp, err := arcsetops.Expand(ctx, pool, int64(res.Arcset.ID), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.DataCapacity != 7200 || exp.RawCapacity != 8000 {
+		t.Fatalf("expand capacity: %+v", exp)
+	}
+}
+
 func TestCreateAndExpand(t *testing.T) {
 	pool := pgtest.Open(t)
 	ctx := context.Background()

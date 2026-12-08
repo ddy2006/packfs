@@ -275,21 +275,6 @@ func (s *PGStore) FindShardByPlacement(ctx context.Context, arcsetID int64, part
 		arcsetID, partition, stripeSeq, pos))
 }
 
-// SumFileSizeByPartition returns the bytes already recorded in one partition
-// across all shard types.
-func (s *PGStore) SumFileSizeByPartition(ctx context.Context, arcsetID int64, partition int) (int64, error) {
-	var used int64
-	err := s.Pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(sh.file_size),0)
-		 FROM t_shard sh JOIN t_stripe st ON st.id = sh.stripe
-		 WHERE st.arcset = $1 AND sh.partition = $2`,
-		arcsetID, partition).Scan(&used)
-	if err != nil {
-		return 0, fmt.Errorf("sum partition %d usage: %w", partition, err)
-	}
-	return used, nil
-}
-
 func (s *PGStore) SetHealth(ctx context.Context, arcsetID int64, health string) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE t_arcset SET health=$2, last_check=now() WHERE id=$1`,
 		arcsetID, health)

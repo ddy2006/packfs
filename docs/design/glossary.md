@@ -5,12 +5,12 @@
 | 术语 | 定义 | 下游对应 |
 |------|------|----------|
 | **arcset** | 归档集，包含 `group_count` 个分区组；`group_count` 可显式扩容；只直接引用 stripe | 一个 arcset 对应多组 k+m 盘介质 |
-| **partition group（分区组）** | k+m 个 partition 组成的一组，构成一个完整的 EC 空间；可用数据容量 = `k × partition_capacity` | 一组 k+m 盘磁带 |
+| **partition group（分区组）** | k+m 个 partition 组成的一组，构成一个完整的 EC 空间；逻辑数据容量 = `k × stripes_per_group × shard_max_bytes` | 一组 k+m 盘磁带 |
 | **group_no** | 分区组序号，0-based；`group_no = 0..group_count-1` | — |
 | **partition（分区）** | 一份逻辑介质，每个条带在其中放一个 shard；目录位数由 `partition_width` 决定，默认 2 位，最大 3 位；容量 = `partition_capacity` | 一盘磁带/一份介质 |
 | **partition_count** | 分区总数 = `group_count × (k+m)` | 介质总数 |
 | **stripe（条带）** | 分区组内同一行的 k+m 个位置：k 个 DATA + m 个 EC；PAD 用于补齐缺失的数据位置。`m=0` 时只有 k 个 DATA，最后一条带可不足 k。PG 一等对象 `t_stripe`，拥有该条带的全部 shard | 同一行分布在 k+m 盘上的 shard |
-| **无 EC（m=0）** | arcset 不启用纠删码：`--ec=k`；无 EC/PAD，`raw_capacity = data_capacity`，`validate` 只做数据校验 | 纯数据分区组 |
+| **无 EC（m=0）** | arcset 不启用纠删码：`--ec=k`；无 EC/PAD，`validate` 只做数据校验 | 纯数据分区组 |
 | **PAD 替换 / 条带重算** | 目标逻辑槽位已有 PAD 时替换为 DATA，并对该条带整体重新计算 EC | — |
 | **position / pos** | 条带内位置：0..k-1 为数据位置，k..k+m-1 为校验位置 | — |
 | **seq** | 分区组内的条带序号，0-based；按 `seq_width` 固定宽度零填充，默认 3 位；超范围报错 | — |
@@ -42,8 +42,8 @@
 | **used_capacity** | partition 已写入 shard 的实际大小（压缩后），由 `SUM(t_shard.file_size)` join `t_stripe` 计算 | — |
 | **available_capacity** | partition 剩余容量 = `partition_capacity - used_capacity`；随压缩后 shard 大小变化 | — |
 | **EC chunk** | 流式 EC 的固定分块大小，默认 8MiB；内存约 `(k+m) × chunk` | — |
-| **data_capacity** | 可用数据容量（规划值） = `k × group_count × partition_capacity` | — |
-| **raw_capacity** | 原始容量（规划值） = `(k+m) × group_count × partition_capacity`；`m=0` 时等于 `data_capacity` | — |
+| **data_capacity** | 逻辑数据容量 = `k × group_count × stripes_per_group × shard_max_bytes` | — |
+| **raw_capacity** | 物理规划容量 = `(k+m) × group_count × partition_capacity` | — |
 | **expand（扩容）** | 增加 `group_count`，追加 partition，扩大 arcset 容量；不改变已有 shard | 增加一组 k+m 盘介质 |
 | **prefix** | partition 目录（默认 2 位）+ 文件名 seq 前缀：`00/000D-...` / `00/001E.<ext>` / `00/002P.<ext>` | — |
 | **status** | arcset 生命周期：`building` / `completed`；不再有 `defined` | — |

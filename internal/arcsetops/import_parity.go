@@ -31,6 +31,10 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 	if cfg.M == 0 {
 		return 0, fmt.Errorf("arcset has no parity (m=0)")
 	}
+	shardMaxBytes := metaInt64(a.Metadata, "shard_max_bytes")
+	if shardMaxBytes <= 0 {
+		return 0, fmt.Errorf("arcset metadata is missing shard_max_bytes")
+	}
 	existing, err := store.ListShards(ctx, arcsetID)
 	if err != nil {
 		return 0, err
@@ -52,6 +56,10 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 		}
 		if s.Type != "EC" && s.Type != "PAD" {
 			return 0, fmt.Errorf("arcset import-parity only accepts EC/PAD, got %s", s.Type)
+		}
+		if s.FileSize > shardMaxBytes {
+			return 0, fmt.Errorf("shard %s size %d exceeds shard_max_bytes %d",
+				s.LogicalPath, s.FileSize, shardMaxBytes)
 		}
 		key := stripeKey{s.GroupNo, s.StripeSeq}
 		groups[key] = append(groups[key], s)

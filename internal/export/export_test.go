@@ -68,9 +68,11 @@ func TestExportIncludesDatasetSeqAndLogicalOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest struct {
-		Arcset struct {
+		ManifestVersion int `json:"manifest_version"`
+		Arcset          struct {
 			StripesPerGroup int   `json:"stripes_per_group"`
 			ShardMaxBytes   int64 `json:"shard_max_bytes"`
+			DataCapacity    int64 `json:"data_capacity"`
 		} `json:"arcset"`
 		Datasets []struct {
 			ShardCount int `json:"shard_count"`
@@ -83,8 +85,15 @@ func TestExportIncludesDatasetSeqAndLogicalOrder(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
+	if manifest.ManifestVersion != 2 {
+		t.Fatalf("manifest_version=%d, want 2", manifest.ManifestVersion)
+	}
 	if manifest.Arcset.StripesPerGroup <= 0 || manifest.Arcset.ShardMaxBytes != 100 {
 		t.Fatalf("arcset manifest: %+v", manifest.Arcset)
+	}
+	wantDataCapacity := 4 * int64(manifest.Arcset.StripesPerGroup) * manifest.Arcset.ShardMaxBytes
+	if manifest.Arcset.DataCapacity != wantDataCapacity {
+		t.Fatalf("data_capacity=%d, want %d", manifest.Arcset.DataCapacity, wantDataCapacity)
 	}
 	if len(manifest.Datasets) != 1 || manifest.Datasets[0].ShardCount != 4 {
 		t.Fatalf("datasets: %+v", manifest.Datasets)

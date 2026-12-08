@@ -83,7 +83,7 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 
 ```json
 {
-  "manifest_version": 1,
+  "manifest_version": 2,
   "arcset": {
     "name": "...",
     "ec": {"k": 8, "m": 4},
@@ -134,11 +134,12 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 }
 ```
 
+- **v1 → v2**：v2 删除 `datasets[].shard_sort_regex` / `shard_sort_index`，新增 `shards[].dataset_seq`、`arcset.stripes_per_group`、`arcset.shard_max_bytes`。下游必须按 `dataset_seq` 还原 dataset 内顺序，不能依赖文件名或列表顺序；旧的 `shard_sort_*` 字段不再提供。
 - 数据 shard 保留 `name`、`dataset_uid`、`dataset_key`、`dataset_seq`；`original_name` 不再单独持久化，需要原名时从 `name` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
 - 示例中的 `sqlite_path` 是固定目录目标；当前 `dataset create --dataset-db` 仍可指定任意路径。
 - `dataset_seq` 是 dataset 内逻辑顺序；DATA shard 在 manifest 中按 dataset 顺序和 `dataset_seq` 排列，不使用文件名或列表顺序推断。
 - EC/PAD 的 `seq` 是条带序号；EC/PAD 没有 `dataset_seq`。
-- `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 等于 `data_capacity`，`parity_degraded` 恒为 false。
+- `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 是物理规划，`data_capacity` 是逻辑容量，二者可能不同；`parity_degraded` 恒为 false。
 - `partitions` 记录每个分区的 `partition_capacity` / `used_capacity` / `available_capacity`；`used_capacity` 按已写入 shard 的实际压缩后大小累计，PAD 不计入。
 - `parity_degraded=true` 表示存在 EC 未就绪的 stripe（`ec_state=pending/stale`）；它是派生字段，不是独立持久状态。
 - recover 不改变 checksum；manifest 中的 `sha256` 始终是构建时的值。
@@ -148,8 +149,8 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 
 ## 6. 容量与分区
 
-- arcset 定义 `group_count` 与 `partition_capacity`；可用数据容量规划值 = `k × group_count × partition_capacity`。
-- 实际可用容量按每个 partition 的 `available_capacity` 计算；压缩后 shard 大小不同，容量会变化。
+- arcset 定义 `group_count`、`partition_capacity`、`stripes_per_group` 与 `shard_max_bytes`；`data_capacity = k × group_count × stripes_per_group × shard_max_bytes`，`raw_capacity = (k+m) × group_count × partition_capacity`。
+- 每个 DATA/EC/PAD shard 的实际文件大小必须 ≤ `shard_max_bytes`；超过上限的 shard 在 pack 或 import 阶段直接拒绝。实际可用容量仍按每个 partition 的 `available_capacity` 计算。
 - `partition_count = group_count × (k+m)`，partition 全局连续编号；`m=0` 时为 `group_count × k`。
 - 填充顺序由逻辑序号决定：`global_order = 前面 dataset 的 shard_count + dataset_seq`，再映射为 `group_no` / `stripe_seq` / `pos`；导入顺序不影响位置。
 - 逻辑槽位允许暂时空洞；目标槽位已有 PAD 时替换 PAD，并重算受影响 stripe 的 EC；下游不应在 `completed` 前导入。

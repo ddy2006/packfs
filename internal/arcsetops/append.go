@@ -83,11 +83,11 @@ func inheritConfig(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
 	}
 	arcMax := metaInt64(a.Metadata, "shard_max_bytes")
 	if arcMax <= 0 {
-		return fmt.Errorf("arcset shard_max_bytes is not set")
+		return fmt.Errorf("arcset metadata is missing shard_max_bytes")
 	}
 	dsMax := metaInt64(ds.Metadata, "shard_max_bytes")
 	if dsMax <= 0 {
-		return fmt.Errorf("dataset shard_max_bytes is not set")
+		return fmt.Errorf("dataset %s metadata is missing shard_max_bytes", ds.UID)
 	}
 	if arcMax != dsMax {
 		return fmt.Errorf("dataset config mismatch: shard_max_bytes arcset=%d dataset=%d",

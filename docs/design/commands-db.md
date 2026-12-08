@@ -361,8 +361,9 @@ packfs arcset import-data-shard --id=ID --dataset-uid=UID --dataset-seq=N
 - 支持乱序导入（如 0、1、3、2）；`global_order = 前面 dataset 的 shard_count 之和 + dataset_seq`，与导入顺序无关。
 - 按 `global_order` 计算 `group_no` / `stripe_seq` / `pos` / `partition`；`t_stripe` 不存在时创建。
 - 允许逻辑槽位暂时空洞；目标槽位已有 PAD 时替换该 PAD 行；若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 行并置 `stale`；若从未有 EC，保持 `pending`。
+- 拒绝 `file_size > shard_max_bytes` 的 shard；容量由逻辑槽位和该上界保证，不再逐 shard 汇总 partition 用量。
 - 创建/复用 stripe；m>0 首次写入 `ec_state=pending`，m=0 为 `none`。
-- 写 PG `t_shard(DATA)` + `t_shard_replica`；幂等。
+- 写 PG `t_shard(DATA)` + `t_shard_replica`；幂等；已有 DATA 行但副本缺失时补 `t_shard_replica`。
 - 不移动文件；不生成 EC；要求 arcset 为 `building`。恢复已有 DATA 用 `import-recovered`。
 - 所有 shard 是否齐由 `arcset complete` 检查；外部调度器可任意顺序循环调用本命令补漏。
 
@@ -493,7 +494,7 @@ arcset metadata：
 | `partition_capacity` | 单分区容量 |
 | `shard_max_bytes` | 创建时必填；所有关联 dataset 必须一致 |
 | `stripes_per_group` | `floor(partition_capacity / shard_max_bytes)`，创建时写入，placement 只读该值 |
-| `data_capacity` / `raw_capacity` | 规划容量 |
+| `data_capacity` / `raw_capacity` | `data_capacity = k × group_count × stripes_per_group × shard_max_bytes`（逻辑容量）；`raw_capacity = (k+m) × group_count × partition_capacity`（物理规划） |
 | `format` / `compress` | 首次 append 继承 |
 | `shard_count` / `total_bytes` | 统计 |
 

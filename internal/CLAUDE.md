@@ -19,7 +19,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | `arcsetops` | PG + dataset SQLite | CLI/API 共享的 create、append、complete、expand |
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
 | `shardio` | 文件 | bin 打包双路径、分块 I/O、buffer 复用、写时 SHA、原子发布 |
-| `builddata` | dataset SQLite + PG | 排序 shard、placement、PAD 复用；目标为只写元数据，不移动文件 |
+| `builddata` | dataset SQLite + PG | 按 `dataset_seq` 计算 logical placement；目标槽位为 PAD 时替换并失效 EC；只写元数据，不移动文件 |
 | `recoverec` | PG + 文件 | 流式恢复；`RunStripe` 按 stripe 恢复全部坏 DATA |
 | `validate` | PG + 文件 | stripe 级 DATA SHA；不读 EC、不做 RS；不写 health/status（见 `docs/design/validate.md`） |
 | `stripeops` | PG | `stripe list/show` 只读查询与派生状态 |

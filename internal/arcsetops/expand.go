@@ -60,6 +60,14 @@ func Expand(ctx context.Context, pool *pgxpool.Pool, id int64, addGroups int) (*
 	if partitionCapacity <= 0 {
 		return nil, fmt.Errorf("arcset metadata missing partition_capacity")
 	}
+	stripesPerGroup := metaInt64(meta, "stripes_per_group")
+	if stripesPerGroup <= 0 {
+		return nil, fmt.Errorf("arcset metadata is missing stripes_per_group")
+	}
+	shardMaxBytes := metaInt64(meta, "shard_max_bytes")
+	if shardMaxBytes <= 0 {
+		return nil, fmt.Errorf("arcset metadata is missing shard_max_bytes")
+	}
 
 	newGroups := groupCount + addGroups
 	partitionCount := newGroups * ecCfg.Total()
@@ -68,11 +76,13 @@ func Expand(ctx context.Context, pool *pgxpool.Pool, id int64, addGroups int) (*
 		return nil, fmt.Errorf("partition_count %d exceeds partition width %d (max %d)",
 			partitionCount, partitionWidth, maxPartitions)
 	}
-	if partitionCapacity > math.MaxInt64/int64(ecCfg.K)/int64(newGroups) ||
-		partitionCapacity > math.MaxInt64/int64(ecCfg.Total())/int64(newGroups) {
+	if partitionCapacity > math.MaxInt64/int64(ecCfg.Total())/int64(newGroups) {
 		return nil, fmt.Errorf("capacity overflow for partition_capacity=%d", partitionCapacity)
 	}
-	dataCapacity := int64(ecCfg.K) * int64(newGroups) * partitionCapacity
+	if stripesPerGroup > math.MaxInt64/shardMaxBytes/int64(ecCfg.K)/int64(newGroups) {
+		return nil, fmt.Errorf("capacity overflow for shard_max_bytes=%d", shardMaxBytes)
+	}
+	dataCapacity := int64(ecCfg.K) * int64(newGroups) * stripesPerGroup * shardMaxBytes
 	rawCapacity := int64(ecCfg.Total()) * int64(newGroups) * partitionCapacity
 
 	meta["group_count"] = newGroups

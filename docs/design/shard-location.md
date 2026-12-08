@@ -65,7 +65,7 @@ $STORE_ROOT/
 
 `partition` 是 arcset 内的物理分区编号，dataset 层没有 partition。
 
-布局参数来自 arcset metadata（定义见 [arcset-lifecycle.md](arcset-lifecycle.md) §1）：`ec` / `layout` / `group_count` / `partition_capacity` / `shard_max_bytes` / `stripes_per_group` / `partition_width` / `seq_width`。`stripes_per_group` 决定每个 group 的条带数；可用数据容量 = `k × group_count × partition_capacity`；`m=0` 时 `raw_capacity = data_capacity`。
+布局参数来自 arcset metadata（定义见 [arcset-lifecycle.md](arcset-lifecycle.md) §1）：`ec` / `layout` / `group_count` / `partition_capacity` / `shard_max_bytes` / `stripes_per_group` / `partition_width` / `seq_width`。`stripes_per_group` 决定每个 group 的条带数；逻辑数据容量 = `k × group_count × stripes_per_group × shard_max_bytes`；物理规划容量 = `(k+m) × group_count × partition_capacity`。
 
 ```text
 partition = group_no × (k + m) + pos                      # raid3，默认

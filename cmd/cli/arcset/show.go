@@ -57,7 +57,7 @@ func showCmd() *cobra.Command {
 			dataCapacity := metaInt64(a.Metadata, "data_capacity")
 			rawCapacity := metaInt64(a.Metadata, "raw_capacity")
 			if dataCapacity == 0 {
-				dataCapacity = int64(ecCfg.K) * int64(groups) * partitionCapacity
+				dataCapacity = int64(ecCfg.K) * int64(groups) * stripesPerGroup * shardMaxBytes
 			}
 			if rawCapacity == 0 {
 				rawCapacity = int64(ecCfg.Total()) * int64(groups) * partitionCapacity

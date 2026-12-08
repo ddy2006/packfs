@@ -90,7 +90,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 说明：
 
 - PG 不保存 `t_file` / `t_segment`。
-- `t_arcset.metadata` 记录 `create_time`、`ec`、`group_count`、`layout`、`partition_width`、`seq_width`、`partition_capacity`、`shard_max_bytes`、`stripes_per_group`、`data_capacity` / `raw_capacity`、`total_bytes` / `shard_count` / `sum_bytes` / `net_bytes`。`stripes_per_group = floor(partition_capacity / shard_max_bytes)`，创建时写入，placement 只读该值。
+- `t_arcset.metadata` 记录 `create_time`、`ec`、`group_count`、`layout`、`partition_width`、`seq_width`、`partition_capacity`、`shard_max_bytes`、`stripes_per_group`、`data_capacity` / `raw_capacity`、`total_bytes` / `shard_count` / `sum_bytes` / `net_bytes`。`stripes_per_group = floor(partition_capacity / shard_max_bytes)`，创建时写入，placement 只读该值；`data_capacity = k × group_count × stripes_per_group × shard_max_bytes`（逻辑容量），`raw_capacity = (k+m) × group_count × partition_capacity`（物理规划）。
 - `t_shard.metadata` 记录 `padded_size`、`original_size`、`data_bytes`；DATA 的 `original_size` / `padded_size` 供 EC 编码、恢复和 PAD 使用。
 - DATA shard 的 `file_size` / `sha256` 是从 dataset SQLite 复制的快照，供 manifest、容量汇总和下游校验。
 - `missing` / `corrupt` 由 `shard verify` / `stripe validate` 的逐 shard 结果表达；arcset `health` 的更新由外部编排处理。

@@ -88,7 +88,7 @@ func Pad(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error)
 		if positions[pos] != nil {
 			continue
 		}
-		part := partition(m.layout, opts.Group, pos, opts.Stripe, m.k, m.m)
+		part := arcset.PartitionFor(m.layout, opts.Group, pos, opts.Stripe, m.k, m.m)
 		logical := filepath.Join(fmt.Sprintf("%0*d", m.partitionWidth, part),
 			fmt.Sprintf("%0*dP%s", m.seqWidth, opts.Stripe, shardExt(m.format, m.compress)))
 		path := filepath.Join(outputRoot, logical)
@@ -219,7 +219,7 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 	ecPaths := make([]string, m.m)
 	for i := 0; i < m.m; i++ {
 		pos := m.k + i
-		part := partition(m.layout, group, pos, stripe, m.k, m.m)
+		part := arcset.PartitionFor(m.layout, group, pos, stripe, m.k, m.m)
 		logical := filepath.Join(fmt.Sprintf("%0*d", m.partitionWidth, part),
 			fmt.Sprintf("%0*dE%s", m.seqWidth, stripe, shardExt(m.format, m.compress)))
 		ecPaths[i] = filepath.Join(outputRoot, logical)
@@ -323,13 +323,6 @@ func parseMeta(m map[string]any) (meta, error) {
 		return meta{}, fmt.Errorf("invalid k in ec metadata")
 	}
 	return out, nil
-}
-
-func partition(layout string, group, pos, stripe, k, m int) int {
-	if layout == "raid5" {
-		return group*(k+m) + ((pos + stripe) % (k + m))
-	}
-	return group*(k+m) + pos
 }
 
 func shardExt(format, compress string) string {

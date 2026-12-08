@@ -135,7 +135,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 	}
 
 	manifest := manifest{
-		ManifestVersion: 1,
+		ManifestVersion: 2,
 		Arcset: arcsetManifest{
 			Name:            a.Name,
 			EC:              ecManifest{K: meta.k, M: meta.m},
@@ -146,8 +146,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 			PartitionCap:    meta.capacity,
 			StripesPerGroup: meta.stripesPerGroup,
 			ShardMaxBytes:   meta.shardMaxBytes,
-			DataCapacity:    int64(meta.k) * int64(meta.groups) * meta.capacity,
-			RawCapacity:     int64(meta.k+meta.m) * int64(meta.groups) * meta.capacity,
+			DataCapacity:    metaInt64(a.Metadata, "data_capacity"),
+			RawCapacity:     metaInt64(a.Metadata, "raw_capacity"),
 			ShardCount:      len(shards),
 			Status:          a.Status,
 			Health:          a.Health,
