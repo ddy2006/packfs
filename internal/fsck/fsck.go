@@ -231,7 +231,7 @@ func CheckDataset(ctx context.Context, sqlitePath string, opts Options) (*Report
 // CheckArcset checks PG placement and all shard files.
 func CheckArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, opts Options) (*Report, error) {
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}

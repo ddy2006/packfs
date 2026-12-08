@@ -20,7 +20,7 @@ func ImportRecoveredData(ctx context.Context, pool *pgxpool.Pool, arcsetID int64
 		return 0, fmt.Errorf("metadata contains no recovered DATA rows")
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
 		return 0, fmt.Errorf("find arcset: %w", err)
 	}

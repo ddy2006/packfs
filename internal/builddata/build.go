@@ -1,13 +1,12 @@
-// Package builddata places sorted dataset DATA shards into arcset partitions.
+// Package builddata places dataset DATA shards into arcset logical slots.
 package builddata
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -25,82 +24,228 @@ type Options struct {
 	DatasetSeq *int // optional: only import one dataset-local shard
 }
 
-// BuildData records sorted DATA shard placement in the target arcset without moving files.
+// BuildData records DATA shard placement for every packed shard in the
+// selected datasets. It is used by tests and batch callers; the CLI/API use
+// ImportShard for one shard at a time.
 func BuildData(ctx context.Context, pool *pgxpool.Pool, opts Options) (int, error) {
-	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
-	if err != nil {
-		return 0, fmt.Errorf("find arcset: %w", err)
-	}
-	if a.Status != "building" {
-		return 0, fmt.Errorf("arcset must be building, got %s", a.Status)
-	}
-	if a.Health != "ok" {
-		return 0, fmt.Errorf("arcset health is %s", a.Health)
-	}
-
-	state, err := newPlacementState(a)
+	im, err := NewImporter(ctx, pool, opts.ArcsetID)
 	if err != nil {
 		return 0, err
 	}
-	rows, err := store.ListShards(ctx, int64(a.ID))
-	if err != nil {
-		return 0, err
-	}
-	stripes, err := store.ListStripes(ctx, int64(a.ID), nil)
-	if err != nil {
-		return 0, err
-	}
-	state.load(rows, stripes)
-
-	relations, err := store.ListRelations(ctx, int64(a.ID))
-	if err != nil {
-		return 0, fmt.Errorf("list relations: %w", err)
+	if opts.DatasetUID != "" {
+		if _, ok := im.byUID[opts.DatasetUID]; !ok {
+			return 0, fmt.Errorf("dataset %s is not registered in arcset %d",
+				opts.DatasetUID, im.a.ID)
+		}
 	}
 
 	built := 0
-	for _, rel := range relations {
+	for _, rel := range im.relations {
 		if opts.DatasetUID != "" && rel.UID != opts.DatasetUID {
 			continue
 		}
-		n, err := buildDataset(ctx, store, a, rel, state, opts.DatasetSeq)
+		n, err := im.importDataset(ctx, rel, opts.DatasetSeq)
 		if err != nil {
 			return built, err
 		}
 		built += n
 	}
-	if opts.DatasetUID != "" && built == 0 {
-		return 0, fmt.Errorf("dataset %s is not registered in arcset %d", opts.DatasetUID, a.ID)
-	}
 	return built, nil
 }
 
-func buildDataset(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
-	rel arcset.RelationDatasetRow, state *placementState, onlySeq *int) (int, error) {
+// Importer resolves logical DATA positions for one arcset without loading the
+// complete shard/stripe placement into memory.
+type Importer struct {
+	store *arcset.PGStore
+	a     *arcset.Arcset
 
-	dsDB, err := db.OpenDatasetSQLite(rel.SQLitePath, true)
+	k, m            int
+	groupCount      int
+	stripesPerGroup int64
+	partitionWidth  int
+	seqWidth        int
+	capacity        int64
+	layout          string
+
+	relations  []arcset.RelationDatasetRow
+	byUID      map[string]arcset.RelationDatasetRow
+	baseOrder  map[string]int64
+	shardCount map[string]int64
+}
+
+// NewImporter loads arcset metadata and dataset relations once. It does not
+// list shards or stripes; each ImportShard queries only its target stripe.
+func NewImporter(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Importer, error) {
+	if arcsetID <= 0 {
+		return nil, fmt.Errorf("arcset ID is required")
+	}
+	store := arcset.NewPGStore(pool)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
-		return 0, fmt.Errorf("open dataset %s: %w", rel.UID, err)
+		return nil, fmt.Errorf("find arcset: %w", err)
+	}
+	if a.Status != "building" {
+		return nil, fmt.Errorf("arcset must be building, got %s", a.Status)
+	}
+	if a.Health != "ok" {
+		return nil, fmt.Errorf("arcset health is %s", a.Health)
+	}
+	k, m, err := parseEC(a.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	groupCount := metaInt(a.Metadata, "group_count")
+	if groupCount <= 0 {
+		groupCount = 1
+	}
+	stripesPerGroup := metaInt64(a.Metadata, "stripes_per_group")
+	if stripesPerGroup <= 0 {
+		return nil, fmt.Errorf("arcset %d has no stripes_per_group", a.ID)
+	}
+	capacity := metaInt64(a.Metadata, "partition_capacity")
+	if capacity <= 0 {
+		return nil, fmt.Errorf("partition_capacity is not set")
+	}
+	layout := metaString(a.Metadata, "layout")
+	if layout == "" {
+		layout = "raid3"
+	}
+	partitionWidth := metaInt(a.Metadata, "partition_width")
+	if partitionWidth == 0 {
+		partitionWidth = 2
+	}
+	seqWidth := metaInt(a.Metadata, "seq_width")
+	if seqWidth == 0 {
+		seqWidth = 3
+	}
+
+	relations, err := store.ListRelations(ctx, arcsetID)
+	if err != nil {
+		return nil, fmt.Errorf("list relations: %w", err)
+	}
+	im := &Importer{
+		store: store, a: a,
+		k: k, m: m,
+		groupCount: groupCount, stripesPerGroup: stripesPerGroup,
+		partitionWidth: partitionWidth, seqWidth: seqWidth,
+		capacity: capacity, layout: layout,
+		relations:  relations,
+		byUID:      make(map[string]arcset.RelationDatasetRow, len(relations)),
+		baseOrder:  make(map[string]int64, len(relations)),
+		shardCount: make(map[string]int64, len(relations)),
+	}
+	var base int64
+	for _, rel := range relations {
+		count := metaInt64(rel.Metadata, "shard_count")
+		if count <= 0 {
+			return nil, fmt.Errorf("dataset %s has no shard_count", rel.UID)
+		}
+		im.byUID[rel.UID] = rel
+		im.baseOrder[rel.UID] = base
+		im.shardCount[rel.UID] = count
+		base += count
+	}
+	return im, nil
+}
+
+// ImportShard imports exactly one packed DATA shard into its logical slot.
+func ImportShard(ctx context.Context, pool *pgxpool.Pool, arcsetID int64,
+	datasetUID string, datasetSeq int) (int, error) {
+	im, err := NewImporter(ctx, pool, arcsetID)
+	if err != nil {
+		return 0, err
+	}
+	return im.ImportShard(ctx, datasetUID, datasetSeq)
+}
+
+// ImportShard imports one shard using the cached arcset metadata and dataset
+// relations.
+func (im *Importer) ImportShard(ctx context.Context, datasetUID string, datasetSeq int) (int, error) {
+	if datasetUID == "" {
+		return 0, fmt.Errorf("dataset uid is required")
+	}
+	if datasetSeq < 0 {
+		return 0, fmt.Errorf("dataset seq must be non-negative")
+	}
+	rel, ok := im.byUID[datasetUID]
+	if !ok {
+		return 0, fmt.Errorf("dataset %s is not registered in arcset %d", datasetUID, im.a.ID)
+	}
+	if int64(datasetSeq) >= im.shardCount[datasetUID] {
+		return 0, fmt.Errorf("dataset %s has no shard seq %d", datasetUID, datasetSeq)
+	}
+
+	dsDB, ds, err := openDataset(ctx, rel)
+	if err != nil {
+		return 0, err
 	}
 	defer dsDB.Close()
 
-	dsStore := dataset.NewDatasetStore(dsDB)
-	ds, err := dsStore.FindByID(ctx, 1)
+	sh, err := shard.NewDatasetStore(dsDB).FindBySeq(ctx, ds.ID, datasetSeq)
 	if err != nil {
-		// Dataset SQLite normally has id=1; fall back to the only row.
-		limit := 1
-		all, findErr := dsStore.Find(ctx, dataset.Filter{Limit: &limit})
-		if findErr != nil || len(all) == 0 {
-			return 0, fmt.Errorf("find dataset in %s: %w", rel.SQLitePath, err)
-		}
-		ds = all[0]
+		return 0, err
 	}
-	shardStore := shard.NewDatasetStore(dsDB)
-	shards, err := shardStore.FindByDataset(ctx, ds.ID)
+	if sh.State != "packed" {
+		return 0, fmt.Errorf("dataset %s seq %d is %s, want packed",
+			rel.UID, sh.Seq, sh.State)
+	}
+	return im.importShard(ctx, rel, ds, sh)
+}
+
+func (im *Importer) importDataset(ctx context.Context, rel arcset.RelationDatasetRow,
+	onlySeq *int) (int, error) {
+	dsDB, ds, err := openDataset(ctx, rel)
+	if err != nil {
+		return 0, err
+	}
+	defer dsDB.Close()
+
+	shards, err := shard.NewDatasetStore(dsDB).FindByDataset(ctx, ds.ID)
 	if err != nil {
 		return 0, fmt.Errorf("list dataset shards: %w", err)
 	}
-	sorted, err := sortShards(shards, ds)
+	placed := 0
+	found := false
+	for _, sh := range shards {
+		if onlySeq != nil && sh.Seq != *onlySeq {
+			continue
+		}
+		found = true
+		if sh.State != "packed" {
+			if onlySeq != nil {
+				return placed, fmt.Errorf("dataset %s seq %d is %s, want packed",
+					rel.UID, sh.Seq, sh.State)
+			}
+			continue
+		}
+		n, err := im.importShard(ctx, rel, ds, sh)
+		if err != nil {
+			return placed, err
+		}
+		placed += n
+	}
+	if onlySeq != nil && !found {
+		return placed, fmt.Errorf("dataset %s has no shard seq %d", rel.UID, *onlySeq)
+	}
+	return placed, nil
+}
+
+func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetRow,
+	ds *dataset.Dataset, sh *shard.Shard) (int, error) {
+
+	if int64(sh.Seq) >= im.shardCount[rel.UID] {
+		return 0, fmt.Errorf("dataset %s seq %d exceeds shard_count %d",
+			rel.UID, sh.Seq, im.shardCount[rel.UID])
+	}
+	existing, err := im.store.FindDataShard(ctx, int64(im.a.ID), rel.DatasetRef, sh.Seq)
+	if err != nil {
+		return 0, err
+	}
+	if existing != nil {
+		return 0, nil
+	}
+
+	group, stripe, pos, partition, err := im.position(rel, sh.Seq)
 	if err != nil {
 		return 0, err
 	}
@@ -109,245 +254,75 @@ func buildDataset(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
 	if shardRoot == "" {
 		shardRoot = ds.CurrentPath
 	}
-
-	placed := 0
-	foundSeq := false
-	for _, sh := range sorted {
-		if onlySeq != nil && sh.Seq != *onlySeq {
-			continue
-		}
-		foundSeq = true
-		if sh.State != "packed" {
-			if onlySeq != nil {
-				return placed, fmt.Errorf("dataset %s seq %d is %s, want packed",
-					rel.UID, sh.Seq, sh.State)
-			}
-			continue
-		}
-		if state.hasData(rel.DatasetRef, sh.Seq) {
-			continue
-		}
-		if onlySeq != nil {
-			if expected := state.countData(rel.DatasetRef); sh.Seq != expected {
-				return placed, fmt.Errorf("dataset %s expects seq %d, got %d (busy)",
-					rel.UID, expected, sh.Seq)
-			}
-		}
-		row, invalidatedEC, err := state.place(sh, rel, shardRoot)
-		if err != nil {
-			return placed, err
-		}
-		if invalidatedEC {
-			if err := store.DeleteECShards(ctx, int64(a.ID), *row.GroupNo, *row.StripeSeq); err != nil {
-				return placed, err
-			}
-		}
-		if row.ID == 0 {
-			if err := store.InsertShard(ctx, row); err != nil {
-				return placed, err
-			}
-		} else {
-			if err := store.UpdateShardData(ctx, row); err != nil {
-				return placed, err
-			}
-			if err := store.DeleteShardReplicas(ctx, row.ID); err != nil {
-				return placed, err
-			}
-		}
-		replicaRoot := shardRoot
-		replicaRel := sh.FilePath
-		if err := store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
-			ShardID: row.ID, Kind: "global", Root: replicaRoot,
-			RelPath: replicaRel, State: "online", Priority: 0,
-		}); err != nil {
-			return placed, err
-		}
-		state.commit(row)
-		placed++
-	}
-	if onlySeq != nil && !foundSeq {
-		return placed, fmt.Errorf("dataset %s has no shard seq %d", rel.UID, *onlySeq)
-	}
-	return placed, nil
-}
-
-type posKey struct {
-	group  int
-	stripe int
-	pos    int
-}
-
-type placementState struct {
-	a              *arcset.Arcset
-	k, m           int
-	groupCount     int
-	partitionWidth int
-	seqWidth       int
-	capacity       int64
-	layout         string
-	used           map[int]int64
-	rows           map[posKey]*arcset.ShardRow
-	nextSeq        map[int]int
-	dataRows       map[string]*arcset.ShardRow // datasetRef/seq
-	padRows        []*arcset.ShardRow
-	stripes        map[[2]int]*arcset.StripeRow
-}
-
-func newPlacementState(a *arcset.Arcset) (*placementState, error) {
-	k, m, err := parseEC(a.Metadata)
-	if err != nil {
-		return nil, err
-	}
-	s := &placementState{
-		a:              a,
-		k:              k,
-		m:              m,
-		groupCount:     metaInt(a.Metadata, "group_count"),
-		partitionWidth: metaInt(a.Metadata, "partition_width"),
-		seqWidth:       metaInt(a.Metadata, "seq_width"),
-		capacity:       metaInt64(a.Metadata, "partition_capacity"),
-		layout:         metaString(a.Metadata, "layout"),
-		used:           map[int]int64{},
-		rows:           map[posKey]*arcset.ShardRow{},
-		nextSeq:        map[int]int{},
-		dataRows:       map[string]*arcset.ShardRow{},
-		stripes:        map[[2]int]*arcset.StripeRow{},
-	}
-	if s.groupCount <= 0 {
-		s.groupCount = 1
-	}
-	if s.partitionWidth == 0 {
-		s.partitionWidth = 2
-	}
-	if s.seqWidth == 0 {
-		s.seqWidth = 3
-	}
-	if s.layout == "" {
-		s.layout = "raid3"
-	}
-	if s.capacity <= 0 {
-		return nil, fmt.Errorf("partition_capacity is not set")
-	}
-	return s, nil
-}
-
-func (s *placementState) load(rows []*arcset.ShardRow, stripes []*arcset.StripeRow) {
-	for _, st := range stripes {
-		s.stripes[[2]int{st.GroupNo, st.StripeSeq}] = st
-	}
-	for _, row := range rows {
-		if row.Partition != nil {
-			s.used[*row.Partition] += row.FileSize
-		}
-		if row.GroupNo != nil && row.StripeSeq != nil && row.Pos != nil {
-			key := posKey{*row.GroupNo, *row.StripeSeq, *row.Pos}
-			s.rows[key] = row
-			if *row.StripeSeq >= s.nextSeq[*row.GroupNo] {
-				s.nextSeq[*row.GroupNo] = *row.StripeSeq + 1
-			}
-		}
-		if row.Type == "PAD" && row.Pos != nil && *row.Pos < s.k {
-			s.padRows = append(s.padRows, row)
-		}
-		if row.Type == "DATA" && row.DatasetRef != nil && row.Seq != nil {
-			s.dataRows[dataKey(*row.DatasetRef, *row.Seq)] = row
-		}
-	}
-	sort.Slice(s.padRows, func(i, j int) bool {
-		if *s.padRows[i].GroupNo != *s.padRows[j].GroupNo {
-			return *s.padRows[i].GroupNo < *s.padRows[j].GroupNo
-		}
-		if *s.padRows[i].StripeSeq != *s.padRows[j].StripeSeq {
-			return *s.padRows[i].StripeSeq < *s.padRows[j].StripeSeq
-		}
-		return *s.padRows[i].Pos < *s.padRows[j].Pos
-	})
-}
-
-func dataKey(datasetRef int64, seq int) string {
-	return fmt.Sprintf("%d/%d", datasetRef, seq)
-}
-
-func (s *placementState) hasData(datasetRef int64, seq int) bool {
-	_, ok := s.dataRows[dataKey(datasetRef, seq)]
-	return ok
-}
-
-func (s *placementState) countData(datasetRef int64) int {
-	prefix := fmt.Sprintf("%d/", datasetRef)
-	n := 0
-	for key := range s.dataRows {
-		if strings.HasPrefix(key, prefix) {
-			n++
-		}
-	}
-	return n
-}
-
-func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
-	shardRoot string) (*arcset.ShardRow, bool, error) {
-
 	size := sh.FileSize
 	if size == 0 {
-		if info, err := os.Stat(filepath.Join(shardRoot, sh.FilePath)); err == nil {
-			size = info.Size()
+		info, err := os.Stat(filepath.Join(shardRoot, sh.FilePath))
+		if err != nil {
+			return 0, fmt.Errorf("stat shard %s: %w", sh.FilePath, err)
 		}
+		size = info.Size()
 	}
 
-	var row *arcset.ShardRow
-	var group, stripe, pos, partition int
-	var usePad bool
-	var invalidatedEC bool
-
-	if s.m > 0 {
-		for i, pad := range s.padRows {
-			if *pad.Pos >= s.k {
-				continue
-			}
-			p := s.partition(*pad.GroupNo, *pad.Pos, *pad.StripeSeq)
-			if s.capacity-s.used[p] < size {
-				continue
-			}
-			row = pad
-			group, stripe, pos, partition = *pad.GroupNo, *pad.StripeSeq, *pad.Pos, p
-			s.padRows = append(s.padRows[:i], s.padRows[i+1:]...)
-			usePad = true
+	st, err := im.store.FindStripe(ctx, int64(im.a.ID), group, stripe)
+	if err != nil {
+		return 0, err
+	}
+	var stripeRows []*arcset.ShardRow
+	if st != nil {
+		stripeRows, err = im.store.ListStripeShards(ctx, st.ID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	var target *arcset.ShardRow
+	for _, row := range stripeRows {
+		if row.Pos != nil && *row.Pos == pos {
+			target = row
 			break
 		}
 	}
+	switch {
+	case target == nil:
+	case target.Type == "PAD":
+	case target.Type == "DATA":
+		return 0, fmt.Errorf("logical slot group=%d stripe=%d pos=%d is occupied by dataset_ref=%d seq=%d",
+			group, stripe, pos, derefInt64(target.DatasetRef), derefInt(target.Seq))
+	default:
+		return 0, fmt.Errorf("logical slot group=%d stripe=%d pos=%d is occupied by %s",
+			group, stripe, pos, target.Type)
+	}
+
+	invalidEC := st != nil && (st.ECCount > 0 || st.ECState == "ready" || st.ECState == "stale")
+	used, err := im.store.SumFileSizeByPartition(ctx, int64(im.a.ID), partition)
+	if err != nil {
+		return 0, err
+	}
+	if invalidEC {
+		// EC rows of this stripe will be removed; do not count them against the
+		// target partition when deciding whether the DATA shard fits.
+		for _, row := range stripeRows {
+			if row.Type == "EC" && row.Partition != nil && *row.Partition == partition {
+				used -= row.FileSize
+			}
+		}
+	}
+	if used+size > im.capacity {
+		return 0, fmt.Errorf("partition %d has %d bytes used, shard %s needs %d, capacity %d",
+			partition, used, sh.FilePath, size, im.capacity)
+	}
+	if invalidEC {
+		if err := im.store.DeleteECShards(ctx, int64(im.a.ID), group, stripe); err != nil {
+			return 0, err
+		}
+	}
+
+	row := target
 	if row == nil {
-		var ok bool
-		group, stripe, pos, partition, ok = s.findNewSlot(size)
-		if !ok {
-			return nil, false, fmt.Errorf("no capacity for shard %s (size=%d) in arcset %s",
-				sh.FilePath, size, s.a.Name)
-		}
-		row = &arcset.ShardRow{ArcsetID: int64(s.a.ID)}
+		row = &arcset.ShardRow{ArcsetID: int64(im.a.ID)}
 	}
-
-	// Filling a PAD or an empty position in an existing stripe invalidates
-	// that stripe's EC shards; stripe ec must recompute them.
-	if usePad || stripe < s.nextSeq[group] {
-		key := [2]int{group, stripe}
-		for posKey, old := range s.rows {
-			if old.Type != "EC" || posKey.group != group || posKey.stripe != stripe {
-				continue
-			}
-			if old.Partition != nil {
-				s.used[*old.Partition] -= old.FileSize
-			}
-			delete(s.rows, posKey)
-			invalidatedEC = true
-		}
-		if st := s.stripes[key]; st != nil && (st.ECState == "ready" || st.ECState == "stale") {
-			invalidatedEC = true
-		}
-	}
-
 	origName := filepath.Base(sh.FilePath)
-	fileName := fmt.Sprintf("%0*dD-%s-%s", s.seqWidth, stripe, rel.DatasetKey, origName)
-	partitionDir := fmt.Sprintf("%0*d", s.partitionWidth, partition)
-	relPath := filepath.Join(partitionDir, fileName)
+	fileName := fmt.Sprintf("%0*dD-%s-%s", im.seqWidth, stripe, rel.DatasetKey, origName)
+	partitionDir := fmt.Sprintf("%0*d", im.partitionWidth, partition)
 	row.DatasetRef = int64Ptr(rel.DatasetRef)
 	row.DatasetKey = stringPtr(rel.DatasetKey)
 	row.Seq = intPtr(sh.Seq)
@@ -355,156 +330,80 @@ func (s *placementState) place(sh *shard.Shard, rel arcset.RelationDatasetRow,
 	row.GroupNo = intPtr(group)
 	row.Pos = intPtr(pos)
 	row.Partition = intPtr(partition)
-	row.FilePath = relPath
+	row.FilePath = filepath.Join(partitionDir, fileName)
 	row.FileSize = size
 	row.Type = "DATA"
 	row.SHA256 = stringPtr(sh.Checksum)
 	row.Metadata = map[string]any{"data_bytes": sh.FileSize}
-	return row, invalidatedEC, nil
+	if err := persistPlacedShard(ctx, im.store, im.a, row, shardRoot, sh.FilePath); err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
-func (s *placementState) findNewSlot(size int64) (group, stripe, pos, partition int, ok bool) {
-	// Fill an existing incomplete stripe first, for both m=0 and m>0.
-	for g := 0; g < s.groupCount; g++ {
-		for seq := 0; seq < s.nextSeq[g]; seq++ {
-			for p := 0; p < s.k; p++ {
-				if _, exists := s.rows[posKey{g, seq, p}]; exists {
-					continue
-				}
-				part := s.partition(g, p, seq)
-				if s.capacity-s.used[part] >= size {
-					return g, seq, p, part, true
-				}
-			}
-		}
+// position maps dataset_seq to the fixed logical slot derived from the sum of
+// preceding dataset shard counts. Import order does not affect it.
+func (im *Importer) position(rel arcset.RelationDatasetRow, seq int) (group, stripe, pos, partition int, err error) {
+	globalOrder := im.baseOrder[rel.UID] + int64(seq)
+	totalSlots := int64(im.groupCount) * int64(im.k) * im.stripesPerGroup
+	if globalOrder >= totalSlots {
+		return 0, 0, 0, 0, fmt.Errorf(
+			"arcset capacity exceeded: global order %d >= %d DATA slots; run arcset expand",
+			globalOrder, totalSlots)
 	}
-	for g := 0; g < s.groupCount; g++ {
-		seq := s.nextSeq[g]
-		for p := 0; p < s.k; p++ {
-			part := s.partition(g, p, seq)
-			if s.capacity-s.used[part] < size {
-				// Try the next group rather than a partial stripe.
-				break
-			}
-			if p == s.k-1 {
-				return g, seq, 0, s.partition(g, 0, seq), true
-			}
-		}
-	}
-	return 0, 0, 0, 0, false
+	stripeGlobal := globalOrder / int64(im.k)
+	group = int(stripeGlobal / im.stripesPerGroup)
+	stripe = int(stripeGlobal % im.stripesPerGroup)
+	pos = int(globalOrder % int64(im.k))
+	partition = im.partition(group, pos, stripe)
+	return group, stripe, pos, partition, nil
 }
 
-func (s *placementState) partition(group, pos, stripe int) int {
-	if s.layout == "raid5" {
-		return group*(s.k+s.m) + ((pos + stripe) % (s.k + s.m))
+func (im *Importer) partition(group, pos, stripe int) int {
+	if im.layout == "raid5" {
+		return group*(im.k+im.m) + ((pos + stripe) % (im.k + im.m))
 	}
-	return group*(s.k+s.m) + pos
+	return group*(im.k+im.m) + pos
 }
 
-func (s *placementState) commit(row *arcset.ShardRow) {
-	if row.GroupNo != nil && row.StripeSeq != nil && row.Pos != nil {
-		key := posKey{*row.GroupNo, *row.StripeSeq, *row.Pos}
-		s.rows[key] = row
-		if *row.StripeSeq >= s.nextSeq[*row.GroupNo] {
-			s.nextSeq[*row.GroupNo] = *row.StripeSeq + 1
-		}
-	}
-	if row.Partition != nil {
-		s.used[*row.Partition] += row.FileSize
-	}
-	if row.DatasetRef != nil && row.Seq != nil {
-		s.dataRows[dataKey(*row.DatasetRef, *row.Seq)] = row
-	}
-}
-
-func sortShards(in []*shard.Shard, ds *dataset.Dataset) ([]*shard.Shard, error) {
-	out := append([]*shard.Shard(nil), in...)
-	regexStr := metaString(ds.Metadata, "shard_sort_regex")
-	if regexStr == "" {
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].Seq != out[j].Seq {
-				return out[i].Seq < out[j].Seq
-			}
-			return out[i].FilePath < out[j].FilePath
-		})
-		return out, nil
-	}
-	re, err := regexp.Compile(regexStr)
+func openDataset(ctx context.Context, rel arcset.RelationDatasetRow) (*sql.DB, *dataset.Dataset, error) {
+	dsDB, err := db.OpenDatasetSQLite(rel.SQLitePath, true)
 	if err != nil {
-		return nil, fmt.Errorf("invalid shard_sort_regex: %w", err)
+		return nil, nil, fmt.Errorf("open dataset %s: %w", rel.UID, err)
 	}
-	indexes, err := parseSortIndexes(metaString(ds.Metadata, "shard_sort_index"))
+	dsStore := dataset.NewDatasetStore(dsDB)
+	ds, err := dsStore.FindByID(ctx, 1)
 	if err != nil {
-		return nil, err
+		// Dataset SQLite normally has id=1; fall back to the only row.
+		limit := 1
+		all, findErr := dsStore.Find(ctx, dataset.Filter{Limit: &limit})
+		if findErr != nil || len(all) == 0 {
+			dsDB.Close()
+			return nil, nil, fmt.Errorf("find dataset in %s: %w", rel.SQLitePath, err)
+		}
+		ds = all[0]
 	}
+	return dsDB, ds, nil
+}
 
-	type keyed struct {
-		sh   *shard.Shard
-		keys []string
+func persistPlacedShard(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
+	row *arcset.ShardRow, shardRoot, shardFile string) error {
+	if row.ID == 0 {
+		if err := store.InsertShard(ctx, row); err != nil {
+			return err
+		}
+	} else {
+		if err := store.UpdateShardData(ctx, row); err != nil {
+			return err
+		}
+		if err := store.DeleteShardReplicas(ctx, row.ID); err != nil {
+			return err
+		}
 	}
-	items := make([]keyed, 0, len(out))
-	for _, sh := range out {
-		m := re.FindStringSubmatch(filepath.Base(sh.FilePath))
-		if m == nil {
-			return nil, fmt.Errorf("shard %s does not match shard_sort_regex", sh.FilePath)
-		}
-		keys := make([]string, len(indexes))
-		for i, idx := range indexes {
-			if idx < 0 || idx >= len(m) {
-				return nil, fmt.Errorf("shard_sort_index %d out of range for %s", idx, sh.FilePath)
-			}
-			keys[i] = m[idx]
-		}
-		items = append(items, keyed{sh: sh, keys: keys})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		for k := range items[i].keys {
-			c := compareKeys(items[i].keys[k], items[j].keys[k])
-			if c != 0 {
-				return c < 0
-			}
-		}
-		if items[i].sh.Seq != items[j].sh.Seq {
-			return items[i].sh.Seq < items[j].sh.Seq
-		}
-		return items[i].sh.FilePath < items[j].sh.FilePath
+	return store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
+		ShardID: row.ID, Kind: "global", Root: shardRoot,
+		RelPath: shardFile, State: "online", Priority: 0,
 	})
-	for i := range items {
-		out[i] = items[i].sh
-	}
-	return out, nil
-}
-
-func compareKeys(a, b string) int {
-	ai, aerr := strconv.ParseInt(a, 10, 64)
-	bi, berr := strconv.ParseInt(b, 10, 64)
-	if aerr == nil && berr == nil {
-		switch {
-		case ai < bi:
-			return -1
-		case ai > bi:
-			return 1
-		default:
-			return 0
-		}
-	}
-	return strings.Compare(a, b)
-}
-
-func parseSortIndexes(s string) ([]int, error) {
-	if strings.TrimSpace(s) == "" {
-		return nil, fmt.Errorf("shard_sort_index is required with shard_sort_regex")
-	}
-	parts := strings.Split(s, ",")
-	out := make([]int, 0, len(parts))
-	for _, p := range parts {
-		n, err := strconv.Atoi(strings.TrimSpace(p))
-		if err != nil {
-			return nil, fmt.Errorf("invalid shard_sort_index %q", s)
-		}
-		out = append(out, n)
-	}
-	return out, nil
 }
 
 func parseEC(metadata map[string]any) (int, int, error) {
@@ -520,6 +419,9 @@ func parseEC(metadata map[string]any) (int, int, error) {
 	m, err := strconv.Atoi(parts[1])
 	if err != nil {
 		return 0, 0, fmt.Errorf("invalid arcset ec metadata %q", ecStr)
+	}
+	if k <= 0 {
+		return 0, 0, fmt.Errorf("invalid arcset ec k=%d", k)
 	}
 	return k, m, nil
 }
@@ -555,4 +457,18 @@ func intPtr(v int) *int       { return &v }
 func int64Ptr(v int64) *int64 { return &v }
 func stringPtr(v string) *string {
 	return &v
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }

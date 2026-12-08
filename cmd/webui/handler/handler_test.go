@@ -64,12 +64,13 @@ custom.tar.zst	b.dat	0	0
 	mux := http.NewServeMux()
 	New(nil, dbDir).RegisterRoutes(mux)
 	code, env := doJSON(t, mux, http.MethodPost, "/api/datasets", map[string]any{
-		"root_dir":   src,
-		"name":       "plan-ds",
-		"plan_file":  planFile,
-		"format":     "tar",
-		"compress":   "zstd",
-		"shard_root": filepath.Join(tmp, "shards"),
+		"root_dir":        src,
+		"name":            "plan-ds",
+		"plan_file":       planFile,
+		"format":          "tar",
+		"compress":        "zstd",
+		"shard_root":      filepath.Join(tmp, "shards"),
+		"shard_max_bytes": 4096,
 	})
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("create dataset: code=%d body=%+v", code, env)

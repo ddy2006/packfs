@@ -47,7 +47,8 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		"shard_max_bytes": 4096,
 	})
 	var ds struct {
-		UID string `json:"uid"`
+		UID        string `json:"uid"`
+		ShardCount int    `json:"shard_count"`
 	}
 	if err := json.Unmarshal(env.Data, &ds); err != nil || ds.UID == "" {
 		t.Fatalf("create dataset: %+v err=%v", env, err)
@@ -63,6 +64,7 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		"groups":             1,
 		"layout":             "raid3",
 		"partition_capacity": "1GiB",
+		"shard_max_bytes":    4096,
 	})
 	var arc struct {
 		ID int64 `json:"id"`
@@ -71,19 +73,28 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		t.Fatalf("create arcset: %+v err=%v", env, err)
 	}
 
-	cases := []struct {
-		path string
-		body any
-		code int
-	}{
-		{"/api/arcsets/" + itoa(arc.ID) + "/append", map[string]any{"dataset_uid": ds.UID}, http.StatusOK},
-		{"/api/arcsets/" + itoa(arc.ID) + "/import-data", map[string]any{}, http.StatusOK},
+	code, env := doJSON(t, mux, http.MethodPost,
+		"/api/arcsets/"+itoa(arc.ID)+"/append",
+		map[string]any{"dataset_uid": ds.UID})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("append: code=%d body=%+v", code, env)
 	}
-	for _, tc := range cases {
-		code, env := doJSON(t, mux, http.MethodPost, tc.path, tc.body)
-		if code != tc.code || !env.OK {
-			t.Fatalf("%s: code=%d body=%+v", tc.path, code, env)
+	if ds.ShardCount == 0 {
+		t.Fatal("dataset shard_count is zero")
+	}
+	for seq := 0; seq < ds.ShardCount; seq++ {
+		code, env := doJSON(t, mux, http.MethodPost,
+			"/api/arcsets/"+itoa(arc.ID)+"/import-data-shard",
+			map[string]any{"dataset_uid": ds.UID, "dataset_seq": seq})
+		if code != http.StatusOK || !env.OK {
+			t.Fatalf("import-data-shard seq=%d: code=%d body=%+v", seq, code, env)
 		}
+	}
+	code, env = doJSON(t, mux, http.MethodPost,
+		"/api/arcsets/"+itoa(arc.ID)+"/import-data-shard",
+		map[string]any{"dataset_uid": ds.UID})
+	if code != http.StatusBadRequest || env.OK {
+		t.Fatalf("missing dataset_seq: code=%d body=%+v", code, env)
 	}
 
 	// Data plane: PAD then EC; metadata plane: API import-parity.
@@ -95,7 +106,7 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if err := shardmeta.WriteArcset(padDir, padRes.Shards, padRes.Replicas); err != nil {
 		t.Fatal(err)
 	}
-	code, env := doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-parity",
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/import-parity",
 		map[string]any{"metadata_dir": padDir})
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("import pad: code=%d body=%+v", code, env)

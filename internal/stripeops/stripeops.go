@@ -48,7 +48,7 @@ func List(ctx context.Context, pool *pgxpool.Pool, opts ListOptions) (*ListResul
 		return nil, fmt.Errorf("invalid state %q", opts.State)
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
+	a, err := store.FindByIDBasic(ctx, opts.ArcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}
@@ -114,7 +114,7 @@ func Show(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, group, stripe
 		return nil, fmt.Errorf("arcset ID is required")
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}

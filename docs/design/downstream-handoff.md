@@ -73,7 +73,7 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 
 ## 4. 文件进入 arcset
 
-- dataset→arcset 只写 placement/replica 元数据，不移动文件；使用 `arcset import-data`（批量或按 dataset/shard）；恢复结果用 `arcset import-recovered`。
+- dataset→arcset 只写 placement/replica 元数据，不移动文件；使用 `arcset import-data-shard`（每次一个 shard）；恢复结果用 `arcset import-recovered`。
 - 数据拷贝由 `shard copy`（仅 POSIX 可见目录）或下游完成；object/offline 和无共享挂载的远程节点由下游负责。
 - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
 - 不记录 relation 的 absorbed 状态；arcset `t_shard` 中 DATA 行存在即表示该 shard 已导入。
@@ -92,6 +92,8 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
     "seq_width": 3,
     "group_count": 2,
     "partition_capacity": 0,
+    "stripes_per_group": 0,
+    "shard_max_bytes": 0,
     "data_capacity": 0,
     "raw_capacity": 0,
     "shard_count": 0,
@@ -112,14 +114,13 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
     "key": "ds3f2a1c9b",
     "name": "...",
     "sqlite_path": "/data/packfs/datasets/<key>/dataset.db",
-    "shard_count": 0,
-    "shard_sort_regex": "^ch(\\d+)_(\\d+)\\.tar$",
-    "shard_sort_index": "1,2"
+    "shard_count": 0
   }],
   "shards": [{
     "name": "00/000D-ds3f2a1c9b-0000.tar",
     "dataset_uid": "...",
     "dataset_key": "ds3f2a1c9b",
+    "dataset_seq": 0,
     "type": "DATA",
     "partition": 0,
     "group_no": 0,
@@ -133,9 +134,10 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 }
 ```
 
-- 数据 shard 保留 `name`、`dataset_uid`、`dataset_key`；`original_name` 不再单独持久化，需要原名时从 `name` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
+- 数据 shard 保留 `name`、`dataset_uid`、`dataset_key`、`dataset_seq`；`original_name` 不再单独持久化，需要原名时从 `name` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
 - 示例中的 `sqlite_path` 是固定目录目标；当前 `dataset create --dataset-db` 仍可指定任意路径。
-- EC/PAD 的 `seq` 必须与同条带的数据 shard 顺序一致；数据 shard 的全局顺序由 `seq` 表达。
+- `dataset_seq` 是 dataset 内逻辑顺序；DATA shard 在 manifest 中按 dataset 顺序和 `dataset_seq` 排列，不使用文件名或列表顺序推断。
+- EC/PAD 的 `seq` 是条带序号；EC/PAD 没有 `dataset_seq`。
 - `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 等于 `data_capacity`，`parity_degraded` 恒为 false。
 - `partitions` 记录每个分区的 `partition_capacity` / `used_capacity` / `available_capacity`；`used_capacity` 按已写入 shard 的实际压缩后大小累计，PAD 不计入。
 - `parity_degraded=true` 表示存在 EC 未就绪的 stripe（`ec_state=pending/stale`）；它是派生字段，不是独立持久状态。
@@ -149,8 +151,9 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 - arcset 定义 `group_count` 与 `partition_capacity`；可用数据容量规划值 = `k × group_count × partition_capacity`。
 - 实际可用容量按每个 partition 的 `available_capacity` 计算；压缩后 shard 大小不同，容量会变化。
 - `partition_count = group_count × (k+m)`，partition 全局连续编号；`m=0` 时为 `group_count × k`。
-- 填充顺序：group 0 的 stripe 0..N 依次填满，再 group 1；所有 group 用满后可 `expand` 增加 `group_count`。
-- 新增 dataset 时优先复用 PAD 位置，并重算受影响 stripe 的 EC；下游不应在 `completed` 前导入。
+- 填充顺序由逻辑序号决定：`global_order = 前面 dataset 的 shard_count + dataset_seq`，再映射为 `group_no` / `stripe_seq` / `pos`；导入顺序不影响位置。
+- 逻辑槽位允许暂时空洞；目标槽位已有 PAD 时替换 PAD，并重算受影响 stripe 的 EC；下游不应在 `completed` 前导入。
+- 所有 group 用满后可 `expand` 增加 `group_count`；`stripes_per_group` 不变。
 - 下游按 `partition` 将 shard 分配到具体介质；一个 partition 对应一份介质。
 - 下游负责容量校验与装载顺序；packfs 只保证命名与清单一致。
 
@@ -161,7 +164,7 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 3. **注册入口**：下游需要 import manifest 的 API/CLI；packfs 先提供 `arcset.json`。下游若可直接访问 PG，可另走全局查询，但 JSON 仍是契约。
 4. **checksum 双写**：manifest 与下游 shard 记录的 checksum 必须一致；写入后由下游复核。recover 不改变 checksum。
 5. **EC 恢复**：下游故障恢复流程调用 packfs 的 recover；需要约定取回目录与目标（data/all）。
-6. **顺序信息**：data shard 文件名包含 `seq`，但条带内 `pos` 仍需查 manifest/DB；同一条带的数据 shard 顺序不能仅靠文件名恢复。
+6. **顺序信息**：data shard 的 `dataset_seq` 在 manifest 中显式给出；文件名中的 `seq` 是条带序号，条带内 `pos` 仍需查 manifest/DB。
 7. **布局**：下游按 partition 目录落位；拷贝到介质时去掉目录层。`layout`、`seq_width`、`pos` 由 manifest 提供，用于校验和恢复。
 
 ## 8. 待决问题

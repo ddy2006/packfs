@@ -116,19 +116,17 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 		return err
 	}
 	created, err := datasetops.Create(ctx, datasetops.CreateOptions{
-		RootDir:        spec.RootDir,
-		Name:           spec.Name,
-		DBDir:          r.dbDir,
-		TargetRoot:     spec.ShardRoot,
-		PlanFile:       spec.PlanFile,
-		Format:         spec.Format,
-		Compress:       spec.Compress,
-		ShardMaxBytes:  spec.ShardMaxBytes,
-		ShardSortRegex: spec.ShardSortRegex,
-		ShardSortIndex: spec.ShardSortIndex,
-		GroupRegex:     spec.GroupRegex,
-		GroupIndex:     spec.GroupIndex,
-		GroupSize:      spec.GroupSize,
+		RootDir:       spec.RootDir,
+		Name:          spec.Name,
+		DBDir:         r.dbDir,
+		TargetRoot:    spec.ShardRoot,
+		PlanFile:      spec.PlanFile,
+		Format:        spec.Format,
+		Compress:      spec.Compress,
+		ShardMaxBytes: spec.ShardMaxBytes,
+		GroupRegex:    spec.GroupRegex,
+		GroupIndex:    spec.GroupIndex,
+		GroupSize:     spec.GroupSize,
 	})
 	if err != nil {
 		return stepError(j, err)
@@ -253,16 +251,22 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 			"append_order": appended.Relation.AppendOrder,
 		})
 
-		if err := beginStep(j, "arcset.import_data"); err != nil {
+		if err := beginStep(j, "arcset.import_data_shard"); err != nil {
 			return err
 		}
-		n, err := builddata.BuildData(ctx, r.pool, builddata.Options{
-			ArcsetID: arcsetID, DatasetUID: datasetUID,
-		})
+		importer, err := builddata.NewImporter(ctx, r.pool, arcsetID)
 		if err != nil {
 			return stepError(j, err)
 		}
-		endStep(j, map[string]any{"imported": n})
+		imported := 0
+		for seq := 0; seq < shardCount; seq++ {
+			n, err := importer.ImportShard(ctx, datasetUID, seq)
+			if err != nil {
+				return stepError(j, err)
+			}
+			imported += n
+		}
+		endStep(j, map[string]any{"imported": imported, "shards": shardCount})
 
 		if spec.Arcset.M > 0 {
 			if err := r.padAndEC(ctx, j, arcsetID, metaDir); err != nil {
@@ -483,8 +487,6 @@ type Spec struct {
 	Format         string
 	Compress       string
 	ShardMaxBytes  int64
-	ShardSortRegex string
-	ShardSortIndex string
 	GroupRegex     string
 	GroupIndex     int
 	GroupSize      int
@@ -517,8 +519,6 @@ func specFromParams(p map[string]any) (*Spec, error) {
 		Format:         paramString(p, "format"),
 		Compress:       paramString(p, "compress"),
 		ShardMaxBytes:  paramInt64(p, "shard_max_bytes"),
-		ShardSortRegex: paramString(p, "shard_sort_regex"),
-		ShardSortIndex: paramString(p, "shard_sort_index"),
 		GroupRegex:     paramString(p, "group_regex"),
 		GroupIndex:     paramInt(p, "group_index"),
 		GroupSize:      paramInt(p, "group_size"),

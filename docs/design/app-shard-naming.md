@@ -19,12 +19,14 @@
 # 2a. 默认计划
 packfs dataset create \
   --root-dir=... \
-  --dataset-db=...
+  --dataset-db=... \
+  --shard-max-bytes=...
 
 # 2b. 自定义计划
 packfs dataset create \
   --root-dir=... \
   --dataset-db=... \
+  --shard-max-bytes=... \
   --plan-file=plan.tsv
 
 # 3. 数据面不变
@@ -104,6 +106,7 @@ python3 examples/astro/gen-plan.py \
 packfs dataset create \
   --root-dir=/data/astro/dat \
   --dataset-db=... \
+  --shard-max-bytes=... \
   --plan-file=plan.tsv
 ```
 

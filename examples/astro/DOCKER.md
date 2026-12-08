@@ -12,7 +12,9 @@
 
 镜像内的 `full-pipeline.sh` 先运行应用 planner 生成 `plan.tsv`，再用 `dataset create --plan-file` 创建 dataset，随后 pack/import。
 
-## 0. 目录约定
+## 0. 前置与目录约定
+
+按 [README.md](README.md) 的“统一数据准备”生成 `$RAW/dat`；以下从数据就绪开始。原始数据留在 `$RAW/dat`，三种运行方式共用。
 
 ```sh
 cd /path/to/packfs
@@ -24,25 +26,7 @@ export OUT="$ASTRO_DATA/docker"
 mkdir -p "$OUT"
 ```
 
-## 1. 生成原始数据
-
-```sh
-DATA_ROOT="$RAW" bash "$REPO/examples/astro/simulate.sh" \
-  "$REPO/examples/astro/dataset.def"
-
-find "$RAW/dat/1177938016" -type f | wc -l
-# 1920
-```
-
-每个文件只覆盖 1 秒：
-
-```text
-1177938016/1177938016_1177940019_ch133.dat
-```
-
-原始数据留在 `$RAW/dat`，后续三种运行方式共用。
-
-## 2. 构建镜像
+## 1. 构建镜像
 
 ```sh
 make -C examples/astro build
@@ -51,7 +35,7 @@ docker image inspect packfs/astro:latest >/dev/null
 
 `make` 先构建 `packfs/cli:latest`，再构建 `packfs/astro:latest`。只改文档或脚本后需要重新构建，容器才会使用新脚本。
 
-## 3. PostgreSQL
+## 2. PostgreSQL
 
 dataset-only 可跳过本节。arcset、EC、recover 需要 PostgreSQL。
 
@@ -74,7 +58,7 @@ docker exec -i packfs-pg-astro-docker psql -U packfs -d packfs \
 
 已有 PostgreSQL 时不要重复导入 schema；旧库先执行 `packfs db migrate`。
 
-## 4. 运行完整流程
+## 3. 运行完整流程
 
 ```sh
 docker run --rm \
@@ -107,7 +91,7 @@ docker run --rm \
   packfs/astro:latest bash full-pipeline.sh
 ```
 
-## 5. 预期结果
+## 4. 预期结果
 
 脚本最后输出：
 
@@ -132,7 +116,7 @@ $OUT/data/arcset/<partition>/...                       # DATA/EC 文件
 
 EC 流程还会执行一次恢复演练：删除一个 DATA 副本，`stripe recover`，重新生成 EC，再 validate、complete、export。因此最终 `$OUT/data/shard/` 只有 47 个物理文件，恢复的那个副本在 `$OUT/data/arcset/<partition>/` 下；逻辑 DATA shard 仍是 48 个。
 
-## 6. 清理
+## 5. 清理
 
 ```sh
 docker rm -f packfs-pg-astro-docker >/dev/null 2>&1 || true
@@ -150,7 +134,7 @@ make -C examples/astro clean
 
 - `PACKFS_PG_URL` 连接失败：容器内不能用 `127.0.0.1` 指向宿主机；确认使用 `host.docker.internal`，Linux 需要 `--add-host`。
 - `relation "t_arcset" does not exist`：PostgreSQL 没有导入 schema；新库导入 `build/postgres/arcset_schema.sql`，旧库执行 `packfs db migrate`。
-- `SOURCE_ROOT` 下找不到 `1177938016`：先用第 1 节命令生成数据，或检查 `$RAW/dat`。
+- `SOURCE_ROOT` 下找不到 `1177938016`：按 README 的统一数据准备生成数据，或检查 `$RAW/dat`。
 - `plan file references unknown file`：plan.tsv 的 `file_path` 与 dataset 扫描出的相对路径不一致。
 - `plan does not cover file`：有源文件没有出现在 plan.tsv 中。
 - `permission denied`：`/raw` 是只读挂载，脚本只读取；确认输出目录 `$OUT` 可写。

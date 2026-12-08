@@ -23,7 +23,7 @@
 不再生成旧 shard 分组 `.def` 文件。分组结果直接落在 `t_shard` + `t_segment`：
 
 - `dataset create` 扫描 `t_file`，按内置规则或 `--plan-file` 的外部计划写 `t_shard(state=planned)` + `t_segment`。
-- `shard_sort_regex` / `shard_sort_index` 决定 dataset 内逻辑顺序；未配置时按 `t_shard.seq` / 文件名。
+- dataset 内逻辑顺序由 `t_shard.seq` 决定：默认按扫描/分组顺序，传 `--plan-file` 时按 plan.tsv 行顺序。平台不再做运行时排序。
 - 自定义分组和命名（如 astro 的 channel/time）由应用脚本生成 `plan.tsv`，`dataset create --plan-file` 导入；平台不解析时间、channel 或扩展名。详见 [app-shard-naming.md](app-shard-naming.md)。
 - `shard pack` 只读 `t_shard` + `t_segment`，不再读 `.def`。
 
@@ -43,7 +43,7 @@
 
 - packfs CLI 保持单机执行；分布式由外部调度器（如 scalebox）调度。
 - 数据面 worker 执行：`shard pack`、`stripe pad`、`stripe ec`、`stripe recover`、`shard copy`。
-- 控制面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data`、`arcset import-recovered`、`arcset import-parity`、`arcset complete`、`arcset export`。
+- 控制面由 router 串行执行：`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data-shard`、`arcset import-recovered`、`arcset import-parity`、`arcset complete`、`arcset export`。
 - **控制面串行**：同一 stripe 的元数据写操作由 router 串行调用；不同 stripe 可以并行。packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 - **路径可见性**：`--dataset-db` 和 `--arcset-id` 必须对执行节点可见；共享存储或本地副本由外部调度器负责。

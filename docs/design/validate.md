@@ -18,7 +18,7 @@
 
 1. `packed` 的 DATA 和 EC shard 必须有 SHA-256；PAD 是 0 字节定义文件，没有 SHA。
 2. DATA shard 生成后不再修改；dataset mark-built 后冻结。
-3. EC 与 DATA 同批生成；PAD 复用触发 stripe 重算时，旧 EC 行删除并置 `ec_state=stale`；新 EC 导入后置 `ec_state=ready` 并更新 SHA。
+3. EC 与 DATA 同批生成；目标槽位替换 PAD 触发 stripe 重算时，旧 EC 行删除并置 `ec_state=stale`；新 EC 导入后置 `ec_state=ready` 并更新 SHA。
 4. validate 的期望 SHA 来自当前元数据，不从文件内容重新生成。
 5. 恢复输出在发布前与期望 SHA 比较；不一致不得写入最终路径。
 

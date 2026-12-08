@@ -2,7 +2,7 @@
 # astro 全流程验收（数据面/元数据面拆分）
 #
 #   simulate -> gen-plan.py -> dataset create --plan-file -> shard pack/import -> mark-built
-#   -> shard unpack -> arcset create/append/import-data
+#   -> shard unpack -> arcset create/append/import-data-shard
 #   -> stripe pad/import-parity -> stripe ec/import-parity -> per-stripe validate -> complete/export
 #   -> stripe recover/import-recovered -> stripe ec/import-parity -> validate -> complete/export
 #
@@ -142,9 +142,12 @@ if [ -n "$WITH_EC" ]; then
   AS_ID=$(printf '%s' "$AS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["arcset_id"])')
   echo "  arcset_id=$AS_ID"
 
-  echo ">>> arcset append + import-data"
+  echo ">>> arcset append + import-data-shard"
   "$PACKFS" arcset append --id="$AS_ID" --dataset-db="$DS_DB"
-  "$PACKFS" arcset import-data --id="$AS_ID"
+  for seq in $(seq 0 $((SHARD_COUNT - 1))); do
+    "$PACKFS" arcset import-data-shard --id="$AS_ID" \
+      --dataset-uid="$DS_UID" --dataset-seq="$seq" >/dev/null
+  done
 
   echo ">>> stripe pad + arcset import-parity"
   "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '

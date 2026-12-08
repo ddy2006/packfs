@@ -5,12 +5,15 @@
 #   source root : $PACKFS_SOURCE_ROOT
 #   SQLite      : $PACKFS_DATASET_DB
 #   shard root  : $PACKFS_SHARD_ROOT
+#   shard max   : $PACKFS_SHARD_MAX_BYTES or 1GiB
 #   result      : $PACKFS_RESULT_ROOT/dataset-create.result
 #
 # Extra arguments are passed to `packfs dataset create`; they can override the
 # defaults above (for example --root-dir=... --name=... --format=...).
 
 source "$(dirname "$0")/common.sh"
+
+shard_max_bytes="${PACKFS_SHARD_MAX_BYTES:-1073741824}"
 
 ensure_dirs
 mkdir -p "$(dirname "$DATASET_DB")" "$SHARD_ROOT"
@@ -25,6 +28,7 @@ log "dataset create: root=${SOURCE_ROOT} db=${DATASET_DB} shard_root=${SHARD_ROO
     --root-dir="$SOURCE_ROOT" \
     --dataset-db="$DATASET_DB" \
     --shard-root="$SHARD_ROOT" \
+    --shard-max-bytes="$shard_max_bytes" \
     "$@" | tee "$out"
 
 uid="$(jq -r '.dataset_uid // empty' "$out")"

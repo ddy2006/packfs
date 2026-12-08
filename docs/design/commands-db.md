@@ -59,7 +59,7 @@
 |------|------|
 | `arcset create` | 定义 arcset |
 | `arcset append` | 注册 dataset 计划；不构建、不冻结 |
-| `arcset import-data` | 批量或按 dataset/shard 登记 DATA placement；创建 stripe |
+| `arcset import-data-shard` | 登记一个 packed DATA shard 的 placement；创建 stripe |
 | `arcset import-recovered` | 消费 `stripe recover` 的 DATA 元数据，更新已有 DATA 行 |
 | `arcset import-parity` | 消费 `stripe ec` / `stripe pad` 结果，登记 EC/PAD 行和副本 |
 | `arcset add-replica` / `remove-replica` | 交接后副本登记/删除 |
@@ -72,7 +72,7 @@
 - `shard ec` / `shard pad`：改为 `stripe ec` / `stripe pad`。
 - `shard recover`：DATA 恢复改为 `stripe recover`；EC 修复改为 `stripe ec`。
 - `arcset validate` / `arcset recover`：改为 `stripe validate` / `stripe recover`。
-- `arcset import-shard`：普通 DATA 用 `arcset import-data`，恢复 DATA 用 `arcset import-recovered`。
+- `arcset import-shard`：普通 DATA 用 `arcset import-data-shard`，恢复 DATA 用 `arcset import-recovered`。
 - `arcset import-ec`：改名 `arcset import-parity`，同时接收 EC 和 PAD。
 - `arcset list --id`：与 `arcset show` 重复，删除该模式。
 - `shard copy --move`：删除；复制完成后由外部 `rm` 处理源文件。
@@ -261,9 +261,8 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 ```sh
 packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
   [--store-root=DIR] [--name=NAME] [--shard-root=DIR] \
-  [--format=bin] [--compress=...] [--shard-max-bytes=N] \
+  [--format=bin] [--compress=...] --shard-max-bytes=N \
   [--group-regex=...] [--group-index=N] [--group-size=N] \
-  [--shard-sort-regex=...] [--shard-sort-index=...] \
   [--plan-file=FILE] [--io-mode=stream|legacy]
 ```
 
@@ -273,7 +272,9 @@ packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
 - 默认 `stream` 不计算源文件 SHA；`legacy` 保留旧的逐文件 SHA。
 - 不生成 shard 文件；不访问 PG。
 - 默认 shard 输出目录为 `<dataset_dir>/shard/`；`--shard-root` 覆盖。
-- `--group-regex` / `--group-index` / `--group-size` 按文件名分组；`shard_sort_regex` / `shard_sort_index` 写入 dataset metadata，用于 arcset 导入排序。
+- `--shard-max-bytes` 必填且 > 0；加入 arcset 时还必须与 arcset 一致。
+- `--group-regex` / `--group-index` / `--group-size` 按文件名分组。
+- dataset 内顺序由 `t_shard.seq` 决定：默认按扫描/分组顺序；传 `--plan-file` 时按 plan.tsv 行顺序分配。平台不再提供运行时排序参数。
 - `--plan-file` 应用应用侧生成的 plan.tsv，决定 shard 名称和 segment 组成；平台不解析时间/channel/扩展名。plan 必须完整覆盖全部扫描文件，失败时不会创建 dataset。
 - 不传 `--plan-file` 时按 `<seq>.<format>` 生成默认计划。
 - 输出 `dataset_uid`、`sqlite_path`、`shard_count`。
@@ -328,10 +329,11 @@ packfs dataset list [--dataset-dir=DIR] [--name=...] [--status=building|built]
 packfs arcset create --name=NAME [--target-root=DIR] [--store-root=DIR] \
   --ec=K[+M] [--groups=N] [--layout=raid3|raid5] \
   [--partition-width=2] [--seq-width=3] \
-  --partition-capacity=BYTES [--shard-max-bytes=N]
+  --partition-capacity=BYTES --shard-max-bytes=N
 ```
 
 - 参数与容量模型见 [arcset-lifecycle.md](arcset-lifecycle.md) §1。
+- `--shard-max-bytes` 必填且 > 0；`stripes_per_group = floor(partition_capacity / shard_max_bytes)` 自动推导并写入 `t_arcset.metadata`，结果必须 ≥ 1。
 - `partition_count = group_count × (k+m)`，必须 ≤ `10^partition_width - 1`。
 - 写 PG `t_arcset`，`status=building`；不再有 `defined`。
 - `--target-root` 写入 `current_path`；未指定且设置 `PACKFS_STORE_ROOT`/`--store-root` 时，使用 `$STORE_ROOT/arcsets/arcset_<id>/` 并写入 `arcset_key` / `default_root`。
@@ -343,26 +345,26 @@ packfs arcset append --id=ID [--dataset-db=./dataset.db] [--dataset-key=KEY]
 ```
 
 - 读取 dataset SQLite 的计划；不要求 `status=built`，`building` 也可以 append。
-- 校验 `format` / `compress` / `shard_max_bytes` 与 arcset 一致。
+- 校验 `format` / `compress` 与 arcset 一致；dataset 的 `shard_max_bytes` 必须 > 0 且等于 arcset。
 - 写 PG `t_dataset_ref` / `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
 - **不构建 shard、不冻结 SQLite**；冻结由 `dataset mark-built` 完成。
 - `completed` 且追加新 dataset 时回到 `building`；已有 relation 幂等返回。
-- 不因其他 stripe 正在 EC 而阻塞；受影响 stripe 由 `import-data` 置 `stale`。
+- 不因其他 stripe 正在 EC 而阻塞；受影响 stripe 由 `import-data-shard` 置 `stale`。
 
-### 5.3 `arcset import-data`
+### 5.3 `arcset import-data-shard`
 
 ```sh
-packfs arcset import-data --id=ID [--dataset-uid=UID] [--dataset-seq=N]
+packfs arcset import-data-shard --id=ID --dataset-uid=UID --dataset-seq=N
 ```
 
-- 批量对账/补漏：按顺序扫描 dataset 已 packed shard，补写缺失的 DATA placement。
-- `--dataset-uid` 限定一个 dataset；`--dataset-seq` 限定该 dataset 的一个 shard，必须与 `--dataset-uid` 同时使用。
-- 按 `(append_order, dataset_seq)` 顺序处理；单 shard 模式只接受下一个期望的 `dataset_seq`。
-- 分配 `partition` / `stripe_seq` / `pos`；`t_stripe` 不存在时创建。
-- 若目标位置已有 PAD，替换 PAD 行；若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 行并置 `stale`；若从未有 EC，保持 `pending`。
+- 只登记一个 packed DATA shard；`--dataset-uid` 和 `--dataset-seq` 都必填。
+- 支持乱序导入（如 0、1、3、2）；`global_order = 前面 dataset 的 shard_count 之和 + dataset_seq`，与导入顺序无关。
+- 按 `global_order` 计算 `group_no` / `stripe_seq` / `pos` / `partition`；`t_stripe` 不存在时创建。
+- 允许逻辑槽位暂时空洞；目标槽位已有 PAD 时替换该 PAD 行；若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 行并置 `stale`；若从未有 EC，保持 `pending`。
 - 创建/复用 stripe；m>0 首次写入 `ec_state=pending`，m=0 为 `none`。
 - 写 PG `t_shard(DATA)` + `t_shard_replica`；幂等。
 - 不移动文件；不生成 EC；要求 arcset 为 `building`。恢复已有 DATA 用 `import-recovered`。
+- 所有 shard 是否齐由 `arcset complete` 检查；外部调度器可任意顺序循环调用本命令补漏。
 
 ### 5.4 `arcset import-recovered`
 
@@ -374,7 +376,7 @@ packfs arcset import-recovered --id=ID --metadata-dir=DIR
 - 要求目标 DATA 行已存在；更新大小、checksum 和副本，不创建新 placement。
 - 改写已有 DATA 时，m>0 且该 stripe 已有 EC 行或 `ec_state=ready/stale` 则删除 EC 行并置 `stale`；从未有 EC 保持 `pending`；m=0 保持 `none`。`import-recovered` 不替换 PAD。
 - 只写 PG；不移动文件；幂等。
-- `building` / `completed` 下都允许，用于修复已有 DATA；新增 placement 必须先 `arcset append` 回到 `building` 并使用 `import-data`。
+- `building` / `completed` 下都允许，用于修复已有 DATA；新增 placement 必须先 `arcset append` 回到 `building` 并使用 `import-data-shard`。
 
 ### 5.5 `arcset import-parity`
 
@@ -489,8 +491,10 @@ arcset metadata：
 | `partition_width` | 默认 2，最大 3 |
 | `seq_width` | 默认 3，最大 5 |
 | `partition_capacity` | 单分区容量 |
+| `shard_max_bytes` | 创建时必填；所有关联 dataset 必须一致 |
+| `stripes_per_group` | `floor(partition_capacity / shard_max_bytes)`，创建时写入，placement 只读该值 |
 | `data_capacity` / `raw_capacity` | 规划容量 |
-| `format` / `compress` / `shard_max_bytes` | 首次 append 继承 |
+| `format` / `compress` | 首次 append 继承 |
 | `shard_count` / `total_bytes` | 统计 |
 
 ## 7. 状态矩阵
@@ -522,14 +526,14 @@ create(plan) ──> building ──mark-built──> built + frozen
 | 命令 | building | completed |
 |------|:--:|:--:|
 | append | ✅ | ✅（回 building） |
-| import-data | ✅ | —（先 append 回 building） |
+| import-data-shard | ✅ | —（先 append 回 building） |
 | import-recovered | ✅ | ✅（修复已有 DATA） |
 | import-parity | ✅ | ✅（修复 EC/PAD） |
 | complete | ✅（m=0 DATA 完整；m>0 全部 ec_ready） | ✅（幂等） |
 | expand | ✅ | ✅ |
 | export | — | ✅ |
 
-- `stripe pad/ec/validate/recover` 是数据命令，不改变状态；`import-data` / `import-recovered` / `import-parity` 写 stripe/shard 元数据。
+- `stripe pad/ec/validate/recover` 是数据命令，不改变状态；`import-data-shard` / `import-recovered` / `import-parity` 写 stripe/shard 元数据。
 - `complete` 只做元数据完整性检查并置 `status=completed`；不读文件、不更新 `health`。
 - 同一 stripe 的控制面写操作串行；不同 stripe 可以并行。
 - `stripe list` / `stripe show` 是只读查询；不参与状态矩阵。
@@ -537,7 +541,7 @@ create(plan) ──> building ──mark-built──> built + frozen
 ## 8. 实现状态
 
 1. PG schema：已新增 `t_stripe` 和 `v_stripe`；`t_shard` 只引用 `stripe`；`t_arcset` 已删除 `build_phase` / `parity_degraded`。
-2. 控制面：`arcset import-data` / `import-recovered` / `import-parity` 维护 `t_stripe.ec_state`；`complete` 按 stripe 检查。
+2. 控制面：`arcset import-data-shard` / `import-recovered` / `import-parity` 维护 `t_stripe.ec_state`；`complete` 按 stripe 检查。
 3. 数据面：`stripe list/show/pad/ec/validate/recover` 已实现；旧 `shard ec/pad/recover`、`arcset validate/recover`、`arcset import-shard` 已删除。
 4. 控制面：`arcset list --id` 已删除；`arcset show/export` 使用派生字段。
 5. WebUI pipeline、示例脚本和 CLI 文档已同步。

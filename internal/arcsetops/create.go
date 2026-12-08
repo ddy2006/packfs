@@ -31,8 +31,9 @@ type CreateOptions struct {
 
 // CreateResult is the outcome of arcset creation.
 type CreateResult struct {
-	Arcset         *arcset.Arcset
-	PartitionCount int
+	Arcset          *arcset.Arcset
+	PartitionCount  int
+	StripesPerGroup int64
 }
 
 // Create defines a new arcset in PostgreSQL.
@@ -93,6 +94,14 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 	if opts.PartitionCapacity <= 0 {
 		return nil, fmt.Errorf("partition capacity must be positive")
 	}
+	if opts.ShardMaxBytes <= 0 {
+		return nil, fmt.Errorf("shard_max_bytes is required and must be positive")
+	}
+	stripesPerGroup := opts.PartitionCapacity / opts.ShardMaxBytes
+	if stripesPerGroup <= 0 {
+		return nil, fmt.Errorf("partition_capacity %d is smaller than shard_max_bytes %d",
+			opts.PartitionCapacity, opts.ShardMaxBytes)
+	}
 	partitionCount := opts.Groups * ecCfg.Total()
 	if partitionCount > int(math.Pow10(opts.PartitionWidth))-1 {
 		return nil, fmt.Errorf("partition_count %d exceeds %d-digit partition width",
@@ -106,12 +115,11 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 		"partition_width":    opts.PartitionWidth,
 		"seq_width":          opts.SeqWidth,
 		"partition_capacity": opts.PartitionCapacity,
+		"shard_max_bytes":    opts.ShardMaxBytes,
+		"stripes_per_group":  stripesPerGroup,
 		"data_capacity":      int64(ecCfg.K) * int64(opts.Groups) * opts.PartitionCapacity,
 		"raw_capacity":       int64(ecCfg.Total()) * int64(opts.Groups) * opts.PartitionCapacity,
 		"create_time":        time.Now().Format(time.RFC3339),
-	}
-	if opts.ShardMaxBytes > 0 {
-		metadata["shard_max_bytes"] = opts.ShardMaxBytes
 	}
 
 	store := arcset.NewPGStore(pool)
@@ -145,5 +153,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 	}
 	a.Metadata = metadata
 	a.CurrentPath = targetRoot
-	return &CreateResult{Arcset: a, PartitionCount: partitionCount}, nil
+	return &CreateResult{
+		Arcset: a, PartitionCount: partitionCount, StripesPerGroup: stripesPerGroup,
+	}, nil
 }

@@ -26,7 +26,7 @@ type ArcsetMountOptions struct {
 func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountOptions) (*Index, error) {
 	arcsetID := opts.ArcsetID
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}

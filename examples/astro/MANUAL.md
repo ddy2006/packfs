@@ -10,11 +10,13 @@
 | EC shard | 24 |
 | 总 shard | 72 |
 
-需要 CGO（SQLite）和 Docker（只用于 PostgreSQL）。dataset-only 流程在第 8 步结束。
+需要 CGO（SQLite）和 Docker（只用于 PostgreSQL）。dataset-only 流程在第 6 步结束。
 
-本示例使用应用侧 planner 生成自定义 plan，并在 `dataset create` 时通过 `--plan-file` 应用；平台默认命名逻辑不变。
+本示例使用 README 生成的共享 plan，并在 `dataset create` 时通过 `--plan-file` 应用；平台默认命名逻辑不变。
 
-## 0. 目录约定
+## 0. 前置与目录约定
+
+按 [README.md](README.md) 的“统一数据准备”和“自定义 shard 计划”生成 `$RAW/dat` 与 `$PLAN_TSV`；以下是 CLI 操作。
 
 ```sh
 cd /path/to/packfs
@@ -22,37 +24,21 @@ export REPO="$PWD"
 export ASTRO_DATA="$REPO/examples/astro/data"
 export RAW="$ASTRO_DATA/raw"
 export OUT="$ASTRO_DATA/cli"
-export PLAN_TSV="$OUT/plan.tsv"
+export PLAN_TSV="$ASTRO_DATA/plan.tsv"
 
 mkdir -p "$OUT"/{bin,db,shard,meta,unpack,arcset}
 ```
 
-原始数据统一放在 `$RAW`，CLI 产物全部在 `$OUT`。
+原始数据统一放在 `$RAW`，共享 plan 为 `$PLAN_TSV`，CLI 产物全部在 `$OUT`。
 
-## 1. 生成原始数据
-
-```sh
-DATA_ROOT="$RAW" bash "$REPO/examples/astro/simulate.sh" \
-  "$REPO/examples/astro/dataset.def"
-
-find "$RAW/dat/1177938016" -type f | wc -l
-# 1920
-```
-
-每个文件只覆盖 1 秒，文件名格式：
-
-```text
-1177938016/1177938016_1177940019_ch133.dat
-```
-
-## 2. 编译 CLI
+## 1. 编译 CLI
 
 ```sh
 CGO_ENABLED=1 go build -o "$OUT/bin/packfs" ./cmd/cli
 export PACKFS="$OUT/bin/packfs"
 ```
 
-## 3. PostgreSQL
+## 2. PostgreSQL
 
 dataset-only 可跳过本节。arcset、EC、recover 需要 PostgreSQL。
 
@@ -78,30 +64,9 @@ export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:55433/packfs?sslmode=
 
 已有 PostgreSQL 时只需设置 `PACKFS_PG_URL`；旧库先执行 `packfs db migrate`。
 
-## 4. 生成应用 plan
+## 3. 创建 dataset 并应用 plan
 
-本示例的 planner 读取 `dataset.def` 和源文件名，按 channel、每 40 个文件一个 shard 生成 `plan.tsv`：
-
-```sh
-python3 "$REPO/examples/astro/gen-plan.py" \
-  --def "$REPO/examples/astro/dataset.def" \
-  --root-dir "$RAW/dat" \
-  --output "$PLAN_TSV"
-
-head -3 "$PLAN_TSV"
-```
-
-预期前几行：
-
-```text
-# packfs-plan v1
-shard_name	file_path	offset	size
-1177940019_1177940058_ch133.tar.zst	1177938016/1177938016_1177940019_ch133.dat	0	0
-```
-
-应用规则：`start_ts` 取首个文件时间戳，`end_ts` 取最后一个文件时间戳，右闭区间；扩展名由应用决定。
-
-## 5. 创建 dataset 并应用 plan
+使用 README 生成的 `$PLAN_TSV`：
 
 ```sh
 export DS_DB="$OUT/db/dataset.db"
@@ -138,7 +103,7 @@ echo "uid=$DS_UID shards=$SHARD_COUNT"
 
 plan 校验失败时 `dataset create` 整体失败，不会留下半成品 dataset。
 
-## 6. 打包并导入全部 shard
+## 4. 打包并导入全部 shard
 
 ```sh
 for seq in $(seq 0 $((SHARD_COUNT - 1))); do
@@ -157,7 +122,7 @@ done
 # 48
 ```
 
-## 7. mark-built 与 SHA-256 校验
+## 5. mark-built 与 SHA-256 校验
 
 ```sh
 "$PACKFS" dataset mark-built --dataset-db="$DS_DB"
@@ -173,7 +138,7 @@ shasum -a 256 "$SHARD_PATH"
 
 两个 SHA-256 应相同。`mark-built` 后 dataset SQLite 变为只读。
 
-## 8. 解包校验
+## 6. 解包校验
 
 ```sh
 "$PACKFS" shard unpack \
@@ -186,7 +151,7 @@ find "$UNPACK_ROOT" -type f | wc -l
 
 dataset-only 流程到这里结束。以下步骤需要 PostgreSQL。
 
-## 9. 创建 arcset 并导入 DATA
+## 7. 创建 arcset 并导入 DATA
 
 ```sh
 export ARC_DIR="$OUT/arcset"
@@ -205,14 +170,17 @@ export AS_ID=$(printf '%s' "$AS_JSON" | python3 -c \
 echo "arcset_id=$AS_ID"
 
 "$PACKFS" arcset append --id="$AS_ID" --dataset-db="$DS_DB"
-"$PACKFS" arcset import-data --id="$AS_ID"
+for seq in $(seq 0 $((SHARD_COUNT - 1))); do
+  "$PACKFS" arcset import-data-shard --id="$AS_ID" \
+    --dataset-uid="$DS_UID" --dataset-seq="$seq" >/dev/null
+done
 
 "$PACKFS" shard path --arcset-id="$AS_ID" --tsv | head
 ```
 
 `arcset append` 不冻结 dataset；DATA 副本仍指向 `$SHARD_ROOT`。
 
-## 10. 生成 PAD/EC 并导入
+## 8. 生成 PAD/EC 并导入
 
 ```sh
 "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
@@ -240,7 +208,7 @@ done
 
 本例每个 stripe 都是满的，PAD 数为 0；EC 共 24 个。
 
-## 11. stripe 校验、完成、导出
+## 9. stripe 校验、完成、导出
 
 ```sh
 "$PACKFS" stripe list --arcset-id="$AS_ID" --json | python3 -c '
@@ -257,7 +225,7 @@ done
 
 `stripe validate` 应输出 `failed=0`；`arcset complete` 输出 `status=completed`；导出生成 `$ARC_DIR/arcset.json`。
 
-## 12. 恢复验证
+## 10. 恢复验证
 
 选一个可用的 DATA 副本并删除：
 
@@ -318,7 +286,7 @@ test "$DB_SUM" = "$(shasum -a 256 "$ARC_DIR/$LOST_PATH" | awk '{print $1}')" \
 
 注意：恢复演练删除了 dataset 下的一个物理 DATA shard，恢复副本写到了 `$ARC_DIR/$LOST_PATH`。逻辑 shard 仍是 48 个，但 `$SHARD_ROOT` 下会少一个文件。
 
-## 13. 可选：FUSE 挂载
+## 11. 可选：FUSE 挂载
 
 Linux 上可用；macOS 需要可用的 FUSE 实现。
 
@@ -338,7 +306,7 @@ arcset 挂载需要 PostgreSQL：
 "$PACKFS" fs umount --mount-point="$OUT/mnt-arcset"
 ```
 
-## 14. 清理
+## 12. 清理
 
 ```sh
 docker rm -f packfs-pg-astro-cli >/dev/null 2>&1 || true
@@ -350,13 +318,12 @@ rm -rf "$OUT"
 
 | 步骤 | 预期 |
 |---|---|
-| planner | `plan.tsv` 有 48 个不同 `shard_name` |
 | dataset create | 1920 个文件，`shard_count=48`，首个 shard 名为 `1177940019_1177940058_ch133.tar.zst` |
 | pack + import | 48 个 `packed` shard |
 | mark-built | `status=built`，SQLite 只读 |
 | shard path | `available=true`，SHA-256 与文件一致 |
 | shard unpack | 1920 个文件 |
-| arcset import-data | 48 个 DATA |
+| arcset import-data-shard | 48 个 DATA |
 | stripe pad | 每个 stripe `pads=0` |
 | stripe ec | 12 个 stripe，24 个 EC |
 | validate | 每个 stripe `failed=0` |

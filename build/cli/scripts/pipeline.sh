@@ -22,12 +22,12 @@ require_pg
 
 dataset_name="${PACKFS_DATASET_NAME:-}"
 arcset_name="${PACKFS_ARCSET_NAME:-packfs-$(date -u +%Y%m%d-%H%M%S)}"
+shard_max_bytes="${PACKFS_SHARD_MAX_BYTES:-1073741824}"
 
 create_args=(--root-dir="$SOURCE_ROOT")
 [ -n "$dataset_name" ] && create_args+=(--name="$dataset_name")
 [ -n "${PACKFS_FORMAT:-}" ] && create_args+=(--format="$PACKFS_FORMAT")
 [ -n "${PACKFS_COMPRESS:-}" ] && create_args+=(--compress="$PACKFS_COMPRESS")
-[ -n "${PACKFS_SHARD_MAX_BYTES:-}" ] && create_args+=(--shard-max-bytes="$PACKFS_SHARD_MAX_BYTES")
 [ -n "${PACKFS_GROUP_REGEX:-}" ] && create_args+=(--group-regex="$PACKFS_GROUP_REGEX")
 [ -n "${PACKFS_GROUP_INDEX:-}" ] && create_args+=(--group-index="$PACKFS_GROUP_INDEX")
 [ -n "${PACKFS_GROUP_SIZE:-}" ] && create_args+=(--group-size="$PACKFS_GROUP_SIZE")
@@ -48,15 +48,23 @@ log "pipeline: dataset unpack (data plane)"
 data-dataset-unpack.sh
 
 log "pipeline: arcset create"
-meta-arcset-create.sh --name="$arcset_name" --target-root="$ARC_ROOT"
+meta-arcset-create.sh --name="$arcset_name" --target-root="$ARC_ROOT" \
+    --shard-max-bytes="$shard_max_bytes"
 
 arcset_id="$(arcset_id_from_result)"
 [ -n "$arcset_id" ] || die "arcset create did not produce an arcset_id"
 
-log "pipeline: arcset append/import-data (metadata plane)"
+log "pipeline: arcset append/import-data-shard (metadata plane)"
 meta-arcset-append.sh --id="$arcset_id" \
     --dataset-result "${RESULT_ROOT}/dataset-pack.result"
-meta-arcset-import-data.sh --id="$arcset_id"
+dataset_uid="$(result_get "${RESULT_ROOT}/dataset-create.result" dataset_uid)"
+shard_count="$(result_get "${RESULT_ROOT}/dataset-pack.result" shard_count)"
+[ -n "$dataset_uid" ] || die "dataset_uid not found in dataset-create.result"
+[ -n "$shard_count" ] || die "shard_count not found in dataset-pack.result"
+for seq in $(seq 0 $((shard_count - 1))); do
+    meta-arcset-import-data.sh --id="$arcset_id" \
+        --dataset-uid="$dataset_uid" --dataset-seq="$seq"
+done
 
 log "pipeline: PAD (data plane) + import-parity (metadata plane)"
 pad_root="${META_ROOT}/arcset-pad"

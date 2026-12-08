@@ -65,7 +65,7 @@
 已实现并验收：
 
 - dataset：`dataset create` 计划、`shard pack`、`dataset import-shard`、`dataset mark-built`、`dataset list-shards`、副本登记。
-- arcset 控制面：`create`、`append`（不冻结）、`import-data`、`import-parity`、`import-recovered`、`complete`、`expand`、`export`、`list/show`。complete 只做布局完整性检查。
+- arcset 控制面：`create`、`append`（不冻结）、`import-data-shard`、`import-parity`、`import-recovered`、`complete`、`expand`、`export`、`list/show`。complete 只做布局完整性检查。
 - 数据面：`shard pack/preload/unpack/copy/verify/path`、`stripe list/show/pad/ec/validate/recover`。EC/PAD/recover 只输出文件和 TSV。P0 流式路径和 `--io-mode=stream|legacy` 已接入。
 - FUSE：dataset/arcset 索引、bin/tar 读取、`fs mount/list/umount/fsck`、OS 挂载表；Linux FUSE3 实测通过。
 - `examples/astro/MANUAL.md` 与 `examples/astro/full-pipeline.sh` 已按新 CLI 更新。

@@ -95,21 +95,21 @@ arcset:          building ──> completed
 
 当前实现：`stripe ec` / `stripe pad` 生成 EC/PAD 文件，`arcset import-parity` 写元数据；一次一个 stripe。参数约束：k 1..24；m 为 0 或 `{2,4,6}`；`k+m ≤ 24`。`m=0` 表示不启用 EC。
 
-> 数据面命令为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data/import-parity/import-recovered`；对象模型见 `docs/design/objects.md`。
+> 数据面命令为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data-shard/import-parity/import-recovered`；对象模型见 `docs/design/objects.md`。
 
 100GB 级 shard 使用 `internal/ec/stream.go` 的分块流式编码/恢复/校验；旧 `internal/ec` 非流式 API 仅供测试兼容。
 
 ```sh
 # 创建 arcset 时指定 EC 参数（--ec=8 表示无 EC）
-packfs arcset create --name=my-arc --target-root=/data/arc --ec=8+4
+packfs arcset create --name=my-arc --target-root=/data/arc --ec=8+4 --shard-max-bytes=1073741824
 
 # dataset 计划/打包/导入
-packfs dataset create --root-dir=/data/source
+packfs dataset create --root-dir=/data/source --shard-max-bytes=1073741824
 packfs shard pack --dataset-seq=0 --metadata-out=/work/meta/0
 packfs dataset import-shard --metadata-dir=/work/meta/0
 packfs dataset mark-built
 packfs arcset append --id=1
-packfs arcset import-data --id=1
+packfs arcset import-data-shard --id=1 --dataset-uid=<uid> --dataset-seq=0
 
 # EC/PAD（数据面 + 元数据面；按 stripe 循环）
 packfs stripe pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/work/pad

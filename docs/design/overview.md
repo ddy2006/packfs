@@ -46,7 +46,7 @@ dataset create（计划）
   -> shard pack + dataset import-shard（逐个 DATA shard）
   -> dataset mark-built（校验 checksum/数量，冻结 SQLite）
   -> arcset append（注册 relation，不冻结 dataset）
-  -> arcset import-data（登记 DATA placement）
+  -> arcset import-data-shard（登记 DATA placement）
   -> stripe pad -> arcset import-parity
   -> stripe ec -> arcset import-parity
   -> stripe list / stripe show（只读检查）
@@ -59,7 +59,7 @@ dataset create（计划）
 - 控制面只写 SQLite/PG；数据面命令输出 TSV/文件，控制面再导入。
 - `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` 检查实际 shard 数；`stripe validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
 - `arcset complete` 只检查 PG 布局完整性并置 `completed`；不读 shard、不更新 `health`。`completed` 表示可导出，不表示全量校验通过。
-- `arcset append` 校验 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes`；不一致直接报错，修改参数需新建 dataset/arcset。
+- `arcset append` 校验 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes`；`shard_max_bytes` 必须 > 0 且一致，不一致直接报错，修改参数需新建 dataset/arcset。
 - 不再使用 `dataset finalize`；首版不提供 `dataset rebuild` / `arcset rebuild`。
 - 目标固定目录、副本与定位模型见 [shard-location.md](shard-location.md)；命令语义与状态矩阵见 [commands-db.md](commands-db.md)。
 
@@ -85,7 +85,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 stripe:          open ──pad/ec──> full ──import-parity──> ec_ready
                     ▲                 │                       │
-                    └── stale <───────┴── import-data / import-recovered ─┘
+                    └── stale <───────┴── import-data-shard / import-recovered ─┘
 
 arcset:          building ──> completed
                     ▲             │
@@ -117,7 +117,7 @@ arcset:          building ──> completed
 - 参数约束：k 范围 1..24；m 为 0 或 `{2,4,6}`；工程约束 `k+m ≤ 24`。
 - `m=0` 表示不启用 EC，只生成 k 个 DATA shard，无 EC/PAD。
 - 100GB 级 shard 必须使用 [ec-streaming.md](ec-streaming.md) 的分块流式编码/恢复/校验，禁止整 shard 读入内存。
-- EC/PAD 命名、条带/分区计算、PAD 复用见 [arcset-lifecycle.md](arcset-lifecycle.md)。
+- EC/PAD 命名、条带/分区计算、PAD 替换见 [arcset-lifecycle.md](arcset-lifecycle.md)。
 - 恢复：定位 stripe/position -> 收集存活 shard -> 分块重建 -> 流式校验；重建 SHA-256 必须与原记录一致，不更新 checksum。
 - `m=0` 时任意 DATA shard 丢失都无法恢复。
 - 首版不实现 `arcset rebuild`；修改 EC 参数需新建 arcset 重新构建。
@@ -131,7 +131,7 @@ arcset:          building ──> completed
 ## 9. 幂等性与一致性
 
 - dataset SQLite：`dataset import-shard` 按 `(dataset, seq)` 幂等 upsert。
-- PG：`t_stripe` 按 `(arcset, group_no, stripe_seq)` 幂等；`t_shard` 按 `(stripe, pos)` 和 `(dataset_ref, seq)` 幂等；`arcset import-data` / `import-recovered` / `import-parity` 可按 checksum 重试。
+- PG：`t_stripe` 按 `(arcset, group_no, stripe_seq)` 幂等；`t_shard` 按 `(stripe, pos)` 和 `(dataset_ref, seq)` 幂等；`arcset import-data-shard` / `import-recovered` / `import-parity` 可按 checksum 重试。
 - 控制面串行：同一 stripe 的 import/ec/validate/complete 由外部 router 串行调用；packfs 不内置 arcset 锁。
 - 数据面可并行：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 必须幂等。
 

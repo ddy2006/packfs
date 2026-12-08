@@ -58,7 +58,7 @@ func RunStripe(ctx context.Context, pool *pgxpool.Pool, opts StripeOptions) (*St
 		return nil, err
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
+	a, err := store.FindByIDBasic(ctx, opts.ArcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}

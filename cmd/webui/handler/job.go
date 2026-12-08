@@ -28,8 +28,6 @@ type createJobRequest struct {
 	Format         string            `json:"format"`
 	Compress       string            `json:"compress"`
 	ShardMaxBytes  int64             `json:"shard_max_bytes"`
-	ShardSortRegex string            `json:"shard_sort_regex"`
-	ShardSortIndex string            `json:"shard_sort_index"`
 	GroupRegex     string            `json:"group_regex"`
 	GroupIndex     int               `json:"group_index"`
 	GroupSize      int               `json:"group_size"`
@@ -162,8 +160,8 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 	if req.PlanFile != "" && !filepath.IsAbs(req.PlanFile) {
 		return nil, fmt.Errorf("plan_file must be an absolute path")
 	}
-	if req.ShardMaxBytes < 0 {
-		return nil, fmt.Errorf("shard_max_bytes must not be negative")
+	if req.ShardMaxBytes <= 0 {
+		return nil, fmt.Errorf("shard_max_bytes must be positive")
 	}
 	if req.Format != "" {
 		if err := shard.ValidateFormat(req.Format); err != nil {
@@ -211,8 +209,11 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 		if a.Groups < 0 {
 			return nil, fmt.Errorf("arcset.groups must not be negative")
 		}
-		if a.ShardMaxBytes < 0 {
-			return nil, fmt.Errorf("arcset.shard_max_bytes must not be negative")
+		if a.ShardMaxBytes <= 0 {
+			return nil, fmt.Errorf("arcset.shard_max_bytes must be positive")
+		}
+		if req.ShardMaxBytes != a.ShardMaxBytes {
+			return nil, fmt.Errorf("shard_max_bytes must match arcset.shard_max_bytes")
 		}
 	}
 
@@ -230,7 +231,7 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 	steps = append(steps,
 		"arcset.create",
 		"arcset.append",
-		"arcset.import_data",
+		"arcset.import_data_shard",
 	)
 	if ecCfg.M > 0 {
 		steps = append(steps,
@@ -249,21 +250,19 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 
 func jobParams(req *createJobRequest) map[string]any {
 	p := map[string]any{
-		"type":             req.Type,
-		"root_dir":         req.RootDir,
-		"name":             req.Name,
-		"shard_root":       req.ShardRoot,
-		"plan_file":        req.PlanFile,
-		"format":           req.Format,
-		"compress":         req.Compress,
-		"shard_max_bytes":  req.ShardMaxBytes,
-		"shard_sort_regex": req.ShardSortRegex,
-		"shard_sort_index": req.ShardSortIndex,
-		"group_regex":      req.GroupRegex,
-		"group_index":      req.GroupIndex,
-		"group_size":       req.GroupSize,
-		"verify_checksum":  req.verifyChecksum(),
-		"export":           req.Export,
+		"type":            req.Type,
+		"root_dir":        req.RootDir,
+		"name":            req.Name,
+		"shard_root":      req.ShardRoot,
+		"plan_file":       req.PlanFile,
+		"format":          req.Format,
+		"compress":        req.Compress,
+		"shard_max_bytes": req.ShardMaxBytes,
+		"group_regex":     req.GroupRegex,
+		"group_index":     req.GroupIndex,
+		"group_size":      req.GroupSize,
+		"verify_checksum": req.verifyChecksum(),
+		"export":          req.Export,
 	}
 	if req.Arcset != nil {
 		p["arcset"] = map[string]any{

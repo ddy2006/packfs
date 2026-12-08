@@ -25,8 +25,11 @@ packfs arcset create --name=arc2 --target-root=/data/arcsets/arc2 \
 - `partition-width`：partition 目录数字位数，默认 2，最大 3；创建后不可修改。
 - `seq-width`：文件名中条带序号的零填充位数，默认 3，允许 1..5；创建后不可修改，固定宽度，超过范围直接报错。
 - `partition-capacity`：单个分区的容量；packfs 不关心它是磁带还是磁盘，也不关心是否压缩。
+- `shard-max-bytes`：必填且 > 0；同一 arcset 下所有 dataset 的 `shard_max_bytes` 必须与 arcset 一致。`arcset append` 校验该值。
+- `stripes_per_group = floor(partition_capacity / shard_max_bytes)`：`arcset create` 自动推导并写入 `t_arcset.metadata`，后续 placement 只读该参数；结果必须 ≥ 1。允许人工调整 metadata，但已有 DATA shard 后修改会改变逻辑映射，必须重建 arcset。
 - 容量：
   - 可用数据容量（规划值） = `k × group_count × partition_capacity`
+  - 逻辑 DATA 槽位 = `k × group_count × stripes_per_group`
   - 原始容量 = `(k+m) × group_count × partition_capacity`；`m=0` 时两者相等。
 - 每个 partition 维护：
   - `partition_capacity`：总容量；
@@ -125,68 +128,71 @@ seq=6  D D D D E E
 - 不记录 relation 的 registered/absorbed 状态；arcset `t_shard` 中 DATA 行是否存在表示该 shard 是否已导入。
 - 一个 dataset SQLite 只加入一个 arcset；需要第二份归档时重新创建 dataset。
 
-## 4. shard 排序
+## 4. dataset 逻辑顺序
 
-dataset 增加两个属性，用于从文件名提取排序键：
+- `t_shard.seq`（`dataset_seq`）是 dataset 内唯一权威顺序。
+- 默认计划：`dataset create` 按文件扫描/分组顺序分配 seq。
+- 自定义计划：`plan.tsv` 的行顺序决定 seq；同一 `shard_name` 首次出现的顺序分配。
+- 不再支持 `shard_sort_regex` / `shard_sort_index`，运行时也不排序。需要自定义顺序时，在生成 `plan.tsv` 的脚本里完成排序。
+- `arcset import-data-shard` 只使用 `dataset_seq`；导入顺序不影响逻辑位置。
 
-```text
-shard_sort_regex: ^ch(\d+)_(\d+)\.tar$
-shard_sort_index: 1,2
-```
+### 4.1 作用边界
 
-- `shard_sort_regex`：Go RE2 正则，匹配 dataset 阶段的原始 shard 文件名（不含分区前缀）；捕获组从 1 开始编号。
-- `shard_sort_index`：逗号分隔的捕获组编号，按从前到后排序；先按第 1 个、再按第 2 个……
-- 比较规则：两侧都是数字时按数值，否则按字符串；全部相等时以 `t_shard.seq` 或原文件名兜底。
-- 未设置时，按 `t_shard.seq` 或 `logical_path` 兜底。
-- 正则不匹配、捕获组不存在、`shard_sort_index` 为空 → append 时报错。
-- `shard_sort_*` 不使用 `group_regex` / `group_index` 别名，避免与“分区组”混淆；`dataset create --group-regex/--group-index/--group-size` 是文件分组参数，不属于排序别名。
-
-### 4.1 排序的作用边界
-
-- 排序只决定 dataset 内 DATA shard 的逻辑顺序，不在 dataset SQLite 中产生 `partition` / `stripe_seq` / `pos` 等物理位置字段。
-- `arcset import-data` 将 relation `append_order` 与每个 dataset 的排序结果合成全局逻辑序列，再映射为目标 arcset 的 `group_no` / `stripe_seq` / `pos` / `partition`。
-- dataset 的 `t_shard.seq` 是本地序号，不直接等于 arcset 的条带 `seq`；映射后以 `t_stripe.group_no` / `stripe_seq` 和 `t_shard.pos` / `partition` 为准。
-- 排序不改变 shard 内容、checksum 或原文件名；arcset 阶段只增加 partition 目录和文件名前缀。
-- 不保证同一 dataset 的 shard 在物理上连续；PAD 复用会使后 append 的 dataset 填入较早的 stripe。
+- 逻辑顺序只决定 DATA shard 的全局槽位，不在 dataset SQLite 中产生 `partition` / `stripe_seq` / `pos` 等物理位置字段。
+- `global_order = 前面 dataset 的 shard_count 之和 + dataset_seq`；前面的 dataset 按 `append_order` 确定。
+- dataset 的 `t_shard.seq` 是本地序号；映射后以 `t_stripe.group_no` / `stripe_seq` 和 `t_shard.pos` / `partition` 为准。
+- 顺序不改变 shard 内容、checksum 或原文件名；arcset 阶段只增加 partition 目录和文件名前缀。
+- 同一 dataset 的 shard 可以乱序导入；条带允许暂时存在空洞，后续 shard 填入。
 - 首版不支持将已有 dataset 从一个 arcset 迁移到另一个 arcset；需要第二份归档时重新创建 dataset。
 
-## 5. 排序、填充与扩容
+## 5. 逻辑位置、填充与扩容
 
-### 5.1 逻辑顺序与物理填充
+### 5.1 逻辑位置公式
 
-1. dataset 按 append 顺序形成逻辑序列；每个 dataset 内按 `shard_sort_*` 排序，未配置时按 `t_shard.seq` / 原文件名兜底。
-2. 没有可复用 PAD 时，从 group 0 开始按 stripe `seq=0,1,2...` 顺序创建新条带；group 0 用完再 group 1。
-3. 有 PAD 时，物理填充优先复用最早 group 的最早未满 stripe；因此后 append 的 dataset 可能占用较早的物理位置，这是预期行为。
+```text
+global_order  = 前面 dataset 的 shard_count 之和 + dataset_seq
+stripe_global = global_order / k
+group_no      = stripe_global / stripes_per_group
+stripe_seq    = stripe_global % stripes_per_group
+pos           = global_order % k
+```
+
+`partition` 按 `layout`：
+
+```text
+raid3: group_no * (k+m) + pos
+raid5: group_no * (k+m) + ((pos + stripe_seq) % (k+m))
+```
+
+- 所有序号 0-based。
+- 一个 group 有 `stripes_per_group` 个条带，每个条带 k 个逻辑 DATA 槽位。
+- 总逻辑 DATA 槽位 = `k × group_count × stripes_per_group`；`global_order` 超出时报错，人工 `arcset expand`。
+- 只要 `global_order` 在容量内，任意 `dataset_seq` 都可直接导入；例如 0、1、3、2 合法。
+- 允许逻辑槽位暂时空洞；同一个 stripe 的后续 shard 到达后直接填入对应 `pos`。
 
 ### 5.2 条带与分区分配
 
-1. 每个 stripe 取 k 个 data shard，按顺序放入 `pos=0..k-1`；`partition` 按 `layout` 计算（见 §2）：raid3 为 `group_no×(k+m)+pos`，raid5 为 `group_no×(k+m)+((pos+seq)%(k+m))`。
-2. `m>0` 时，当前 stripe 不足 k 个用 PAD（0 字节）补齐缺失位置；`m=0` 时不补 PAD，最后一条带可不足 k，后续 append 直接填充空位。PAD 不消耗 `used_capacity`。
-3. data shard 构建完成后按实际压缩后大小决定分区；arcset 模式下 `shard_max_bytes` 必须 > 0 且 ≤ `partition_capacity`。
-4. 条带 `padded_size` = 该条带最大 data shard 大小；EC shard 大小 = `padded_size`，较小的 data shard 在 EC 计算时补零。
-5. 放置一个 stripe 前，同时检查其 k 个数据分区和 m 个 EC 分区的 `available_capacity`（`m=0` 时只检查 k 个数据分区）；不足则尝试下一 group，所有 group 无空间则报错，人工 `arcset expand`。
-6. 每个 shard 落位后按实际大小更新分区 `used_capacity` / `available_capacity`；DATA 与 EC 计入，PAD 为 0。
-7. 当前 group 放不下下一个完整 stripe 时，使用下一 group；所有 group 无空间则报错，等待人工扩容。
-8. 一个 partition 可容纳多个 stripe 的 shard；`seq` 在 group 内递增。
-9. 条带 / `seq` / `pos` 统一 0-based；新设计不考虑现有 DB 的 1-based 兼容，旧库通过重建迁移。
+1. 条带按 `(arcset, group_no, stripe_seq)` 幂等创建/复用；不使用“最早未满条带”动态扫描。
+2. `m>0` 时，缺失的 DATA 位置可用 PAD（0 字节）补齐；`m=0` 时不补 PAD，最后一条带可不足 k，后续 dataset 继续填充。
+3. 每个 shard 导入前检查目标 partition 的实际使用量：`used_capacity + shard.file_size <= partition_capacity`；不足直接报错，不换组。
+4. `used_capacity` 按 `SUM(t_shard.file_size)` 计算，DATA 与 EC 计入，PAD 为 0。
+5. 每个 stripe 在每个 partition 最多一个 shard；一个 partition 可容纳多个条带的 shard。
+6. 条带 `padded_size` = 该条带最大 DATA shard 大小；EC shard 大小 = `padded_size`，较小的 DATA 在 EC 计算时补零。
+7. `shard_max_bytes` 是推导 `stripes_per_group` 的上界；实际压缩后大小仍以导入时容量检查为准。
 
-### 5.3 PAD 复用与条带重算（仅 m>0）
+### 5.3 PAD 替换与条带重算（仅 m>0）
 
-`m=0` 时不存在 PAD 复用与 EC 重算：直接填充最早 group 的最早未满条带。
-
-新增 dataset 时：
-
-1. 优先填充最早 group 的最早未满 stripe 的 PAD 位置；若新 shard 放不进目标分区 `available_capacity`，直接报错，人工 `arcset expand` 或调整后再试。
-2. 被填充的 stripe 必须整体重算 EC：`arcset import-data` 在该 stripe 已有 EC 行或 `ec_state=ready/stale` 时置为 `stale`（从未有 EC 则保持 `pending`），再跑 `stripe ec` 重新生成 m 个 EC；`arcset import-parity` 成功后恢复 `ready`。
-3. 重算后更新 DATA/EC 分区的 `used_capacity` / `available_capacity`（EC 大小可能变化）。
-4. 新数据填满已有 PAD 后，继续创建新 stripe；所有 group 无空间则报错，等待人工扩容。
+1. 目标逻辑槽位已有 PAD 时，`arcset import-data-shard` 直接替换该 PAD 行为 DATA。
+2. 被替换的 stripe 必须整体重算 EC：若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除 EC 行并置为 `stale`；从未有 EC 则保持 `pending`。
+3. 再跑 `stripe ec` 重新生成 m 个 EC；`arcset import-parity` 成功后恢复 `ready`。
+4. 先 `stripe pad` 后导入 DATA 是允许的；已生成的 EC 会失效，必须重算。
 5. packfs 不实现流水线调度；每个 stripe 的 EC 操作必须幂等，外部调度器可并行/重试。
 
 ### 5.4 持久化
 
 不新增 `t_partition` 表：
 
-- `partition_capacity` 存在 arcset metadata；
+- `partition_capacity`、`shard_max_bytes`、`stripes_per_group` 存在 arcset metadata；
 - `used_capacity` 由 `SUM(t_shard.file_size) JOIN t_stripe ON t_stripe.id=t_shard.stripe WHERE t_stripe.arcset=? AND t_shard.partition=?` 计算。
 - `available_capacity = partition_capacity - used_capacity`；
 - `partition_count = group_count × (k+m)`，由 `group_count` 推导。
@@ -200,7 +206,8 @@ packfs arcset expand --id=1 --add-groups=2
 ```
 
 - 增加 `group_count`，追加 `add-groups × (k+m)` 个 partition；已有 shard 与 stripe 不变。
-- 新数据先复用旧 group 的 PAD，再使用新 group。
+- `stripes_per_group` 不变；已有 `global_order -> location` 映射不变。
+- 新容量位于更高的 `global_order`；后续 dataset 按逻辑顺序使用新 group。
 - `layout` 不随扩容改变。
 - 必须显式执行；没有空间时直接报错，不自动扩容。
 - `health != ok` 时不允许扩容。
@@ -231,7 +238,7 @@ packfs arcset expand --id=1 --add-groups=2
 
 ```text
 building
-  ├── m=0：import-data ──────────────────────┐
+  ├── m=0：import-data-shard ──────────────────────┐
   │                                          │
   └── m>0：stripe pad + import-parity        │
         → stripe ec + import-parity           │
@@ -248,7 +255,7 @@ building
 
 | status / phase | 含义 |
 |----------------|------|
-| `building` / `none` | 已创建但暂无 dataset，或 m=0 且 import-data 已完成 |
+| `building` / `none` | 已创建但暂无 dataset，或 m=0 且 import-data-shard 已完成 |
 | `building` / `data` | m>0 时存在 open stripe；数据 shard 构建中，append 允许 |
 | `building` / `ec` | m>0 且全部 stripe full，但存在 `pending` / `stale` 的 EC |
 | `completed` / `none` | 布局完整、可导出；不表示全量校验通过；可 append/expand |
@@ -275,18 +282,18 @@ failed ──外部补齐 shard──> degraded
 
 - `health` 与 `status` 正交：例如 `status=completed, health=degraded` 表示布局已完整但当前内容校验有问题。单 stripe `stripe validate` 不自动更新 `health`；全量汇总与状态更新由外部编排决定。
 - `m=0` 时没有 EC，任意 DATA shard 缺失都会使某组可用 shard 数 `< k`，直接置 `failed`，不存在 `degraded`→`recover` 路径。
-- `health != ok` 时暂停 append / expand / import-data（新增 placement）；允许 `stripe validate` / `stripe recover` / `stripe ec` / `arcset import-recovered` / `arcset import-parity` / `arcset complete` 等修复路径。complete 只检查布局，不代表数据已修复。
+- `health != ok` 时暂停 append / expand / import-data-shard（新增 placement）；允许 `stripe validate` / `stripe recover` / `stripe ec` / `arcset import-recovered` / `arcset import-parity` / `arcset complete` 等修复路径。complete 只检查布局，不代表数据已修复。
 - `stripe recover` 只重建 DATA，不重建 EC；EC 修复用 `stripe ec`。两者都只写文件和元数据，不更新 `health`；`parity_degraded` 是查询时由 stripe 派生的展示值。
 
 ### 6.3 操作矩阵
 
-| status | append | expand | import-data | import-recovered | import-parity | stripe validate | complete | export | stripe recover |
+| status | append | expand | import-data-shard | import-recovered | import-parity | stripe validate | complete | export | stripe recover |
 |--------|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
 | building | ✅ | ✅ | ✅ | ✅（修复已有 DATA） | ✅ | ✅ | ✅（m=0 DATA 完整；m>0 全部 ec_ready） | ❌ | ✅ |
 | completed | ✅（回 building） | ✅ | —（先 append） | ✅（修复已有 DATA） | ✅（修复 EC/PAD） | ✅ | ✅（幂等） | ✅ | ✅ |
 
 - `stripe pad` / `stripe ec` / `stripe recover` 是数据命令，不改变 arcset 状态；`import-parity` 写 EC/PAD 元数据。
-- `completed` 下 `import-recovered` / `import-parity` 只用于修复已有行，不改变 `status`；`import-data` 仍要求先 append 回到 `building`。
+- `completed` 下 `import-recovered` / `import-parity` 只用于修复已有行，不改变 `status`；`import-data-shard` 仍要求先 append 回到 `building`。
 - `stripe list` / `stripe show` 只读，不参与状态矩阵。
 - `complete` 只做元数据完整性检查；`export` 是快照，不是状态转换，可重复执行。
 - `health != ok` 时暂停新增 placement 的写操作；允许 stripe validate / recover / ec、arcset import-recovered / import-parity、complete 等修复路径。
@@ -308,18 +315,18 @@ failed ──外部补齐 shard──> degraded
 1. **append dataset**
    - 允许 dataset SQLite `status=building` 或 `built`；在 PG 注册 `t_dataset_ref` 与 `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
    - append 不构建 shard、不冻结 SQLite；冻结由 `dataset mark-built` 完成。
-   - 容量在 `arcset import-data` 时按实际 shard 大小检查；append 只注册关系。
-   - 不因其他 stripe 正在 EC 而阻塞；新数据复用 PAD 时，由 `import-data` 把受影响 stripe 置为 `stale`（已有/曾有 EC）；从未有 EC 则保持 `pending`。
+   - append 校验 dataset 的 `shard_max_bytes` 与 arcset 一致且 > 0；容量在 `arcset import-data-shard` 时按实际 shard 大小检查。
+   - 不因其他 stripe 正在 EC 而阻塞；替换目标 PAD 时，由 `import-data-shard` 把受影响 stripe 置为 `stale`（已有/曾有 EC）；从未有 EC 则保持 `pending`。
    - 若 arcset 为 `status=completed`，追加新 dataset 时回到 `building`。
 2. **import data**
-   - `arcset import-data` 批量或按 dataset/shard 导入；直接使用 dataset SQLite 中已 packed 的 DATA shard，不重新生成。
-   - 按 `(append_order, dataset_seq)` 顺序计算 placement，创建/复用 `t_stripe`，写 PG `t_shard(DATA)` + `t_shard_replica`。
+   - `arcset import-data-shard` 每次登记一个已 packed DATA shard；直接使用 dataset SQLite 中的 shard，不重新生成。
+   - 按 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算固定逻辑槽位，创建/复用 `t_stripe`，写 PG `t_shard(DATA)` + `t_shard_replica`；导入顺序任意。
    - **不移动/复制文件**；物理文件留在原副本，跨节点/介质由 `shard copy` 或下游完成。
    - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
-   - 若目标位置已有 PAD，替换 PAD 行；已有 EC 行或 `ec_state=ready/stale` 时删除 EC 行并置 `stale`，从未有 EC 则保持 `pending`。
+   - 若目标逻辑槽位已有 PAD，替换 PAD 行；已有 EC 行或 `ec_state=ready/stale` 时删除 EC 行并置 `stale`，从未有 EC 则保持 `pending`。
    - 每批完成后做数据阶段校验：文件存在、size、checksum、shard 数。
 3. **EC/PAD**
-   - `m=0` 时没有 EC/PAD：`import-data` 后即可 `arcset complete`；`stripe validate` 只报告 stripe DATA。
+   - `m=0` 时没有 EC/PAD：`import-data-shard` 后即可 `arcset complete`；`stripe validate` 只报告 stripe DATA。
    - `m>0` 时数据命令 `stripe ec` 按 stripe 生成 EC，`stripe pad` 为不满 stripe 生成 0 字节 PAD；两者都不写 PG。
    - `arcset import-parity` 消费 EC/PAD 元数据，写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`；EC 行齐全后把该 stripe `ec_state` 置为 `ready`，只导入 PAD 时保持 `pending`。
    - DATA 不在本节点时先用 `shard path` 查看副本，必要时 `shard copy` staging；不可访问则 `NEED_STAGE`。

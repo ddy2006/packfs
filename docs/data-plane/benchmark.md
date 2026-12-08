@@ -5,7 +5,7 @@
 > 关联：[local-io.md](local-io.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/commands-db.md](../design/commands-db.md)。
 > 原则：元数据面只记录，数据面计算；分块流式；单输出 SHA 不能拆段并行；先测瓶颈再优化。
 >
-> **2026-12 命令名迁移**：目标设计使用 `arcset import-parity`（原 `import-ec`）和 `arcset import-recovered`（原 `import-shard --metadata-dir`）。本文历史命令输出保留旧名，便于复现旧数据。
+> **2026-12 命令名迁移**：目标设计使用 `arcset import-data-shard`（原 `import-data`）、`arcset import-parity`（原 `import-ec`）和 `arcset import-recovered`（原 `import-shard --metadata-dir`）。本文历史命令输出保留旧名，便于复现旧数据。
 >
 > **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA SHA 校验；`--group` 缺省 0，`--stripe-seq` 必填；不读 EC，不做 RS，没有 `--stage` / `--deep`。EC 校验属于恢复流水线：按需取回 EC，用 `shard verify --checksum` 校验，集齐 k 个 survivor 后恢复。本文中旧的 stage/RS/两阶段/去重读数字保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
 >
@@ -182,7 +182,7 @@ p419 按操作比例（8MiB）：
 
 ```text
 raw source -> dataset create -> shard pack -> import-shard
-           -> mark-built -> arcset append/import-data -> EC
+           -> mark-built -> arcset append/import-data-shard -> EC
 ```
 
 两条线分开计时；端到端只在组件基准完成后做一次，不替代组件基准。

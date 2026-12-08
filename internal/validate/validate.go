@@ -65,7 +65,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Report, error)
 		return nil, fmt.Errorf("group and stripe-seq must be non-negative")
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
+	a, err := store.FindByIDBasic(ctx, opts.ArcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}
@@ -103,7 +103,7 @@ func RunArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Summar
 		return nil, fmt.Errorf("arcset ID is required")
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}

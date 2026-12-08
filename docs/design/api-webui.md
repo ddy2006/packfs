@@ -95,7 +95,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 |------|------|------|
 | POST | `/api/arcsets` | 创建 arcset |
 | POST | `/api/arcsets/{id}/append` | 注册 dataset，不冻结 |
-| POST | `/api/arcsets/{id}/import-data` | 批量或按 dataset/shard 登记 DATA placement |
+| POST | `/api/arcsets/{id}/import-data-shard` | 登记一个 DATA shard 的 placement；请求体 `{dataset_uid, dataset_seq}`，均必填 |
 | POST | `/api/arcsets/{id}/import-parity` | 导入 EC/PAD 元数据 |
 | POST | `/api/arcsets/{id}/import-recovered` | 导入 `stripe recover` 的 DATA 元数据 |
 | POST | `/api/arcsets/{id}/add-replica` | 交接后副本登记 |
@@ -113,7 +113,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 
 - Datasets 页签：创建计划；`New Pipeline` 提交 `dataset_pipeline` 或 `full_pipeline` job。提交后打开 job 抽屉，显示步骤时间线、状态、日志、取消和 dataset/arcset 跳转。
 - Dataset 详情抽屉：Overview / Files / Shards；支持 import-shard、add-replica、mark-built；每个 shard 展示 pack/unpack CLI 命令。
-- Arcset 详情抽屉：Overview / Datasets / Shards / EC Layout；支持 append、import-data、import-parity、import-recovered、副本、stripe list/show、validate、complete、expand、export。
+- Arcset 详情抽屉：Overview / Datasets / Shards / EC Layout；支持 append、import-data-shard、import-parity、import-recovered、副本、stripe list/show、validate、complete、expand、export。
 - EC Layout 只读展示 DATA/EC/PAD；编码与恢复命令由用户复制到 CLI。
 - Filesystem 展示挂载列表和 fsck；挂载/卸载只展示 CLI 命令。挂载列表是 `packfs-webui` 进程所在环境的本地视图；容器内只显示容器命名空间，宿主 FUSE 挂载需在宿主机用 CLI 查看。
 - 不展示介质/磁带状态；job 日志只反映当前进程内的执行。

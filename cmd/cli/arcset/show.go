@@ -52,6 +52,8 @@ func showCmd() *cobra.Command {
 				groups = 1
 			}
 			partitionCapacity := metaInt64(a.Metadata, "partition_capacity")
+			stripesPerGroup := metaInt64(a.Metadata, "stripes_per_group")
+			shardMaxBytes := metaInt64(a.Metadata, "shard_max_bytes")
 			dataCapacity := metaInt64(a.Metadata, "data_capacity")
 			rawCapacity := metaInt64(a.Metadata, "raw_capacity")
 			if dataCapacity == 0 {
@@ -78,6 +80,9 @@ func showCmd() *cobra.Command {
 				ecCfg.K, ecCfg.M, groups, groups*ecCfg.Total())
 			fmt.Printf("  Capacity: data=%s raw=%s per_partition=%s\n",
 				humanBytes(dataCapacity), humanBytes(rawCapacity), humanBytes(partitionCapacity))
+			logicalSlots := int64(groups) * int64(ecCfg.K) * stripesPerGroup
+			fmt.Printf("  Stripes/group: %d  ShardMaxBytes: %s  Logical DATA slots: %d\n",
+				stripesPerGroup, humanBytes(shardMaxBytes), logicalSlots)
 
 			fmt.Printf("Metadata:\n")
 			for _, key := range sortedKeys(a.Metadata) {

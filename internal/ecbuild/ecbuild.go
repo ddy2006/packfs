@@ -46,7 +46,7 @@ type meta struct {
 // Pad writes zero-byte PAD files for the missing DATA positions of one stripe.
 func Pad(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) {
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
+	a, err := store.FindByIDBasic(ctx, opts.ArcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}
@@ -62,7 +62,7 @@ func Pad(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error)
 		return nil, err
 	}
 	if st == nil {
-		return nil, fmt.Errorf("stripe group=%d seq=%d not found; run arcset import-data first",
+		return nil, fmt.Errorf("stripe group=%d seq=%d not found; run arcset import-data-shard for the DATA shards first",
 			opts.Group, opts.Stripe)
 	}
 	if st.DataCount+st.PadCount >= m.k {
@@ -125,7 +125,7 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 		return nil, err
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
+	a, err := store.FindByIDBasic(ctx, opts.ArcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}
@@ -141,7 +141,7 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 		return nil, err
 	}
 	if st == nil {
-		return nil, fmt.Errorf("stripe group=%d seq=%d not found; run arcset import-data first",
+		return nil, fmt.Errorf("stripe group=%d seq=%d not found; run arcset import-data-shard for the DATA shards first",
 			opts.Group, opts.Stripe)
 	}
 	if !st.Full(m.k) {

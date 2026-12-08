@@ -81,7 +81,7 @@
   - 0-based `stripe_seq` / `pos`；
   - 使用 partition 目录与 `<seq>D-...` / `<seq>E.<ext>` / `<seq>P.<ext>` 命名；
   - 不再使用旧的 `<stripe>D<position>_` 1-based 命名。
-- 编码器只接收最终文件路径；placement 由 `arcset import-data` 在 PG 中记录，恢复的 DATA 由 `arcset import-recovered` 更新，EC/PAD 由 `arcset import-parity` 记录。
+- 编码器只接收最终文件路径；placement 由 `arcset import-data-shard` 在 PG 中记录，恢复的 DATA 由 `arcset import-recovered` 更新，EC/PAD 由 `arcset import-parity` 记录。
 - EC/PAD 文件写入对应 partition 目录；PAD 0 字节。
 
 ## 7. 失败与恢复

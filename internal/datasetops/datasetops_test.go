@@ -84,10 +84,11 @@ func TestCreateDefaultShardRootIsPerDataset(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
-		RootDir: src,
-		Name:    "per-dataset",
-		DBDir:   dbDir,
-		Format:  "bin",
+		RootDir:       src,
+		Name:          "per-dataset",
+		DBDir:         dbDir,
+		Format:        "bin",
+		ShardMaxBytes: 1 << 20,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -110,10 +111,11 @@ func TestCreateStoreRootLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
-		RootDir:   src,
-		Name:      "store-layout",
-		StoreRoot: storeRoot,
-		Format:    "bin",
+		RootDir:       src,
+		Name:          "store-layout",
+		StoreRoot:     storeRoot,
+		Format:        "bin",
+		ShardMaxBytes: 1 << 20,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -147,10 +149,11 @@ func TestScanStoreRootLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
-		RootDir:   src,
-		Name:      "store-scan",
-		StoreRoot: storeRoot,
-		Format:    "bin",
+		RootDir:       src,
+		Name:          "store-scan",
+		StoreRoot:     storeRoot,
+		Format:        "bin",
+		ShardMaxBytes: 1 << 20,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -200,12 +203,13 @@ shard_name	file_path	offset	size
 	}
 
 	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
-		RootDir:   src,
-		Name:      "1177938016",
-		DatasetDB: dbPath,
-		Format:    "tar",
-		Compress:  "zstd",
-		PlanFile:  planPath,
+		RootDir:       src,
+		Name:          "1177938016",
+		DatasetDB:     dbPath,
+		Format:        "tar",
+		Compress:      "zstd",
+		ShardMaxBytes: 1 << 20,
+		PlanFile:      planPath,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -241,10 +245,11 @@ x.tar	missing.dat	0	0
 		t.Fatal(err)
 	}
 	if _, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
-		RootDir:   src,
-		DatasetDB: dbPath,
-		Format:    "tar",
-		PlanFile:  planPath,
+		RootDir:       src,
+		DatasetDB:     dbPath,
+		Format:        "tar",
+		ShardMaxBytes: 1 << 20,
+		PlanFile:      planPath,
 	}); err == nil {
 		t.Fatal("expected invalid plan error")
 	}

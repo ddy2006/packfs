@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `cmd/cli/`.
 
-> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用固定目录。命令见 `docs/design/commands-db.md`；数据面为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data/import-parity/import-recovered`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API 已删除。
+> **2026-12 设计**：CLI 按数据面/元数据面拆分，`--dataset-db` 缺省 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用固定目录。命令见 `docs/design/commands-db.md`；数据面为 `stripe pad/ec/validate/recover`，控制面为 `arcset import-data-shard/import-parity/import-recovered`。`examples/astro` 已迁移；WebUI 已切换到新 API；旧 API 已删除。
 
 ## 架构
 
@@ -68,7 +68,7 @@ packfs stripe validate --arcset-id=... [--group=0] --stripe-seq=N
 packfs stripe recover --arcset-id=... [--group=0] --stripe-seq=N [--io-mode=stream|legacy]
 
 # dataset 元数据面
-packfs dataset create --root-dir=... [--dataset-db=./dataset.db] [--plan-file=plan.tsv]
+packfs dataset create --root-dir=... --shard-max-bytes=... [--dataset-db=./dataset.db] [--plan-file=plan.tsv]
 packfs dataset import-shard --dataset-db=... --metadata-dir=...
 packfs dataset add-replica / remove-replica --dataset-db=...
 packfs dataset mark-built --dataset-db=...
@@ -76,9 +76,10 @@ packfs dataset list-shards --dataset-db=... [--state=planned|packed]
 packfs dataset list [--dataset-dir=...]
 
 # arcset 控制面
-packfs arcset create --name=... --target-root=... --ec=... --partition-capacity=...
+packfs arcset create --name=... --target-root=... --ec=... \
+  --partition-capacity=... --shard-max-bytes=...
 packfs arcset append --id=... [--dataset-db=./dataset.db]
-packfs arcset import-data --id=... [--dataset-uid=...] [--dataset-seq=N]
+packfs arcset import-data-shard --id=... --dataset-uid=... --dataset-seq=N  # 支持乱序
 packfs arcset import-recovered --id=... --metadata-dir=...
 packfs arcset import-parity --id=... --metadata-dir=...
 packfs arcset add-replica / remove-replica --id=...

@@ -5,7 +5,7 @@
 > 目标：为 `stripe ec`、`stripe validate`、`stripe recover` 的流式实现建立可重复基线；确定生成、校验、恢复的 CPU 并发、峰值内存和 I/O；为代码优化、机械盘 RAID/NVMe、不同内存/核数、单节点多实例和 k+m 选型提供依据；最终提高 EC 相关操作吞吐。
 > 数据面分块 I/O、SHA 生命周期、设备自适应和 `shardio` 设计见 [local-io.md](local-io.md)；validate/recover/pack/unpack/copy 的后续实验见 [benchmark.md](benchmark.md)。
 >
-> **2026-12 命令名迁移**：目标设计使用 `arcset import-parity`（原 `import-ec`）和 `arcset import-recovered`（原 `import-shard --metadata-dir`）。本文历史命令输出保留旧名，便于复现旧数据。
+> **2026-12 命令名迁移**：目标设计使用 `arcset import-data-shard`（原 `import-data`）、`arcset import-parity`（原 `import-ec`）和 `arcset import-recovered`（原 `import-shard --metadata-dir`）。本文历史命令输出保留旧名，便于复现旧数据。
 >
 > **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA SHA，不读 EC、不做 RS；EC 校验移到恢复流水线（`shard verify --checksum`）。本文中旧的 RS validate 数据保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
 >
@@ -418,7 +418,7 @@ packfs dataset import-shard --dataset-db="$DS_DB" --metadata-dir="$META/0"
 
 `run-case.sh` 已自动这样做；200 GB 每个源文件拆成两个 shard，必须走 `shard pack`。
 
-### 6.4 arcset 创建、append、import-data
+### 6.4 arcset 创建、append、import-data-shard
 
 ```sh
 AS_JSON=$(packfs arcset create \
@@ -434,7 +434,12 @@ AS_JSON=$(packfs arcset create \
 ARCSET_ID=$(printf '%s' "$AS_JSON" | jq -r .arcset_id)
 
 packfs arcset append --id="$ARCSET_ID" --dataset-db="$DS_DB"
-packfs arcset import-data --id="$ARCSET_ID"
+DATASET_UID=<dataset_uid>   # dataset create 输出
+SHARD_COUNT=<shard_count>   # dataset create 输出
+for seq in $(seq 0 $((SHARD_COUNT - 1))); do
+  packfs arcset import-data-shard --id="$ARCSET_ID" \
+    --dataset-uid="$DATASET_UID" --dataset-seq="$seq"
+done
 ```
 
 ### 6.5 生成：1 核与默认并发
@@ -842,7 +847,7 @@ preload-N.json / .err       # 25/50/100GB 默认
 import-N.json / .err
 arcset-create.json / .err
 arcset-append.json / .err
-import-data.json / .err
+import-data-shard-N.json / .err
 gen-1.stdout.log / .stderr.log
 gen-default.stdout.log / .stderr.log
 validate-1.stdout.log / .stderr.log

@@ -9,7 +9,7 @@
 
 - 在 WebUI 中提交一次串行全流程：
   `dataset create → shard pack → dataset import-shard → dataset mark-built → shard verify
-  → arcset create → arcset append → arcset import-data
+  → arcset create → arcset append → arcset import-data-shard
   → [stripe pad / arcset import-parity → stripe ec / arcset import-parity]
   → stripe validate → arcset complete`
 - 提供最小的 job 接口：创建、查询、日志、取消。
@@ -91,7 +91,7 @@ type Step struct {
 | 类型 | 步骤 |
 |------|------|
 | `dataset_pipeline` | dataset create → pack → import → mark-built → verify |
-| `full_pipeline` | dataset_pipeline + arcset create/append/import-data + 可选 EC + validate + complete（可选 export） |
+| `full_pipeline` | dataset_pipeline + arcset create/append/import-data-shard + 可选 EC + validate + complete（可选 export） |
 
 `full_pipeline` 的 `arcset.ec` 决定是否执行 EC 步骤：`k+0` 跳过 pad/ec；`k+m`（m>0）执行 pad 和 ec。
 
@@ -119,8 +119,6 @@ type Step struct {
   "format": "tar",
   "compress": "",
   "shard_max_bytes": 10485760,
-  "shard_sort_regex": "",
-  "shard_sort_index": "",
   "group_regex": "ch([0-9]+)",
   "group_index": 1,
   "group_size": 40,
@@ -238,7 +236,7 @@ HTTP 状态：
 |------|------|------|
 | `arcset.create` | `arcsetops.Create` | 记录 `arcset_id` |
 | `arcset.append` | `arcsetops.Append` | 使用 dataset SQLite；不冻结 dataset |
-| `arcset.import_data` | `builddata.BuildData` | 批量登记 DATA placement |
+| `arcset.import_data_shard` | `builddata.Importer.ImportShard` | 按 `dataset_seq` 逐个登记 DATA placement |
 | `stripe.pad` | CLI `stripe pad` | 仅在 `ec` 的 `m>0` 时执行；按 stripe 循环 |
 | `arcset.import_pad` | `arcsetops.ImportParity`（CLI `arcset import-parity`） | 导入 PAD 元数据 |
 | `stripe.ec` | CLI `stripe ec` | 仅在 `m>0` 时执行；按 stripe 循环 |
@@ -250,7 +248,7 @@ HTTP 状态：
 注意：
 
 - CLI 命令为 `arcset import-parity`。WebUI 的两个内部步骤 `arcset.import_pad` / `arcset.import_ec` 都映射到同一个导入逻辑。
-- `arcset.append` 会检查 dataset 的 `format`、`compress`、`shard_max_bytes` 与 arcset 现有配置是否一致；不一致时该步骤失败，不做自动覆盖。
+- `full_pipeline` 要求 dataset 与 arcset 的 `shard_max_bytes` 都 > 0 且相等；`arcset.append` 也会再次校验，不一致时该步骤失败，不做自动覆盖。
 - `m=0` 时跳过 `stripe.pad`、`arcset.import_pad`、`stripe.ec` 和 `arcset.import_ec`；这两个导入步骤都调用同一个 `arcset import-parity`。`stripe.validate` 仍按 stripe 校验 DATA。
 - `stripe.validate` 不置 `completed`；校验成功后由 `arcset.complete` 显式置 `completed`，再执行可选 export。
 - `completed` 只表示布局完整、可导出，不表示全量 SHA/EC 校验通过；UI 文案不要写“冻结”或“校验完成”。
@@ -266,7 +264,7 @@ HTTP 状态：
 - `dataset.verify`：`shards`、`issues`。
 - `arcset.create`：`arcset_id`、`partition_count`。
 - `arcset.append`：`dataset_key`、`append_order`。
-- `arcset.import_data`：`imported`。
+- `arcset.import_data_shard`：`imported`、`shards`。
 - `arcset.import_pad` / `arcset.import_ec`：`imported`。
 - `stripe.validate`：`stripes`、`failed_shards`。
 - `arcset.complete`：`status`、`shards`。
@@ -326,7 +324,7 @@ exec.CommandContext(ctx, packfsBin,
 以下步骤直接调用 `internal`，不执行 CLI：
 
 - `dataset.create`、`dataset.import`、`dataset.mark_built`
-- `arcset.create`、`arcset.append`、`arcset.import_data`
+- `arcset.create`、`arcset.append`、`arcset.import_data_shard`
 - `arcset.import_pad`、`arcset.import_ec`（都调用 `ImportParity`）
 - `stripe.validate`
 

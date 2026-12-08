@@ -55,7 +55,7 @@ func Append(ctx context.Context, pool *pgxpool.Pool, opts AppendOptions) (*Appen
 	}
 
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, opts.ArcsetID)
+	a, err := store.FindByIDBasic(ctx, opts.ArcsetID)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}
@@ -81,8 +81,21 @@ func inheritConfig(ctx context.Context, store *arcset.PGStore, a *arcset.Arcset,
 	if a.Metadata == nil {
 		a.Metadata = map[string]any{}
 	}
+	arcMax := metaInt64(a.Metadata, "shard_max_bytes")
+	if arcMax <= 0 {
+		return fmt.Errorf("arcset shard_max_bytes is not set")
+	}
+	dsMax := metaInt64(ds.Metadata, "shard_max_bytes")
+	if dsMax <= 0 {
+		return fmt.Errorf("dataset shard_max_bytes is not set")
+	}
+	if arcMax != dsMax {
+		return fmt.Errorf("dataset config mismatch: shard_max_bytes arcset=%d dataset=%d",
+			arcMax, dsMax)
+	}
+
 	changed := false
-	for _, key := range []string{"format", "compress", "shard_max_bytes"} {
+	for _, key := range []string{"format", "compress"} {
 		target, ok := a.Metadata[key]
 		if !ok {
 			if v, exists := ds.Metadata[key]; exists {

@@ -192,12 +192,13 @@ JSON 字段不是外键，键由业务代码写入。当前常用键如下。
 | `partition_width` | partition 目录数字位数 |
 | `seq_width` | shard 文件名 seq 位数 |
 | `partition_capacity` | 单 partition 规划容量（字节） |
+| `shard_max_bytes` | 创建时必填的 shard 大小上界；所有关联 dataset 必须一致 |
+| `stripes_per_group` | `floor(partition_capacity / shard_max_bytes)`，创建时写入，placement 只读 |
 | `data_capacity` | 可用数据容量（规划值） |
 | `raw_capacity` | 原始容量（规划值） |
 | `create_time` | 创建时间（RFC3339） |
 | `format` | append 时从 dataset 继承的 shard 格式 |
 | `compress` | append 时从 dataset 继承的压缩方式 |
-| `shard_max_bytes` | append 时继承的 shard 大小上限（如有） |
 
 ### `t_shard.metadata`
 

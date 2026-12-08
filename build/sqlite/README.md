@@ -137,10 +137,8 @@ DATA shard 的物理副本，构建期以本表为准。dataset 交接给 arcset
 | `total_bytes` | 扫描到的原始文件总字节数 |
 | `format` | shard 格式：`bin` / `tar` / `iso` |
 | `compress` | 压缩方式：空、`zstd`、`xz`、`segment:zstd`、`segment:xz` |
-| `shard_max_bytes` | 单个 shard 的目标大小上限；0 表示不限制 |
+| `shard_max_bytes` | 单个 shard 的目标大小上限；`dataset create` 必填且 > 0，加入 arcset 时还必须与 arcset 一致 |
 | `shard_root` | DATA shard 输出根目录的绝对路径 |
-| `shard_sort_regex` | 从文件名提取 shard 排序键的正则 |
-| `shard_sort_index` | 排序键捕获组编号，逗号分隔 |
 | `group_regex` | 文件分组正则 |
 | `group_index` | 分组捕获组编号 |
 | `group_size` | 每组最大文件数；0 表示不限制 |
@@ -155,7 +153,7 @@ DATA shard 的物理副本，构建期以本表为准。dataset 交接给 arcset
 3. `dataset import-shard` 写 `t_shard.state=packed`、大小、checksum 和 `t_shard_replica`。
 4. `dataset mark-built` 校验全部 DATA shard，置 `status=built`，冻结 SQLite。
 5. `arcset append` 把 `uid`、`name`、`sqlite_path` 和 metadata 快照写入 PG；不冻结 SQLite。
-6. `arcset import-data` 后，PG 的 `t_shard` / `t_shard_replica` 成为 arcset 定位权威；dataset SQLite 的副本记录只作历史快照。
+6. `arcset import-data-shard` 后，PG 的 `t_shard` / `t_shard_replica` 成为 arcset 定位权威；dataset SQLite 的副本记录只作历史快照。
 
 ## 6. 相关文档
 

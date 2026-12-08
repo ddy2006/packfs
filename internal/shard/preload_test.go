@@ -27,7 +27,7 @@ func TestPreloadOneExistingShard(t *testing.T) {
 	}
 	res, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
 		RootDir: src, Name: "preload", DatasetDB: filepath.Join(tmp, "dataset.db"),
-		TargetRoot: shardRoot, Format: "bin",
+		TargetRoot: shardRoot, Format: "bin", ShardMaxBytes: 1 << 20,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestPreloadRejectsExternalSourcePath(t *testing.T) {
 	}
 	res, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
 		RootDir: src, Name: "preload-external", DatasetDB: filepath.Join(tmp, "dataset.db"),
-		TargetRoot: shardRoot, Format: "bin",
+		TargetRoot: shardRoot, Format: "bin", ShardMaxBytes: 1 << 20,
 	})
 	if err != nil {
 		t.Fatal(err)

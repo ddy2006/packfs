@@ -49,6 +49,7 @@ func TestCompleteM0PreservesHealthAndParity(t *testing.T) {
 	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "complete-m0-arc", TargetRoot: filepath.Join(tmp, "arc"),
 		EC: "4", Groups: 1, PartitionCapacity: 1 << 30,
+		ShardMaxBytes: 200,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestCompleteM0RejectsIncompleteDataCount(t *testing.T) {
 	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "complete-m0-missing-arc", TargetRoot: filepath.Join(tmp, "arc"),
 		EC: "4", Groups: 1, PartitionCapacity: 1 << 30,
+		ShardMaxBytes: 200,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +113,7 @@ func TestCompleteM0RejectsIncompleteDataCount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// No import-data, so the DATA count does not match shard_count.
+	// No import-data-shard, so the DATA count does not match shard_count.
 	if _, err := arcsetops.Complete(ctx, pool, id); err == nil {
 		t.Fatal("complete must reject missing DATA rows")
 	}
@@ -125,6 +127,7 @@ func TestCompleteM2RequiresPADAndEC(t *testing.T) {
 	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "complete-m2-arc", TargetRoot: filepath.Join(tmp, "arc"),
 		EC: "4+2", Groups: 1, PartitionCapacity: 1 << 30,
+		ShardMaxBytes: 200,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +180,7 @@ func TestCompleteM0RejectsECRows(t *testing.T) {
 	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "complete-m0-ec-arc", TargetRoot: filepath.Join(tmp, "arc"),
 		EC: "4", Groups: 1, PartitionCapacity: 1 << 30,
+		ShardMaxBytes: 200,
 	})
 	if err != nil {
 		t.Fatal(err)

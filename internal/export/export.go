@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -70,15 +71,42 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 	datasets := make([]datasetManifest, 0, len(relations))
 	for _, rel := range relations {
 		datasets = append(datasets, datasetManifest{
-			UID:            rel.UID,
-			Key:            rel.DatasetKey,
-			Name:           rel.Name,
-			SQLitePath:     rel.SQLitePath,
-			ShardCount:     metaInt64(rel.Metadata, "shard_count"),
-			ShardSortRegex: metaString(rel.Metadata, "shard_sort_regex"),
-			ShardSortIndex: metaString(rel.Metadata, "shard_sort_index"),
+			UID:        rel.UID,
+			Key:        rel.DatasetKey,
+			Name:       rel.Name,
+			SQLitePath: rel.SQLitePath,
+			ShardCount: metaInt64(rel.Metadata, "shard_count"),
 		})
 	}
+
+	// Export DATA in logical order (dataset append order, dataset seq), then
+	// PAD/EC in physical order. Downstream must use dataset_seq, not list
+	// order, to reconstruct dataset-local order.
+	datasetOrder := make(map[int64]int, len(relations))
+	for i, rel := range relations {
+		datasetOrder[rel.DatasetRef] = i
+	}
+	sort.SliceStable(shards, func(i, j int) bool {
+		a, b := shards[i], shards[j]
+		if ra, rb := shardTypeRank(a.Type), shardTypeRank(b.Type); ra != rb {
+			return ra < rb
+		}
+		if a.Type == "DATA" {
+			oa := datasetOrder[derefInt64(a.DatasetRef)]
+			ob := datasetOrder[derefInt64(b.DatasetRef)]
+			if oa != ob {
+				return oa < ob
+			}
+			return derefInt(a.Seq) < derefInt(b.Seq)
+		}
+		if derefInt(a.GroupNo) != derefInt(b.GroupNo) {
+			return derefInt(a.GroupNo) < derefInt(b.GroupNo)
+		}
+		if derefInt(a.StripeSeq) != derefInt(b.StripeSeq) {
+			return derefInt(a.StripeSeq) < derefInt(b.StripeSeq)
+		}
+		return derefInt(a.Pos) < derefInt(b.Pos)
+	})
 
 	shardItems := make([]shardManifest, 0, len(shards))
 	for _, sh := range shards {
@@ -95,6 +123,9 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 			PaddedSize:   metaInt64(sh.Metadata, "padded_size"),
 			OriginalSize: metaInt64(sh.Metadata, "original_size"),
 		}
+		if sh.Type == "DATA" {
+			item.DatasetSeq = sh.Seq
+		}
 		if sh.DatasetRef != nil {
 			if rel, ok := refByID[*sh.DatasetRef]; ok {
 				item.DatasetUID = rel.UID
@@ -106,19 +137,21 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 	manifest := manifest{
 		ManifestVersion: 1,
 		Arcset: arcsetManifest{
-			Name:           a.Name,
-			EC:             ecManifest{K: meta.k, M: meta.m},
-			Layout:         meta.layout,
-			PartitionWidth: meta.partitionWidth,
-			SeqWidth:       meta.seqWidth,
-			GroupCount:     meta.groups,
-			PartitionCap:   meta.capacity,
-			DataCapacity:   int64(meta.k) * int64(meta.groups) * meta.capacity,
-			RawCapacity:    int64(meta.k+meta.m) * int64(meta.groups) * meta.capacity,
-			ShardCount:     len(shards),
-			Status:         a.Status,
-			Health:         a.Health,
-			ParityDegraded: a.ParityDegraded,
+			Name:            a.Name,
+			EC:              ecManifest{K: meta.k, M: meta.m},
+			Layout:          meta.layout,
+			PartitionWidth:  meta.partitionWidth,
+			SeqWidth:        meta.seqWidth,
+			GroupCount:      meta.groups,
+			PartitionCap:    meta.capacity,
+			StripesPerGroup: meta.stripesPerGroup,
+			ShardMaxBytes:   meta.shardMaxBytes,
+			DataCapacity:    int64(meta.k) * int64(meta.groups) * meta.capacity,
+			RawCapacity:     int64(meta.k+meta.m) * int64(meta.groups) * meta.capacity,
+			ShardCount:      len(shards),
+			Status:          a.Status,
+			Health:          a.Health,
+			ParityDegraded:  a.ParityDegraded,
 		},
 		Partitions: partitions,
 		Datasets:   datasets,
@@ -154,12 +187,14 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 }
 
 type arcsetMeta struct {
-	k, m           int
-	groups         int
-	partitionWidth int
-	seqWidth       int
-	layout         string
-	capacity       int64
+	k, m            int
+	groups          int
+	partitionWidth  int
+	seqWidth        int
+	layout          string
+	capacity        int64
+	stripesPerGroup int
+	shardMaxBytes   int64
 }
 
 func parseMeta(m map[string]any) (arcsetMeta, error) {
@@ -169,13 +204,15 @@ func parseMeta(m map[string]any) (arcsetMeta, error) {
 		return arcsetMeta{}, fmt.Errorf("invalid ec metadata %q", ecStr)
 	}
 	out := arcsetMeta{
-		k:              k,
-		m:              mm,
-		groups:         metaInt(m, "group_count"),
-		partitionWidth: metaInt(m, "partition_width"),
-		seqWidth:       metaInt(m, "seq_width"),
-		layout:         metaString(m, "layout"),
-		capacity:       metaInt64(m, "partition_capacity"),
+		k:               k,
+		m:               mm,
+		groups:          metaInt(m, "group_count"),
+		partitionWidth:  metaInt(m, "partition_width"),
+		seqWidth:        metaInt(m, "seq_width"),
+		layout:          metaString(m, "layout"),
+		capacity:        metaInt64(m, "partition_capacity"),
+		stripesPerGroup: metaInt(m, "stripes_per_group"),
+		shardMaxBytes:   metaInt64(m, "shard_max_bytes"),
 	}
 	if out.groups <= 0 {
 		out.groups = 1
@@ -201,19 +238,21 @@ type manifest struct {
 }
 
 type arcsetManifest struct {
-	Name           string     `json:"name"`
-	EC             ecManifest `json:"ec"`
-	Layout         string     `json:"layout"`
-	PartitionWidth int        `json:"partition_width"`
-	SeqWidth       int        `json:"seq_width"`
-	GroupCount     int        `json:"group_count"`
-	PartitionCap   int64      `json:"partition_capacity"`
-	DataCapacity   int64      `json:"data_capacity"`
-	RawCapacity    int64      `json:"raw_capacity"`
-	ShardCount     int        `json:"shard_count"`
-	Status         string     `json:"status"`
-	Health         string     `json:"health"`
-	ParityDegraded bool       `json:"parity_degraded"`
+	Name            string     `json:"name"`
+	EC              ecManifest `json:"ec"`
+	Layout          string     `json:"layout"`
+	PartitionWidth  int        `json:"partition_width"`
+	SeqWidth        int        `json:"seq_width"`
+	GroupCount      int        `json:"group_count"`
+	PartitionCap    int64      `json:"partition_capacity"`
+	StripesPerGroup int        `json:"stripes_per_group"`
+	ShardMaxBytes   int64      `json:"shard_max_bytes"`
+	DataCapacity    int64      `json:"data_capacity"`
+	RawCapacity     int64      `json:"raw_capacity"`
+	ShardCount      int        `json:"shard_count"`
+	Status          string     `json:"status"`
+	Health          string     `json:"health"`
+	ParityDegraded  bool       `json:"parity_degraded"`
 }
 
 type ecManifest struct {
@@ -231,19 +270,18 @@ type partitionManifest struct {
 }
 
 type datasetManifest struct {
-	UID            string `json:"uid"`
-	Key            string `json:"key"`
-	Name           string `json:"name"`
-	SQLitePath     string `json:"sqlite_path"`
-	ShardCount     int64  `json:"shard_count"`
-	ShardSortRegex string `json:"shard_sort_regex,omitempty"`
-	ShardSortIndex string `json:"shard_sort_index,omitempty"`
+	UID        string `json:"uid"`
+	Key        string `json:"key"`
+	Name       string `json:"name"`
+	SQLitePath string `json:"sqlite_path"`
+	ShardCount int64  `json:"shard_count"`
 }
 
 type shardManifest struct {
 	Name         string `json:"name"`
 	DatasetUID   string `json:"dataset_uid,omitempty"`
 	DatasetKey   string `json:"dataset_key,omitempty"`
+	DatasetSeq   *int   `json:"dataset_seq,omitempty"`
 	Type         string `json:"type"`
 	Partition    int    `json:"partition"`
 	GroupNo      int    `json:"group_no"`
@@ -267,6 +305,26 @@ func derefInt(p *int) int {
 		return 0
 	}
 	return *p
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func shardTypeRank(typ string) int {
+	switch typ {
+	case "DATA":
+		return 0
+	case "PAD":
+		return 1
+	case "EC":
+		return 2
+	default:
+		return 3
+	}
 }
 
 func metaString(m map[string]any, key string) string {

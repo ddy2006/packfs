@@ -21,22 +21,20 @@ import (
 
 // CreateOptions controls dataset creation.
 type CreateOptions struct {
-	RootDir        string
-	Name           string
-	DBDir          string
-	DatasetDB      string // explicit SQLite path; default ./dataset.db in CLI
-	StoreRoot      string // fixed-directory root; used when DatasetDB and DBDir are empty
-	TargetRoot     string // shard output root (--shard-root)
-	Format         string
-	Compress       string
-	ShardMaxBytes  int64
-	ShardSortRegex string
-	ShardSortIndex string
-	GroupRegex     string
-	GroupIndex     int
-	GroupSize      int
-	PlanFile       string // optional app-generated shard plan (TSV)
-	IOMode         string
+	RootDir       string
+	Name          string
+	DBDir         string
+	DatasetDB     string // explicit SQLite path; default ./dataset.db in CLI
+	StoreRoot     string // fixed-directory root; used when DatasetDB and DBDir are empty
+	TargetRoot    string // shard output root (--shard-root)
+	Format        string
+	Compress      string
+	ShardMaxBytes int64
+	GroupRegex    string
+	GroupIndex    int
+	GroupSize     int
+	PlanFile      string // optional app-generated shard plan (TSV)
+	IOMode        string
 }
 
 // CreateResult is the outcome of dataset creation.
@@ -68,6 +66,9 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	}
 	if err := shard.ValidateCompress(opts.Compress); err != nil {
 		return nil, err
+	}
+	if opts.ShardMaxBytes <= 0 {
+		return nil, fmt.Errorf("shard_max_bytes is required and must be positive")
 	}
 
 	var (
@@ -210,12 +211,6 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	meta["compress"] = opts.Compress
 	meta["shard_max_bytes"] = opts.ShardMaxBytes
 	meta["shard_root"] = targetRoot
-	if opts.ShardSortRegex != "" {
-		meta["shard_sort_regex"] = opts.ShardSortRegex
-	}
-	if opts.ShardSortIndex != "" {
-		meta["shard_sort_index"] = opts.ShardSortIndex
-	}
 	if opts.GroupRegex != "" {
 		meta["group_regex"] = opts.GroupRegex
 		meta["group_index"] = opts.GroupIndex

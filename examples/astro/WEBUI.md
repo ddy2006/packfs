@@ -12,7 +12,9 @@
 
 `full_pipeline` 当前不包含 `shard unpack`、`stripe recover` 和 FUSE 挂载；文末给出 CLI 补充命令。
 
-## 0. 目录约定
+## 0. 前置与目录约定
+
+按 [README.md](README.md) 的“统一数据准备”和“自定义 shard 计划”生成 `$RAW/dat` 与 `$PLAN_TSV`；以下是 WebUI 操作。
 
 ```sh
 cd /path/to/packfs
@@ -21,49 +23,14 @@ export ASTRO_DATA="$REPO/examples/astro/data"
 export RAW="$ASTRO_DATA/raw"
 export BIN="$ASTRO_DATA/bin"
 export OUT="$ASTRO_DATA/webui"
-export PLAN_TSV="$OUT/plan.tsv"
+export PLAN_TSV="$ASTRO_DATA/plan.tsv"
 
 mkdir -p "$BIN" "$OUT"/{db,jobs,shard,arcset,meta,unpack}
 ```
 
-## 1. 生成原始数据
-
-```sh
-DATA_ROOT="$RAW" bash "$REPO/examples/astro/simulate.sh" \
-  "$REPO/examples/astro/dataset.def"
-
-find "$RAW/dat/1177938016" -type f | wc -l
-# 1920
-```
-
-每个文件只覆盖 1 秒：
-
-```text
-1177938016/1177938016_1177940019_ch133.dat
-```
-
-## 2. 生成应用 plan
-
-```sh
-python3 "$REPO/examples/astro/gen-plan.py" \
-  --def "$REPO/examples/astro/dataset.def" \
-  --root-dir "$RAW/dat" \
-  --output "$PLAN_TSV"
-
-head -3 "$PLAN_TSV"
-```
-
-预期：
-
-```text
-# packfs-plan v1
-shard_name	file_path	offset	size
-1177940019_1177940058_ch133.tar.zst	1177938016/1177938016_1177940019_ch133.dat	0	0
-```
-
 plan 文件必须对 WebUI 进程可见，使用绝对路径。
 
-## 3. PostgreSQL
+## 1. PostgreSQL
 
 ```sh
 docker rm -f packfs-pg-astro-webui >/dev/null 2>&1 || true
@@ -86,7 +53,7 @@ export PACKFS_PG_URL='postgres://packfs:changeme@127.0.0.1:55435/packfs?sslmode=
 
 已有 PostgreSQL 时只需设置 `PACKFS_PG_URL`；旧库先执行 `packfs db migrate`。
 
-## 4. 构建并启动 WebUI
+## 2. 构建并启动 WebUI
 
 ```sh
 go build -o "$BIN/packfs" ./cmd/cli
@@ -102,9 +69,9 @@ PACKFS_PG_URL="$PACKFS_PG_URL" "$BIN/packfs-webui" \
 
 浏览器打开 `http://127.0.0.1:8080`。8080 被占用时改成其他端口，例如 `18080`。
 
-## 5. 在页面启动 job
+## 3. 在页面启动 job
 
-进入 **Datasets**，点击 **New Pipeline**，按下表填写：
+进入 **Datasets**，点击 **New Pipeline**，使用 README 生成的 `$PLAN_TSV`，按下表填写：
 
 | 字段 | 值 |
 |---|---|
@@ -130,7 +97,7 @@ PACKFS_PG_URL="$PACKFS_PG_URL" "$BIN/packfs-webui" \
 
 点击 **Start**，Job 抽屉会显示步骤时间线和日志。
 
-## 6. 预期结果
+## 4. 预期结果
 
 Job 状态为 `succeeded`，结果中 `status=completed`，包含 `dataset_uid`、`sqlite_path`、`arcset_id`、`dataset_key`。
 
@@ -144,7 +111,7 @@ dataset.mark_built
 dataset.verify
 arcset.create
 arcset.append
-arcset.import_data
+arcset.import_data_shard
 stripe.pad
 arcset.import_pad
 stripe.ec
@@ -165,7 +132,7 @@ $OUT/arcset/arcset.json
 
 页面验收：Datasets 中 dataset 为 `built`、48 个 shard；Arcsets 中 arcset 为 `completed`；Arcset 详情中 DATA 48、EC 24、PAD 0，12 个 stripe 均为 `ec_ready`。
 
-## 7. 等价的 API 调用
+## 5. 等价的 API 调用
 
 没有浏览器时可以用 API 跑同一条 job。以下命令在另一个终端执行，变量沿用第 0 节：
 
@@ -221,7 +188,7 @@ export AS_ID=$(printf '%s' "$JOB_JSON" | python3 -c \
   'import json,sys; print(json.load(sys.stdin)["data"]["result"]["arcset_id"])')
 ```
 
-## 8. 补充：unpack 与 recover（CLI）
+## 6. 补充：unpack 与 recover（CLI）
 
 以下步骤不属于 WebUI job，使用同版本 `packfs` CLI 执行。
 
@@ -269,7 +236,7 @@ for sh in json.load(sys.stdin):
 
 恢复演练会删除 dataset 下的一个物理 DATA shard，恢复副本写到 `$OUT/arcset/$LOST_PATH`；逻辑 shard 仍为 48 个。
 
-## 9. 清理
+## 7. 清理
 
 停止 WebUI 进程后：
 
@@ -283,7 +250,7 @@ rm -rf "$OUT"
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `plan file references unknown file` | plan.tsv 的 `file_path` 与扫描结果不一致 | 用 `$RAW/dat` 作为 `--root-dir` 重新生成 plan |
+| `plan file references unknown file` | plan.tsv 的 `file_path` 与扫描结果不一致 | 按 README 的“自定义 shard 计划”重新生成 plan |
 | `plan does not cover file` | 有源文件未出现在 plan.tsv | 修正 planner，确保覆盖全部文件 |
 | `open plan file: no such file` | `Plan file` 路径不是绝对路径或 WebUI 不可见 | 使用绝对路径并确认权限 |
 | arcset API 返回 503 | `PACKFS_PG_URL` 未设置或连接失败 | 设置正确 DSN，确认 PostgreSQL 可连 |

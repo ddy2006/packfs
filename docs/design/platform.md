@@ -22,7 +22,7 @@
 - `cmd/webui/handler`：已有 dataset 无 PG 冒烟测试、arcset + PG 全流程 httptest 测试。
 - `internal/arcset`：PG Store 生命周期测试（create/append/idempotency/shards/replicas）。
 - `internal/dataset` / `datasetops`：DatasetStore 生命周期、create plan/import-shard/mark-built。
-- `internal/arcsetops`：create/expand/ParseBytes；append/import-data/import-recovered/import-parity 由 metadata 测试覆盖。
+- `internal/arcsetops`：create/expand/ParseBytes；append/import-data-shard/import-recovered/import-parity 由 metadata 测试覆盖。
 - `internal/ec`：多 chunk 的流式 encode/verify/reconstruct 正确性；尚无硬性内存上限断言和 100GB 基准。
 - `internal/builddata`：placement 单元测试；PG 下的幂等、删除 PG 行后的崩溃重试测试。
 - `internal/fuse`：dataset 索引/DirTree、arcset 跨库索引、bin/tar 读取、跨 shard、Open 检查测试；Linux FUSE3 真实挂载已验收，本机 macFUSE 仍阻塞。

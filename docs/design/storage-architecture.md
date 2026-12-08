@@ -58,7 +58,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 - `t_shard.logical_path` 为 dataset 规范相对路径，通常为 `<shard_name>`。
 - `t_shard_replica` 记录 shard 打包后所在的 `global`/`node` 位置；交接后只作历史快照。
-- `t_dataset.metadata` 记录 `num_files`、`total_bytes`、`format`、`compress`、`shard_max_bytes`（0=不限制）、`shard_root`、`shard_count`、`shard_sort_regex` / `shard_sort_index`。
+- `t_dataset.metadata` 记录 `num_files`、`total_bytes`、`format`、`compress`、`shard_max_bytes`（必填且 > 0）、`shard_root`、`shard_count`。dataset 内顺序由 `t_shard.seq` 决定，不再有排序字段。
 - `t_file.metadata` 记录 `file_mode`、`ctime`、`mtime`；`t_segment` 字段为 `offset`、`size`、`csize`、`shard`、`file`、`file_offset`、`file_size`。
 - 冻结通过文件权限与只读连接实现；`status` 保持 `built`，不新增 frozen 状态。
 - 冻结后不再写入 dataset SQLite。
@@ -90,7 +90,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 说明：
 
 - PG 不保存 `t_file` / `t_segment`。
-- `t_arcset.metadata` 记录 `create_time`、`ec`、`group_count`、`layout`、`partition_width`、`seq_width`、`partition_capacity`、`data_capacity` / `raw_capacity`、`shard_max_bytes`、`total_bytes` / `shard_count` / `sum_bytes` / `net_bytes`。
+- `t_arcset.metadata` 记录 `create_time`、`ec`、`group_count`、`layout`、`partition_width`、`seq_width`、`partition_capacity`、`shard_max_bytes`、`stripes_per_group`、`data_capacity` / `raw_capacity`、`total_bytes` / `shard_count` / `sum_bytes` / `net_bytes`。`stripes_per_group = floor(partition_capacity / shard_max_bytes)`，创建时写入，placement 只读该值。
 - `t_shard.metadata` 记录 `padded_size`、`original_size`、`data_bytes`；DATA 的 `original_size` / `padded_size` 供 EC 编码、恢复和 PAD 使用。
 - DATA shard 的 `file_size` / `sha256` 是从 dataset SQLite 复制的快照，供 manifest、容量汇总和下游校验。
 - `missing` / `corrupt` 由 `shard verify` / `stripe validate` 的逐 shard 结果表达；arcset `health` 的更新由外部编排处理。
@@ -116,10 +116,10 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 ### arcset DATA 导入
 
-1. `arcset import-data`：按 `(append_order, dataset_seq)` 顺序，读取已 packed shard，创建/复用 `t_stripe`，写入 PG `t_shard(DATA)` + `t_shard_replica`。
-2. `arcset import-data --dataset-uid --dataset-seq`：单 shard 对账/补漏，逻辑相同。
+1. `arcset import-data-shard --dataset-uid --dataset-seq`：按 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算逻辑槽位，创建/复用 `t_stripe`，写入 PG `t_shard(DATA)` + `t_shard_replica`；导入顺序任意。
+2. 每次只登记一个 shard；全部 shard 的完整性由 `arcset complete` 校验，批量补漏由外部调度器循环调用。
 3. 不移动/复制文件；物理位置仍指向 dataset 根或 node 根；跨节点传输由 `shard copy` 或下游完成。
-4. PAD 复用：替换 PAD 行；已有 EC 行或 `ec_state=ready/stale` 时删除该 stripe 的 EC 行并置 `stale`，从未有 EC 则保持 `pending`。
+4. PAD 替换：目标槽位已有 PAD 时替换该行；已有 EC 行或 `ec_state=ready/stale` 时删除该 stripe 的 EC 行并置 `stale`，从未有 EC 则保持 `pending`。
 
 ### EC/PAD 导入
 
@@ -139,7 +139,7 @@ dataset SQLite:  building ──shard pack/import──> built + frozen
 
 - 没有跨库事务；PG `t_shard` 行是 placement 的记录。
 - `used_capacity` 按已写入的 `t_shard.file_size` 聚合。
-- **控制面串行**：同一 stripe 的 `import-data`、`import-recovered`、`import-parity`、`stripe validate`、`stripe recover`、`complete` 由 router 串行调用；不同 stripe 可以并行。packfs 不内置 arcset 锁。
+- **控制面串行**：同一 stripe 的 `import-data-shard`、`import-recovered`、`import-parity`、`stripe validate`、`stripe recover`、`complete` 由 router 串行调用；不同 stripe 可以并行。packfs 不内置 arcset 锁。
 - **数据面并行**：dataset shard 打包、stripe EC 编码、副本复制可以并行；同一 shard/stripe 的操作必须幂等。
 - **不再移动文件**：dataset→arcset 的数据导入只写元数据；物理文件留在原副本，按需复制。
 - 重试必须幂等：`(dataset, dataset_seq)`、`(stripe, pos)` 和 `(stripe, logical_path)` 唯一；checksum 可校验；已有行和文件可复用。

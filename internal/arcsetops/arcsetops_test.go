@@ -25,6 +25,7 @@ func TestCreateAndExpand(t *testing.T) {
 		PartitionWidth:    2,
 		SeqWidth:          3,
 		PartitionCapacity: 1 << 30,
+		ShardMaxBytes:     1 << 20,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -37,6 +38,12 @@ func TestCreateAndExpand(t *testing.T) {
 	}
 	if got := metaInt(res.Arcset.Metadata, "data_capacity"); got != 4<<30 {
 		t.Fatalf("data_capacity=%v", got)
+	}
+	if res.StripesPerGroup != 1024 {
+		t.Fatalf("stripes_per_group=%d, want 1024", res.StripesPerGroup)
+	}
+	if got := metaInt(res.Arcset.Metadata, "stripes_per_group"); got != 1024 {
+		t.Fatalf("metadata stripes_per_group=%d, want 1024", got)
 	}
 
 	exp, err := arcsetops.Expand(ctx, pool, int64(res.Arcset.ID), 2)
@@ -74,6 +81,7 @@ func TestCreateStoreRootLayout(t *testing.T) {
 		EC:                "4+2",
 		Groups:            1,
 		PartitionCapacity: 1 << 30,
+		ShardMaxBytes:     1 << 20,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -100,20 +108,35 @@ func TestCreateRejectsInvalidOptions(t *testing.T) {
 	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "bad", EC: "4+2", Groups: 1,
 		PartitionCapacity: 1 << 30,
+		ShardMaxBytes:     1 << 20,
 	}); err == nil {
 		t.Fatal("expected root error")
 	}
 	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "bad", TargetRoot: "/tmp/bad", EC: "4+2", Groups: 0,
 		PartitionCapacity: 1 << 30,
+		ShardMaxBytes:     1 << 20,
 	}); err == nil {
 		t.Fatal("expected groups error")
 	}
 	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "bad", TargetRoot: "/tmp/bad", EC: "8", Layout: "raid5", Groups: 1,
 		PartitionCapacity: 1 << 30,
+		ShardMaxBytes:     1 << 20,
 	}); err == nil {
 		t.Fatal("expected layout error for m=0")
+	}
+	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "bad", TargetRoot: "/tmp/bad", EC: "4+2", Groups: 1,
+		PartitionCapacity: 1 << 30,
+	}); err == nil {
+		t.Fatal("expected shard_max_bytes error")
+	}
+	if _, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "bad", TargetRoot: "/tmp/bad", EC: "4+2", Groups: 1,
+		PartitionCapacity: 100, ShardMaxBytes: 200,
+	}); err == nil {
+		t.Fatal("expected stripes_per_group error")
 	}
 }
 

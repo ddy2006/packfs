@@ -42,15 +42,13 @@ func newDatasetResponse(info datasetops.Info) datasetResponse {
 }
 
 type createDatasetRequest struct {
-	RootDir        string `json:"root_dir"`
-	Name           string `json:"name"`
-	ShardRoot      string `json:"shard_root"`
-	PlanFile       string `json:"plan_file"`
-	Format         string `json:"format"`
-	Compress       string `json:"compress"`
-	ShardMaxBytes  int64  `json:"shard_max_bytes"`
-	ShardSortRegex string `json:"shard_sort_regex"`
-	ShardSortIndex string `json:"shard_sort_index"`
+	RootDir       string `json:"root_dir"`
+	Name          string `json:"name"`
+	ShardRoot     string `json:"shard_root"`
+	PlanFile      string `json:"plan_file"`
+	Format        string `json:"format"`
+	Compress      string `json:"compress"`
+	ShardMaxBytes int64  `json:"shard_max_bytes"`
 }
 
 func (s *Server) listDatasets(w http.ResponseWriter, r *http.Request) {
@@ -84,17 +82,19 @@ func (s *Server) createDataset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "plan_file must be an absolute path")
 		return
 	}
+	if req.ShardMaxBytes <= 0 {
+		writeError(w, http.StatusBadRequest, "shard_max_bytes must be positive")
+		return
+	}
 	result, err := datasetops.Create(r.Context(), datasetops.CreateOptions{
-		RootDir:        req.RootDir,
-		Name:           req.Name,
-		DBDir:          s.DBDir,
-		TargetRoot:     req.ShardRoot,
-		Format:         req.Format,
-		Compress:       req.Compress,
-		ShardMaxBytes:  req.ShardMaxBytes,
-		ShardSortRegex: req.ShardSortRegex,
-		ShardSortIndex: req.ShardSortIndex,
-		PlanFile:       req.PlanFile,
+		RootDir:       req.RootDir,
+		Name:          req.Name,
+		DBDir:         s.DBDir,
+		TargetRoot:    req.ShardRoot,
+		Format:        req.Format,
+		Compress:      req.Compress,
+		ShardMaxBytes: req.ShardMaxBytes,
+		PlanFile:      req.PlanFile,
 	})
 	if err != nil {
 		writeOpError(w, err)

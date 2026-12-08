@@ -11,10 +11,9 @@
 | **partition_count** | 分区总数 = `group_count × (k+m)` | 介质总数 |
 | **stripe（条带）** | 分区组内同一行的 k+m 个位置：k 个 DATA + m 个 EC；PAD 用于补齐缺失的数据位置。`m=0` 时只有 k 个 DATA，最后一条带可不足 k。PG 一等对象 `t_stripe`，拥有该条带的全部 shard | 同一行分布在 k+m 盘上的 shard |
 | **无 EC（m=0）** | arcset 不启用纠删码：`--ec=k`；无 EC/PAD，`raw_capacity = data_capacity`，`validate` 只做数据校验 | 纯数据分区组 |
-| **PAD 复用 / 条带重算** | 新增数据优先填入已有 PAD 位置，并对该条带整体重新计算 EC | — |
+| **PAD 替换 / 条带重算** | 目标逻辑槽位已有 PAD 时替换为 DATA，并对该条带整体重新计算 EC | — |
 | **position / pos** | 条带内位置：0..k-1 为数据位置，k..k+m-1 为校验位置 | — |
 | **seq** | 分区组内的条带序号，0-based；按 `seq_width` 固定宽度零填充，默认 3 位；超范围报错 | — |
-| **dataset_seq** | dataset 内 shard 序号；与 arcset 文件名中的 `stripe_seq` 区分 | — |
 | **seq_width** | arcset 参数：文件名中 `seq` 的零填充位数，默认 3，允许 1..5；创建后不可修改 | — |
 | **partition_width** | arcset 参数：partition 目录数字位数，默认 2，最大 3；创建后不可修改 | — |
 | **layout** | 分区布局：`raid3`（数据/校验位置固定，默认）或 `raid5`（每 stripe 校验块旋转 1 位）；创建后不可修改 | 固定/轮转分布 |
@@ -35,8 +34,10 @@
 | **file** | dataset 中的原始文件 | — |
 | **segment** | file 在 shard 内的一个字节区间，记录 offset/size/csize | — |
 | **dataset_key** | dataset 在 arcset 内的唯一短标识，用于数据 shard 文件名前缀；缺省 `ds<UID 去连字符后的前 8 位>`（如 `ds3f2a1c9b`），可显式指定；冲突直接报错 | — |
-| **shard_sort_regex** | dataset 属性：从 shard 文件名提取排序字段的正则（捕获组）；只决定 dataset 内逻辑顺序，不决定 arcset 物理位置；不使用 `group_regex` 别名（`--group-*` 是文件分组参数） | — |
-| **shard_sort_index** | dataset 属性：逗号分隔的捕获组编号，决定排序优先级；不使用 `group_index` 别名（`--group-*` 是文件分组参数） | — |
+| **dataset_seq** | dataset 内 DATA shard 的逻辑序号，由 `t_shard.seq` 记录；默认按扫描/分组顺序，自定义时按 plan.tsv 行顺序 | — |
+| **global_order** | arcset 全局逻辑序号 = 前面 dataset 的 `shard_count` 之和 + `dataset_seq`；placement 由它计算，与导入顺序无关 | — |
+| **stripes_per_group** | 每个分区组的条带数 = `floor(partition_capacity / shard_max_bytes)`；`arcset create` 写入 metadata，placement 只读该值 | — |
+| **shard_max_bytes** | DATA shard 大小上界；arcset 创建时必填，同一 arcset 下所有 dataset 必须一致 | — |
 | **partition_capacity** | 单个 partition 的容量 | 单盘磁带容量 |
 | **used_capacity** | partition 已写入 shard 的实际大小（压缩后），由 `SUM(t_shard.file_size)` join `t_stripe` 计算 | — |
 | **available_capacity** | partition 剩余容量 = `partition_capacity - used_capacity`；随压缩后 shard 大小变化 | — |
@@ -59,6 +60,6 @@
 
 ## 命名冲突提醒
 
-- `group` 在本项目中有两个含义：**分区组**与**正则捕获组**。文档中提到“分组数”时统一写 `group_count`；dataset 排序属性使用 `shard_sort_regex` / `shard_sort_index`，不使用裸 `group`。
+- `group` 在本项目中有两个含义：**分区组**与**正则捕获组**。文档中提到“分组数”时统一写 `group_count`；dataset 顺序使用 `dataset_seq`，不使用裸 `group`。
 - 不使用：`tape layout prefix`（改为 partition prefix）、`tape group`（改为 partition group）、`tape count`（改为 partition_count）、`tape capacity`（改为 partition_capacity）。
 - `taped` / `ON_TAPE` / barcode / slot / drive 属于下游状态，不进入 packfs 状态机。

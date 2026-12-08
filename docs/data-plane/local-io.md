@@ -141,7 +141,7 @@ SHA-256 是**元数据字段**，但它的计算属于**数据面**。元数据�
 | `stripe ec` | 数据面 | 流式读 DATA shard、写 EC shard、同步计算每个 EC 的 SHA | 计算 |
 | `stripe recover` | 数据面 | 读存活 shard、重建缺失 shard、同步计算 SHA | 计算 |
 | `dataset import-shard` | 元数据 | 消费 TSV，写 `packed`、文件大小、SHA、副本 | 只记录 |
-| `arcset import-data` / `import-parity` / `import-recovered` | 元数据 | `import-data` 建立 DATA placement；`import-parity` 记录 EC/PAD；`import-recovered` 更新恢复的 DATA | 只记录 |
+| `arcset import-data-shard` / `import-parity` / `import-recovered` | 元数据 | `import-data-shard` 建立 DATA placement；`import-parity` 记录 EC/PAD；`import-recovered` 更新恢复的 DATA | 只记录 |
 | `arcset validate-plan` | 元数据 | 检查 arcset 数量、placement、副本、期望 SHA，输出验证计划 | 不计算 |
 | `shard verify` | 数据面 | 消费验证计划，读取 DATA/EC，校验 SHA；不做 RS | 校验 |
 | `arcset import-validation` | 元数据 | 消费验证结果，更新 health/status | 只记录 |
@@ -202,7 +202,7 @@ dataset import-shard（元数据面消费 TSV）
   -> packed + SHA + 副本
 ```
 
-`packed` 只表示 SHA 已采集并写入元数据。`arcset import-data` 只接受 `packed`，避免把未计算 SHA 的 shard 带入 EC；SHA 未完成时 shard 仍是 `planned`，由数据面重跑，不新增 `packing` 状态。
+`packed` 只表示 SHA 已采集并写入元数据。`arcset import-data-shard` 只接受 `packed`，避免把未计算 SHA 的 shard 带入 EC；SHA 未完成时 shard 仍是 `planned`，由数据面重跑，不新增 `packing` 状态。
 
 `preload` 不复制文件；预置 shard 路径与 shard root 在同一文件系统时可用硬链接。200 GB 文件拆成两个 100 GB shard 的场景不能直接硬链接，需要预先生成两个 shard 文件，或仍走 `shard pack`。
 

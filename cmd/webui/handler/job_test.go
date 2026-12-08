@@ -24,8 +24,9 @@ func newJobTestServer(t *testing.T) (*Server, string) {
 
 func jobRequestBody(root string) map[string]any {
 	return map[string]any{
-		"type":     "dataset_pipeline",
-		"root_dir": root,
+		"type":            "dataset_pipeline",
+		"root_dir":        root,
+		"shard_max_bytes": 1 << 20,
 	}
 }
 
@@ -37,6 +38,7 @@ func fullJobRequestBody(root, arcRoot string) map[string]any {
 		"target_root":        arcRoot,
 		"ec":                 "4+2",
 		"partition_capacity": "1GiB",
+		"shard_max_bytes":    1 << 20,
 	}
 	return body
 }
@@ -224,10 +226,10 @@ func TestFullPipelineStepsIncludeComplete(t *testing.T) {
 	root := t.TempDir()
 	for _, ec := range []string{"4", "4+2"} {
 		req := &createJobRequest{
-			Type: "full_pipeline", RootDir: root, Export: true,
+			Type: "full_pipeline", RootDir: root, Export: true, ShardMaxBytes: 1 << 20,
 			Arcset: &createArcsetSpec{
 				Name: "arc", TargetRoot: root, EC: ec,
-				PartitionCapacity: "1GiB",
+				PartitionCapacity: "1GiB", ShardMaxBytes: 1 << 20,
 			},
 		}
 		steps, err := validateJobRequest(req)

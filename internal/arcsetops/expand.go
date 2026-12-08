@@ -24,7 +24,7 @@ func Expand(ctx context.Context, pool *pgxpool.Pool, id int64, addGroups int) (*
 		return nil, fmt.Errorf("add-groups must be positive")
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, id)
+	a, err := store.FindByIDBasic(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("find arcset: %w", err)
 	}

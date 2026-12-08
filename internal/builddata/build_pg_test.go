@@ -11,7 +11,9 @@ import (
 	"github.com/ddy2006/packfs/internal/builddata"
 	"github.com/ddy2006/packfs/internal/datasetops"
 	"github.com/ddy2006/packfs/internal/ec"
+	"github.com/ddy2006/packfs/internal/ecbuild"
 	"github.com/ddy2006/packfs/internal/pgtest"
+	"github.com/ddy2006/packfs/internal/shardmeta"
 )
 
 func TestBuildDataIdempotentAndRetry(t *testing.T) {
@@ -142,6 +144,202 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 	if len(rows) != 10 {
 		t.Fatalf("retry rows=%d, want 10", len(rows))
 	}
+}
+
+func TestImportShardOutOfOrder(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	tmp := t.TempDir()
+	ds := newBuildDataset(t, tmp, "ooo-ds", 4, 100)
+
+	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "ooo-arc", TargetRoot: filepath.Join(tmp, "arc"),
+		EC: "4", Groups: 1, PartitionCapacity: 1 << 30, ShardMaxBytes: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := int64(arc.Arcset.ID)
+	appended, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: ds.SQLitePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []int{0, 1, 3, 2} {
+		n, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, seq)
+		if err != nil {
+			t.Fatalf("import seq %d: %v", seq, err)
+		}
+		if n != 1 {
+			t.Fatalf("import seq %d: n=%d, want 1", seq, n)
+		}
+	}
+	store := arcset.NewPGStore(pool)
+	for seq, wantPos := range map[int]int{0: 0, 1: 1, 2: 2, 3: 3} {
+		row, err := store.FindDataShard(ctx, id, appended.Relation.DatasetRef, seq)
+		if err != nil || row == nil {
+			t.Fatalf("find seq %d: %+v err=%v", seq, row, err)
+		}
+		if row.Pos == nil || *row.Pos != wantPos {
+			t.Fatalf("seq %d pos=%v, want %d", seq, row.Pos, wantPos)
+		}
+	}
+	if n, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, 2); err != nil || n != 0 {
+		t.Fatalf("duplicate import: n=%d err=%v", n, err)
+	}
+	if _, err := arcsetops.Complete(ctx, pool, id); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+}
+
+func TestImportShardUsesAppendOrderBase(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dsA := newBuildDataset(t, tmp, "base-a", 2, 100)
+	dsB := newBuildDataset(t, tmp, "base-b", 2, 100)
+
+	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "base-arc", TargetRoot: filepath.Join(tmp, "arc"),
+		EC: "4", Groups: 1, PartitionCapacity: 1 << 30, ShardMaxBytes: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := int64(arc.Arcset.ID)
+	relA, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: dsA.SQLitePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relB, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: dsB.SQLitePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Import B before A; positions must still use A.shard_count as B's base.
+	for _, item := range []struct {
+		uid string
+		seq int
+	}{{dsB.Dataset.UID, 1}, {dsB.Dataset.UID, 0}, {dsA.Dataset.UID, 1}, {dsA.Dataset.UID, 0}} {
+		if _, err := builddata.ImportShard(ctx, pool, id, item.uid, item.seq); err != nil {
+			t.Fatalf("import %s/%d: %v", item.uid, item.seq, err)
+		}
+	}
+	store := arcset.NewPGStore(pool)
+	checks := []struct {
+		ref  int64
+		seq  int
+		want int
+	}{
+		{relA.Relation.DatasetRef, 0, 0},
+		{relA.Relation.DatasetRef, 1, 1},
+		{relB.Relation.DatasetRef, 0, 2},
+		{relB.Relation.DatasetRef, 1, 3},
+	}
+	for _, c := range checks {
+		row, err := store.FindDataShard(ctx, id, c.ref, c.seq)
+		if err != nil || row == nil || row.Pos == nil || *row.Pos != c.want {
+			t.Fatalf("ref=%d seq=%d row=%+v err=%v, want pos %d", c.ref, c.seq, row, err, c.want)
+		}
+	}
+}
+
+func TestImportShardReplacesPadAndInvalidatesEC(t *testing.T) {
+	pool := pgtest.Open(t)
+	ctx := context.Background()
+	tmp := t.TempDir()
+	ds := newBuildDataset(t, tmp, "pad-ds", 4, 100)
+
+	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
+		Name: "pad-arc", TargetRoot: filepath.Join(tmp, "arc"),
+		EC: "4+2", Groups: 1, PartitionCapacity: 1 << 30, ShardMaxBytes: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := int64(arc.Arcset.ID)
+	appended, err := arcsetops.Append(ctx, pool, arcsetops.AppendOptions{
+		ArcsetID: id, DatasetDB: ds.SQLitePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []int{0, 1, 3} {
+		if _, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	padRes, err := ecbuild.Pad(ctx, pool, ecbuild.Options{ArcsetID: id, Group: 0, Stripe: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	padDir := filepath.Join(tmp, "pad")
+	if err := shardmeta.WriteArcset(padDir, padRes.Shards, padRes.Replicas); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := arcsetops.ImportParity(ctx, pool, id, padDir); err != nil {
+		t.Fatal(err)
+	}
+	ecRes, err := ecbuild.EC(ctx, pool, ecbuild.Options{ArcsetID: id, Group: 0, Stripe: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecDir := filepath.Join(tmp, "ec")
+	if err := shardmeta.WriteArcset(ecDir, ecRes.Shards, ecRes.Replicas); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := arcsetops.ImportParity(ctx, pool, id, ecDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, 2); err != nil {
+		t.Fatal(err)
+	}
+	store := arcset.NewPGStore(pool)
+	row, err := store.FindDataShard(ctx, id, appended.Relation.DatasetRef, 2)
+	if err != nil || row == nil {
+		t.Fatalf("find seq2: %+v err=%v", row, err)
+	}
+	if row.Pos == nil || *row.Pos != 2 {
+		t.Fatalf("seq2 pos=%v, want 2", row.Pos)
+	}
+	st, err := store.FindStripe(ctx, id, 0, 0)
+	if err != nil || st == nil {
+		t.Fatalf("find stripe: %+v err=%v", st, err)
+	}
+	if st.ECCount != 0 || st.ECState != "stale" {
+		t.Fatalf("stripe after PAD replacement: ec_count=%d ec_state=%s", st.ECCount, st.ECState)
+	}
+}
+
+func newBuildDataset(t *testing.T, tmp, name string, files int, shardMax int64) *datasetops.CreateResult {
+	t.Helper()
+	src := filepath.Join(tmp, "src-"+name)
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < files; i++ {
+		name := filepath.Join(src, "f"+pad(i)+".dat")
+		if err := os.WriteFile(name, make([]byte, shardMax), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := datasetops.CreateBuilt(context.Background(), datasetops.CreateOptions{
+		RootDir: src, Name: name, DBDir: filepath.Join(tmp, "db"),
+		TargetRoot: filepath.Join(tmp, "shards-"+name), Format: "bin",
+		ShardMaxBytes: shardMax,
+	})
+	if err != nil {
+		t.Fatalf("create dataset %s: %v", name, err)
+	}
+	if res.ShardCount != files {
+		t.Fatalf("dataset %s shards=%d, want %d", name, res.ShardCount, files)
+	}
+	return res
 }
 
 func pad(n int) string {

@@ -50,6 +50,9 @@ docker run --rm -v "$WORK:$WORK" -w "$WORK" \
 | `PACKFS_META_ROOT` | `/work/meta` | 数据面元数据片段 |
 | `PACKFS_ARC_ROOT` | `/work/arcset` | arcset 文件目录 |
 | `PACKFS_RESULT_ROOT` | `/work/results` | 结果文件目录 |
+| `PACKFS_SHARD_MAX_BYTES` | `1073741824` | dataset/arcset 共用的 shard 大小上界 |
+| `PACKFS_PARTITION_CAPACITY` | `10GB` | arcset 单分区容量 |
+| `PACKFS_EC` | `8+4` | arcset EC 参数 |
 
 PostgreSQL 通过 `PACKFS_PG_URL` 配置，arcset 相关脚本必须设置。
 
@@ -167,7 +170,7 @@ data-dataset-unpack.sh --dataset-seq=0
 | `meta-dataset-mark-built.sh` | `dataset mark-built` | `--result dataset-pack.result`，或 dataset SQLite |
 | `meta-arcset-create.sh` | `arcset create` | 写 `arcset-create.result` |
 | `meta-arcset-append.sh` | `arcset append` | `--id` 或 `arcset-create.result`；`--dataset-result dataset-pack.result` |
-| `meta-arcset-import-data.sh` | `arcset import-data` | `--id` 或 `arcset-create.result` |
+| `meta-arcset-import-data.sh` | `arcset import-data-shard` | `--id` 或 `arcset-create.result`；`--dataset-uid`、`--dataset-seq` |
 | `meta-arcset-import-ec.sh` | `arcset import-parity` | `--result arcset-pad.result` / `arcset-ec.result`；脚本名暂保留 |
 | `meta-arcset-import-recovered.sh` | `arcset import-recovered` / `import-parity` | `--result arcset-recover.result`，按 TSV 列数选择命令（13 列为 DATA，11 列为 EC/PAD） |
 | `meta-arcset-validate.sh` | `stripe validate` | 按 `stripe list` 循环校验每个 stripe |
@@ -205,7 +208,11 @@ data-dataset-unpack.sh
 
 meta-arcset-create.sh --name=my-arcset --target-root="$ARC_ROOT"
 meta-arcset-append.sh --dataset-result "$RESULT_ROOT/dataset-pack.result"
-meta-arcset-import-data.sh
+dataset_uid="$(result_get "$RESULT_ROOT/dataset-create.result" dataset_uid)"
+shard_count="$(result_get "$RESULT_ROOT/dataset-pack.result" shard_count)"
+for seq in $(seq 0 $((shard_count - 1))); do
+  meta-arcset-import-data.sh --dataset-uid="$dataset_uid" --dataset-seq="$seq"
+done
 data-arcset-pad.sh
 meta-arcset-import-ec.sh --result "$RESULT_ROOT/arcset-pad.result"
 data-arcset-ec.sh

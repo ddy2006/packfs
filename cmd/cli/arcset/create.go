@@ -43,6 +43,9 @@ func createCmd() *cobra.Command {
 				return errors.NewUsage(fmt.Sprintf("invalid --partition-capacity: %v", err))
 			}
 			shardMaxBytes, _ := cmd.Flags().GetInt64("shard-max-bytes")
+			if shardMaxBytes <= 0 {
+				return errors.NewUsage("--shard-max-bytes is required and must be positive")
+			}
 			label, _ := cmd.Flags().GetString("label")
 			comment, _ := cmd.Flags().GetString("comment")
 
@@ -71,9 +74,10 @@ func createCmd() *cobra.Command {
 				return errors.WrapE(err, "create arcset")
 			}
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{
-				"arcset_id":       result.Arcset.ID,
-				"status":          result.Arcset.Status,
-				"partition_count": result.PartitionCount,
+				"arcset_id":         result.Arcset.ID,
+				"status":            result.Arcset.Status,
+				"partition_count":   result.PartitionCount,
+				"stripes_per_group": result.StripesPerGroup,
 			})
 		},
 	}
@@ -86,7 +90,7 @@ func createCmd() *cobra.Command {
 	cmd.Flags().Int("partition-width", 2, "partition directory width (1..3)")
 	cmd.Flags().Int("seq-width", 3, "stripe seq width (1..5)")
 	cmd.Flags().String("partition-capacity", "", "capacity per partition, e.g. 18TB")
-	cmd.Flags().Int64("shard-max-bytes", 0, "max DATA shard size in bytes")
+	cmd.Flags().Int64("shard-max-bytes", 0, "max DATA shard size in bytes (required)")
 	cmd.Flags().String("label", "", "arcset label")
 	cmd.Flags().String("comment", "", "arcset comment")
 	return cmd

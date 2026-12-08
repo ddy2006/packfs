@@ -470,8 +470,6 @@
         { name: 'format', label: 'Format', type: 'select', value: 'bin', options: [{ value: 'bin', label: 'bin' }, { value: 'tar', label: 'tar' }, { value: 'iso', label: 'iso' }] },
         { name: 'compress', label: 'Compress', type: 'select', value: '', options: [{ value: '', label: 'none' }, { value: 'zstd', label: 'zstd' }, { value: 'xz', label: 'xz' }, { value: 'segment:zstd', label: 'segment:zstd' }, { value: 'segment:xz', label: 'segment:xz' }] },
         { name: 'shard_max_bytes', label: 'Shard max bytes', type: 'number', value: '1073741824', min: 1 },
-        { name: 'shard_sort_regex', label: 'Sort regex', placeholder: 'optional' },
-        { name: 'shard_sort_index', label: 'Sort index', placeholder: 'optional, e.g. 1,2' },
       ],
       onSubmit: async (v, close) => {
         await api('/api/datasets', { method: 'POST', body: {
@@ -482,8 +480,6 @@
           format: v.format,
           compress: v.compress,
           shard_max_bytes: parseInt(v.shard_max_bytes, 10) || 0,
-          shard_sort_regex: v.shard_sort_regex.trim(),
-          shard_sort_index: v.shard_sort_index.trim(),
         }});
         close();
         toast('Dataset 计划已创建');
@@ -514,8 +510,6 @@
         { name: 'group_regex', label: 'Group regex', placeholder: 'optional, e.g. ch([0-9]+)' },
         { name: 'group_index', label: 'Group index', type: 'number', value: '1', min: 0 },
         { name: 'group_size', label: 'Group size', type: 'number', value: '0', min: 0 },
-        { name: 'shard_sort_regex', label: 'Sort regex', placeholder: 'optional' },
-        { name: 'shard_sort_index', label: 'Sort index', placeholder: 'optional, e.g. 1,2' },
         { name: 'verify_checksum', label: 'Verify checksum', type: 'select', value: 'true', options: yesNo },
         { name: 'export', label: 'Export arcset.json', type: 'select', value: 'false', options: [{ value: 'false', label: 'no' }, { value: 'true', label: 'yes' }] },
         { name: 'arcset_name', label: 'Arcset name', placeholder: 'full pipeline only' },
@@ -544,8 +538,6 @@
           format: v.format,
           compress: v.compress,
           shard_max_bytes: num(v.shard_max_bytes),
-          shard_sort_regex: v.shard_sort_regex.trim(),
-          shard_sort_index: v.shard_sort_index.trim(),
           group_regex: v.group_regex.trim(),
           group_index: num(v.group_index, 1),
           group_size: num(v.group_size),
@@ -1035,8 +1027,7 @@
     ]), `<button class="btn btn-sm" id="as-o-refresh"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>`)
       + `<div class="wrap-actions" style="margin-top:14px">
         <button class="btn btn-primary" id="as-append">Append dataset</button>
-        <button class="btn" id="as-import-data">Import data</button>
-        <button class="btn" id="as-import-shard">Import one shard</button>
+        <button class="btn" id="as-import-shard">Import DATA shard</button>
         <button class="btn" id="as-import-parity">Import EC/PAD</button>
         <button class="btn" id="as-import-recovered">Import recovered</button>
         <button class="btn" id="as-add-replica">Add replica</button>
@@ -1047,7 +1038,7 @@
       </div>`
       + (detail.parity_degraded ? alertBlock('warn', 'parity_degraded=true：该 arcset 有 DATA 位置变化，需重新执行 stripe ec 并 import-parity。') : '')
       + commandBlock('Arcset / data-plane CLI', [
-        `packfs arcset import-data --id=${id}`,
+        `packfs arcset import-data-shard --id=${id} --dataset-uid=<uid> --dataset-seq=<seq>`,
         `packfs stripe ec --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
         `packfs stripe pad --arcset-id=${id} --group=<g> --stripe-seq=<s> --metadata-out=<dir>`,
         `packfs arcset import-parity --id=${id} --metadata-dir=<dir>`,
@@ -1073,30 +1064,18 @@
         },
       });
     });
-    $('#as-import-data').addEventListener('click', () => {
-      openFormModal({
-        title: 'Import DATA placement',
-        desc: '按 dataset 批量对账/补漏；不移动文件。',
-        submitText: 'Import',
-        fields: [{ name: 'dataset_uid', label: 'Dataset', type: 'select', wide: true, options: [{ value: '', label: 'All datasets' }, ...relationOptions] }],
-        onSubmit: async (v, close) => {
-          const res = await api(`/api/arcsets/${id}/import-data`, { method: 'POST', body: v.dataset_uid ? { dataset_uid: v.dataset_uid } : {} });
-          close(); toast(`已登记 ${res.imported || 0} 个 DATA placement`); await refreshAll(); ctx.refresh();
-        },
-      });
-    });
     $('#as-import-shard').addEventListener('click', () => {
       if (!relationOptions.length) { toast('该 arcset 尚未 append dataset', 'error'); return; }
       openFormModal({
-        title: 'Import one DATA shard',
-        desc: '逐 shard 登记 placement；dataset_seq 从 0 开始。',
+        title: 'Import DATA shard',
+        desc: '登记一个 DATA shard 的 placement；dataset_seq 从 0 开始。',
         submitText: 'Import',
         fields: [
           { name: 'dataset_uid', label: 'Dataset', type: 'select', wide: true, options: relationOptions },
           { name: 'dataset_seq', label: 'Dataset seq', type: 'number', value: '0', min: 0, required: true },
         ],
         onSubmit: async (v, close) => {
-          const res = await api(`/api/arcsets/${id}/import-data`, { method: 'POST', body: { dataset_uid: v.dataset_uid, dataset_seq: parseInt(v.dataset_seq, 10) } });
+          const res = await api(`/api/arcsets/${id}/import-data-shard`, { method: 'POST', body: { dataset_uid: v.dataset_uid, dataset_seq: parseInt(v.dataset_seq, 10) } });
           close(); toast(`已登记 ${res.imported || 0} 个 DATA placement`); await refreshAll(); ctx.refresh();
         },
       });
@@ -1326,7 +1305,7 @@
     body.innerHTML = '<div class="loading">Loading...</div>';
     const plan = await api(`/api/arcsets/${id}/plan`);
     if (!plan.stripes || !plan.stripes.length) {
-      body.innerHTML = card('EC layout', '尚无 shard，先执行 append / import-data。', emptyBlock('暂无条带布局', '🛡️'), '');
+      body.innerHTML = card('EC layout', '尚无 shard，先执行 append / import-data-shard。', emptyBlock('暂无条带布局', '🛡️'), '');
       return;
     }
     const stripes = plan.stripes.map(st => {

@@ -12,19 +12,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func importDataCmd() *cobra.Command {
+func importDataShardCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "import-data",
-		Short: "Register packed DATA shards in an arcset (metadata only)",
+		Use:   "import-data-shard",
+		Short: "Register one packed DATA shard in an arcset (metadata only)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, _ := cmd.Flags().GetInt64("id")
 			if id <= 0 {
 				return errors.NewUsage("--id is required")
 			}
 			uid, _ := cmd.Flags().GetString("dataset-uid")
+			if uid == "" {
+				return errors.NewUsage("--dataset-uid is required")
+			}
 			seq, _ := cmd.Flags().GetInt("dataset-seq")
-			if seq >= 0 && uid == "" {
-				return errors.NewUsage("--dataset-seq requires --dataset-uid")
+			if seq < 0 {
+				return errors.NewUsage("--dataset-seq is required")
 			}
 			ctx := context.Background()
 			pool, err := db.OpenPostgres(ctx)
@@ -33,20 +36,18 @@ func importDataCmd() *cobra.Command {
 			}
 			defer pool.Close()
 
-			opts := builddata.Options{ArcsetID: id, DatasetUID: uid}
-			if seq >= 0 {
-				opts.DatasetSeq = &seq
-			}
-			n, err := builddata.BuildData(ctx, pool, opts)
+			n, err := builddata.ImportShard(ctx, pool, id, uid, seq)
 			if err != nil {
-				return errors.WrapE(err, "arcset import-data")
+				return errors.WrapE(err, "arcset import-data-shard")
 			}
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{"imported": n})
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"imported": n, "dataset_uid": uid, "dataset_seq": seq,
+			})
 		},
 	}
 	cmd.Flags().Int64("id", 0, "arcset ID")
-	cmd.Flags().String("dataset-uid", "", "only import one dataset by uid")
-	cmd.Flags().Int("dataset-seq", -1, "only import one dataset-local shard; requires --dataset-uid")
+	cmd.Flags().String("dataset-uid", "", "dataset UID")
+	cmd.Flags().Int("dataset-seq", -1, "dataset-local shard seq (required)")
 	return cmd
 }
 

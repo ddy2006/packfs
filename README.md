@@ -11,7 +11,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 ```sh
 # 1) 创建 dataset 计划；默认使用当前目录 ./dataset.db，设置 PACKFS_STORE_ROOT 时使用固定目录
-packfs dataset create --root-dir=/data/source
+packfs dataset create --root-dir=/data/source --shard-max-bytes=1073741824
 
 # 2) 查看计划；异步打包单个 shard，并写回 dataset 元数据
 packfs dataset list-shards --state=planned
@@ -22,13 +22,13 @@ packfs dataset mark-built
 
 # 3) 创建 arcset（PG）
 packfs arcset create --name=my-arc --target-root=/data/arc \
-  --ec=8+4 --partition-capacity=18TB
+  --ec=8+4 --partition-capacity=18TB --shard-max-bytes=1073741824
 
 # 4) 注册 dataset；只登记计划，不构建、不冻结
 packfs arcset append --id=1
 
-# 5) 导入 DATA placement（只写元数据，不移动文件）
-packfs arcset import-data --id=1
+# 5) 逐个导入 DATA placement（每个 packed shard 一次；只写元数据，不移动文件）
+packfs arcset import-data-shard --id=1 --dataset-uid=<uid> --dataset-seq=<seq>
 
 # 6) 生成 PAD/EC（数据面），导入 EC 元数据
 packfs stripe pad --arcset-id=1 --group=0 --stripe-seq=0 --metadata-out=/data/pad

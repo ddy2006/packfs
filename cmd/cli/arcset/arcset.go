@@ -14,7 +14,7 @@ func Command() *cobra.Command {
 
 	cmd.AddCommand(createCmd())
 	cmd.AddCommand(appendCmd())
-	cmd.AddCommand(importDataCmd())
+	cmd.AddCommand(importDataShardCmd())
 	cmd.AddCommand(importRecoveredCmd())
 	cmd.AddCommand(importParityCmd())
 	cmd.AddCommand(addReplicaCmd())

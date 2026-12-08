@@ -87,9 +87,9 @@ packfs shard verify (--dataset-db=./dataset.db | --arcset-id=1) \
 # 只创建计划：t_file + t_shard(planned) + t_segment
 packfs dataset create --root-dir=/data/source [--dataset-db=./dataset.db] \
   [--name=astro] [--shard-root=/data/shards] \
-  [--format=bin] [--compress=zstd] [--shard-max-bytes=1073741824] \
+  [--format=bin] [--compress=zstd] --shard-max-bytes=1073741824 \
   [--group-regex=...] [--group-index=1] [--group-size=N] \
-  [--shard-sort-regex=...] [--shard-sort-index=...] [--io-mode=stream|legacy]
+  [--io-mode=stream|legacy]
 
 # 导入 shard pack 的 shards.tsv + replicas.tsv
 packfs dataset import-shard [--dataset-db=./dataset.db] --metadata-dir=DIR
@@ -109,7 +109,7 @@ packfs dataset list [--dataset-dir=DIR] [--name=astro] [--status=built]
 
 | 子命令 | 主要参数 |
 |--------|----------|
-| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--group-regex`、`--group-index`、`--group-size`、`--shard-sort-regex`、`--shard-sort-index`、`--io-mode` |
+| `create` | `--root-dir`、`--dataset-db`、`--name`、`--shard-root`、`--format`、`--compress`、`--shard-max-bytes`、`--group-regex`、`--group-index`、`--group-size`、`--io-mode` |
 | `import-shard` | `--dataset-db`、`--metadata-dir` |
 | `add-replica` / `remove-replica` | `--dataset-db`、`--metadata-dir` / `--dataset-seq`、`--kind`、`--node`、`--root` |
 | `mark-built` | `--dataset-db`、`--io-mode` |
@@ -123,13 +123,13 @@ packfs dataset list [--dataset-dir=DIR] [--name=astro] [--status=built]
 packfs arcset create \
   --name=arc1 --target-root=/data/arc1 \
   --ec=8+4 --groups=1 --layout=raid3 \
-  --partition-capacity=18TB
+  --partition-capacity=18TB --shard-max-bytes=1073741824
 
 # 注册 dataset 计划；building 状态也可 append
 packfs arcset append --id=1 [--dataset-db=./dataset.db] [--dataset-key=KEY]
 
-# 登记 DATA placement（不移动文件）
-packfs arcset import-data --id=1 [--dataset-uid=UID] [--dataset-seq=N]
+# 登记一个 DATA shard 的 placement（不移动文件）
+packfs arcset import-data-shard --id=1 --dataset-uid=UID --dataset-seq=N
 
 # 导入恢复的 DATA / EC/PAD 元数据
 packfs arcset import-recovered --id=1 --metadata-dir=DIR
@@ -154,7 +154,7 @@ packfs arcset show --id=1
 |--------|----------|
 | `create` | `--name`、`--target-root`、`--ec`、`--groups`、`--layout`、`--partition-width`、`--seq-width`、`--partition-capacity`、`--shard-max-bytes` |
 | `append` | `--id`、`--dataset-db`、`--dataset-key` |
-| `import-data` | `--id`、`--dataset-uid`、`--dataset-seq` |
+| `import-data-shard` | `--id`、`--dataset-uid`、`--dataset-seq`（均必填） |
 | `import-recovered` | `--id`、`--metadata-dir` |
 | `import-parity` | `--id`、`--metadata-dir` |
 | `add-replica` / `remove-replica` | `--id`、`--metadata-dir` / placement 坐标 |

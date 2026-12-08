@@ -423,9 +423,11 @@ prepare_case() {
         > "$RUN_LOGS/dataset-create.json" \
         2> "$RUN_LOGS/dataset-create.err"
 
-    local shard_count
+    local shard_count dataset_uid
     shard_count=$(jq -r '.shard_count // empty' "$RUN_LOGS/dataset-create.json")
+    dataset_uid=$(jq -r '.dataset_uid // empty' "$RUN_LOGS/dataset-create.json")
     [ -n "$shard_count" ] || die "dataset create 未返回 shard_count"
+    [ -n "$dataset_uid" ] || die "dataset create 未返回 dataset_uid"
     [ "$shard_count" -eq "$EXPECTED_SHARDS" ] || \
         die "S${SIZE_GB}g 期望 ${EXPECTED_SHARDS} 个 shard，实际 ${shard_count}"
 
@@ -495,6 +497,7 @@ prepare_case() {
         --partition-width=2 \
         --seq-width=3 \
         --partition-capacity=1TB \
+        --shard-max-bytes="$SHARD_MAX_BYTES" \
         > "$RUN_LOGS/arcset-create.json" \
         2> "$RUN_LOGS/arcset-create.err"
 
@@ -505,14 +508,18 @@ prepare_case() {
     run_cli "" arcset append --id="$ARCSET_ID" --dataset-db="$DS_DB" \
         > "$RUN_LOGS/arcset-append.json" \
         2> "$RUN_LOGS/arcset-append.err"
-    run_cli "" arcset import-data --id="$ARCSET_ID" \
-        > "$RUN_LOGS/import-data.json" \
-        2> "$RUN_LOGS/import-data.err"
 
-    local imported
-    imported=$(jq -r '.imported // empty' "$RUN_LOGS/import-data.json")
+    local imported=0 n
+    for seq in $(seq 0 $((shard_count - 1))); do
+        run_cli "" arcset import-data-shard --id="$ARCSET_ID" \
+            --dataset-uid="$dataset_uid" --dataset-seq="$seq" \
+            > "$RUN_LOGS/import-data-shard-$seq.json" \
+            2> "$RUN_LOGS/import-data-shard-$seq.err"
+        n=$(jq -r '.imported // 0' "$RUN_LOGS/import-data-shard-$seq.json")
+        imported=$((imported + n))
+    done
     [ "$imported" = "$shard_count" ] || \
-        warn "arcset import-data imported=$imported, shard_count=$shard_count"
+        warn "arcset import-data-shard imported=$imported, shard_count=$shard_count"
 
     log "准备完成: shards=$shard_count arcset_id=$ARCSET_ID"
 }

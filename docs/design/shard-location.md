@@ -65,7 +65,7 @@ $STORE_ROOT/
 
 `partition` 是 arcset 内的物理分区编号，dataset 层没有 partition。
 
-布局参数来自 arcset metadata（定义见 [arcset-lifecycle.md](arcset-lifecycle.md) §1）：`ec` / `layout` / `group_count` / `partition_capacity` / `partition_width` / `seq_width`。可用数据容量 = `k × group_count × partition_capacity`；`m=0` 时 `raw_capacity = data_capacity`。
+布局参数来自 arcset metadata（定义见 [arcset-lifecycle.md](arcset-lifecycle.md) §1）：`ec` / `layout` / `group_count` / `partition_capacity` / `shard_max_bytes` / `stripes_per_group` / `partition_width` / `seq_width`。`stripes_per_group` 决定每个 group 的条带数；可用数据容量 = `k × group_count × partition_capacity`；`m=0` 时 `raw_capacity = data_capacity`。
 
 ```text
 partition = group_no × (k + m) + pos                      # raid3，默认
@@ -74,6 +74,7 @@ partition = group_no × (k + m) + ((pos + seq) % (k + m))  # raid5
 
 - `group_count`：分区组数，创建时指定，默认 1；由 `arcset expand` 增加。
 - `partition_capacity`：单个 partition 的容量，创建时必填。
+- `shard_max_bytes`：创建时必填；`stripes_per_group = floor(partition_capacity / shard_max_bytes)`。
 - `layout`：`raid3`（默认）或 `raid5`；`m=0` 时只接受 `raid3`。
 - `group_no`：分区组序号，0-based。
 - `pos`：条带内位置，`0..k-1` 为 DATA，`k..k+m-1` 为 EC。
@@ -247,7 +248,7 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 数据操作与元数据操作分开：
 
 - 数据操作：`shard pack`、`stripe pad`、`stripe ec`、`stripe recover`、`shard copy` 等，只读元数据、写 shard 文件，不写库。
-- 元数据操作：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data`、`arcset import-recovered`、`arcset import-parity` 等，写 dataset SQLite 或 PG。
+- 元数据操作：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data-shard`、`arcset import-recovered`、`arcset import-parity` 等，写 dataset SQLite 或 PG。
 - 串行环境由脚本直接调用这些命令；分布式环境由数据面 worker 执行 shard 命令，router 执行元数据命令，构建节点不写库。
 
 示例：3 个文件、2 个 shard。
@@ -278,7 +279,7 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 交接规则：
 
 - 交接标记是 PG 中存在对应 DATA shard 行；不需要额外状态字段。
-- 交接前：dataset SQLite 副本是权威，用于 `shard pack` 之后、`arcset import-data` 之前。
+- 交接前：dataset SQLite 副本是权威，用于 `shard pack` 之后、`arcset import-data-shard` 之前。
 - 交接后：PG 副本是权威；移动、复制、删除、恢复只更新 PG，不回写已冻结的 dataset SQLite。
 - dataset SQLite 的副本记录保留为历史快照，不参与 arcset 定位，也不作为第二份独立副本管理。
 - dataset 独立挂载时，SQLite 副本不可用且 dataset 已注册 arcset，可回退 PG 读取；不保证 dataset 根下始终保留副本。
@@ -375,7 +376,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 - arcset 目录：`kind=global`，`root` 为实际输出根（当前写绝对路径；为空时按 arcset `default_root`/`current_path` 解析），`rel_path=<partition>/<logical_name>`
 - 节点本地：`kind=node`，`node_ip`，`root` 为节点绝对路径，`rel_path=<partition>/<logical_name>`
 
-### 5.3 DATA 进入 arcset（`arcset import-data`）
+### 5.3 DATA 进入 arcset（`arcset import-data-shard`）
 
 返回每个 DATA shard 的放置结果：
 
@@ -407,7 +408,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 1. **创建 dataset 计划**
 
    ```sh
-   packfs dataset create --dataset-db=./dataset.db --root-dir=...
+   packfs dataset create --dataset-db=./dataset.db --root-dir=... --shard-max-bytes=...
    ```
 
    写 `t_file` + `t_shard(planned)` + `t_segment`；`status=building`；不打包。
@@ -439,13 +440,10 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 4. **增量导入 arcset DATA**
 
    ```sh
-   # 单 shard
-   packfs arcset import-data --id=1 --dataset-uid=... --dataset-seq=N
-   # 批量对账/补漏
-   packfs arcset import-data --id=1 [--dataset-uid=...]
+   packfs arcset import-data-shard --id=1 --dataset-uid=... --dataset-seq=N
    ```
 
-   只写 PG placement + replica，不移动文件；按 `(append_order, dataset_seq)` 顺序处理。若目标位置已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `ec_state=stale`。
+   每次只登记一个 packed shard；只写 PG placement + replica，不移动文件。位置由 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算，调用方可以乱序循环。若目标槽位已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `ec_state=stale`。
 
 5. **EC 与 PAD**
 
@@ -483,7 +481,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 ### 7.2 命令面
 
 - 数据面：`shard pack`、`shard unpack`、`stripe list`、`stripe show`、`stripe pad`、`stripe ec`、`stripe recover`、`stripe validate`、`shard copy`、`shard verify`、`shard path`。
-- 控制面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data`、`arcset import-recovered`、`arcset import-parity`、`arcset complete`、`arcset export`。
+- 控制面：`dataset create`、`dataset import-shard`、`dataset mark-built`、`arcset append`、`arcset import-data-shard`、`arcset import-recovered`、`arcset import-parity`、`arcset complete`、`arcset export`。
 - 数据面命令不写 SQLite/PG；元数据面命令不搬运 shard 文件。
 
 ### 7.3 待确认

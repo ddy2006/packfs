@@ -81,7 +81,7 @@ func (s *PGStore) Create(ctx context.Context, p CreateParams) (*Arcset, error) {
 }
 
 func (s *PGStore) FindByID(ctx context.Context, id int64) (*Arcset, error) {
-	a, err := s.scanArcset(s.Pool.QueryRow(ctx, arcsetSelect+` WHERE id = $1`, id))
+	a, err := s.FindByIDBasic(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +89,12 @@ func (s *PGStore) FindByID(ctx context.Context, id int64) (*Arcset, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// FindByIDBasic returns one arcset without loading stripe-derived fields.
+// Data-plane and per-shard paths use it to avoid a full stripe scan.
+func (s *PGStore) FindByIDBasic(ctx context.Context, id int64) (*Arcset, error) {
+	return s.scanArcset(s.Pool.QueryRow(ctx, arcsetSelect+` WHERE id = $1`, id))
 }
 
 func (s *PGStore) FindByName(ctx context.Context, name string) (*Arcset, error) {
@@ -283,7 +289,8 @@ func (s *PGStore) AppendDataset(ctx context.Context, p AppendDatasetParams) (*Re
 	err = tx.QueryRow(ctx,
 		`INSERT INTO t_dataset_ref (uid, name, sqlite_path, metadata)
 		 VALUES ($1::uuid, $2, $3, $4::jsonb)
-		 ON CONFLICT (uid) DO UPDATE SET name = EXCLUDED.name, sqlite_path = EXCLUDED.sqlite_path
+		 ON CONFLICT (uid) DO UPDATE SET name = EXCLUDED.name,
+		   sqlite_path = EXCLUDED.sqlite_path, metadata = EXCLUDED.metadata
 		 RETURNING id`,
 		p.UID, p.Name, p.SQLitePath, string(dsMeta)).Scan(&datasetRefID)
 	if err != nil {

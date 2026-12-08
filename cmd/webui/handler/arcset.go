@@ -168,11 +168,12 @@ func (s *Server) createArcset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{
-		"id":              result.Arcset.ID,
-		"name":            result.Arcset.Name,
-		"status":          result.Arcset.Status,
-		"partition_count": result.PartitionCount,
-		"metadata":        result.Arcset.Metadata,
+		"id":                result.Arcset.ID,
+		"name":              result.Arcset.Name,
+		"status":            result.Arcset.Status,
+		"partition_count":   result.PartitionCount,
+		"stripes_per_group": result.StripesPerGroup,
+		"metadata":          result.Arcset.Metadata,
 	})
 }
 
@@ -298,7 +299,7 @@ func (s *Server) appendDataset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) importArcsetData(w http.ResponseWriter, r *http.Request) {
+func (s *Server) importArcsetDataShard(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePG(w) {
 		return
 	}
@@ -312,18 +313,22 @@ func (s *Server) importArcsetData(w http.ResponseWriter, r *http.Request) {
 		DatasetSeq *int   `json:"dataset_seq"`
 	}
 	_ = decodeJSON(r, &req)
-	if req.DatasetSeq != nil && req.DatasetUID == "" {
-		writeError(w, http.StatusBadRequest, "dataset_seq requires dataset_uid")
+	if req.DatasetUID == "" || req.DatasetSeq == nil {
+		writeError(w, http.StatusBadRequest, "dataset_uid and dataset_seq are required")
 		return
 	}
-	n, err := builddata.BuildData(r.Context(), s.Pool, builddata.Options{
-		ArcsetID: id, DatasetUID: req.DatasetUID, DatasetSeq: req.DatasetSeq,
-	})
+	if *req.DatasetSeq < 0 {
+		writeError(w, http.StatusBadRequest, "dataset_seq must be non-negative")
+		return
+	}
+	n, err := builddata.ImportShard(r.Context(), s.Pool, id, req.DatasetUID, *req.DatasetSeq)
 	if err != nil {
 		writeOpError(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"imported": n})
+	writeOK(w, map[string]any{
+		"imported": n, "dataset_uid": req.DatasetUID, "dataset_seq": *req.DatasetSeq,
+	})
 }
 
 func (s *Server) importArcsetParity(w http.ResponseWriter, r *http.Request) {

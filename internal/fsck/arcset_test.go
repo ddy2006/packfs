@@ -48,6 +48,7 @@ func TestCheckArcsetHealthy(t *testing.T) {
 		EC:                "4",
 		Groups:            1,
 		PartitionCapacity: 1 << 30,
+		ShardMaxBytes:     1 << 20,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestCheckArcsetECChecksumAndPADSize(t *testing.T) {
 	as, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "fsck-ec", TargetRoot: filepath.Join(tmp, "arc"), EC: "4+2",
 		Groups: 1, PartitionCapacity: 1 << 30,
+		ShardMaxBytes: 200,
 	})
 	if err != nil {
 		t.Fatal(err)

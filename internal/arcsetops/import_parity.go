@@ -20,7 +20,7 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 		return 0, nil
 	}
 	store := arcset.NewPGStore(pool)
-	a, err := store.FindByID(ctx, arcsetID)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
 	if err != nil {
 		return 0, fmt.Errorf("find arcset: %w", err)
 	}
@@ -64,7 +64,7 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 			return imported, err
 		}
 		if st == nil {
-			return imported, fmt.Errorf("stripe group=%d seq=%d not found; run arcset import-data first",
+			return imported, fmt.Errorf("stripe group=%d seq=%d not found; run arcset import-data-shard for the DATA shards first",
 				key.group, key.stripe)
 		}
 		hasEC, hasPAD := false, false

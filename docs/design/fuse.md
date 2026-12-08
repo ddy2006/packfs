@@ -56,7 +56,7 @@
 - PG 是 arcset 布局、DATA/EC/PAD 清单、容量和健康状态的权威来源。
 - 跨库没有外键，只使用 `dataset_uid` + `seq` 逻辑关联。
 - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
-- dataset SQLite 在 `dataset mark-built` 后冻结；`arcset import-data`/`import-recovered` 只写元数据，不移动 DATA shard。
+- dataset SQLite 在 `dataset mark-built` 后冻结；`arcset import-data-shard`/`import-recovered` 只写元数据，不移动 DATA shard。
 - `append` 保证 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes` 一致。
 - 同一 arcset 的控制面操作由外部 router 串行化；packfs 不内置 arcset 锁。
 - FS 只读；不修改 dataset SQLite、PG arcset 布局或 shard 文件。

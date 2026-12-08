@@ -21,6 +21,7 @@ func TestImportParityPADOnlyDropsOldEC(t *testing.T) {
 	arc, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 		Name: "parity-pad-only-arc", TargetRoot: filepath.Join(tmp, "arc"),
 		EC: "4+2", Groups: 1, PartitionCapacity: 1 << 30,
+		ShardMaxBytes: 200,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -25,6 +25,8 @@ find "$RAW/dat/1177938016" -type f | wc -l
 # 1920
 ```
 
+数据就绪后，按 MANUAL/DOCKER/WEBUI 执行；MANUAL/WebUI 使用下一节的共享 plan，Docker 镜像内自行生成 plan。三份操作文档不再重复数据准备。
+
 每个文件只覆盖 1 秒，文件名格式：
 
 ```text
@@ -35,6 +37,7 @@ find "$RAW/dat/1177938016" -type f | wc -l
 
 ```text
 examples/astro/data/raw/dat/1177938016/   # 原始数据，三种方式共用
+examples/astro/data/plan.tsv              # 共享应用 plan，MANUAL/WebUI 使用
 examples/astro/data/cli/                  # MANUAL.md 输出
 examples/astro/data/docker/               # DOCKER.md 输出
 examples/astro/data/webui/                # WEBUI.md 输出
@@ -52,6 +55,29 @@ gen-plan.py 生成 plan.tsv
 → dataset create --plan-file=plan.tsv
 → shard pack
 ```
+
+生成共享 plan：
+
+```sh
+export PLAN_TSV="$ASTRO_DATA/plan.tsv"
+
+python3 "$REPO/examples/astro/gen-plan.py" \
+  --def "$REPO/examples/astro/dataset.def" \
+  --root-dir "$RAW/dat" \
+  --output "$PLAN_TSV"
+
+head -3 "$PLAN_TSV"
+```
+
+预期前几行：
+
+```text
+# packfs-plan v1
+shard_name	file_path	offset	size
+1177940019_1177940058_ch133.tar.zst	1177938016/1177938016_1177940019_ch133.dat	0	0
+```
+
+CLI 和 WebUI 直接使用 `$PLAN_TSV`；Docker 镜像内的 `full-pipeline.sh` 从同一份 `$RAW/dat` 自行生成 plan。
 
 astro 的 shard 名规则：
 
@@ -102,7 +128,7 @@ simulate（可跳过）
 → shard pack + dataset import-shard
 → dataset mark-built
 → shard unpack
-→ arcset create / append / import-data
+→ arcset create / append / import-data-shard（逐 shard）
 → stripe pad + arcset import-parity
 → stripe ec + arcset import-parity
 → stripe validate
