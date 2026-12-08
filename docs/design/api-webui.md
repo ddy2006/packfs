@@ -81,7 +81,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 
 | 方法 | 路由 | 说明 |
 |------|------|------|
-| POST | `/api/datasets` | 创建计划；接受 `shard_root` |
+| POST | `/api/datasets` | 创建计划；接受 `shard_root` / `plan_file` |
 | POST | `/api/datasets/{uid}/import-shard` | 导入 `shards.tsv` / `replicas.tsv` |
 | POST | `/api/datasets/{uid}/add-replica` | 构建期副本登记 |
 | DELETE | `/api/datasets/{uid}/shards/{seq}/replicas/{replicaID}` | 删除单个副本记录 |

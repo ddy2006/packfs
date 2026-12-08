@@ -7,6 +7,7 @@ func TestSpecFromParamsDataset(t *testing.T) {
 		"type":            "dataset_pipeline",
 		"root_dir":        "/data/source",
 		"name":            "astro",
+		"plan_file":       "/data/plan.tsv",
 		"format":          "tar",
 		"shard_max_bytes": int64(1024),
 		"group_regex":     "ch([0-9]+)",
@@ -19,7 +20,7 @@ func TestSpecFromParamsDataset(t *testing.T) {
 	if s.Type != "dataset_pipeline" || s.RootDir != "/data/source" || s.Name != "astro" {
 		t.Fatalf("unexpected spec: %+v", s)
 	}
-	if s.Format != "tar" || s.ShardMaxBytes != 1024 || s.GroupIndex != 1 {
+	if s.Format != "tar" || s.ShardMaxBytes != 1024 || s.GroupIndex != 1 || s.PlanFile != "/data/plan.tsv" {
 		t.Fatalf("unexpected dataset defaults: %+v", s)
 	}
 	if s.VerifyChecksum {

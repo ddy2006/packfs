@@ -1,7 +1,7 @@
 #!/bin/bash
 # astro 全流程验收（数据面/元数据面拆分）
 #
-#   simulate -> dataset create -> shard pack/import -> mark-built
+#   simulate -> gen-plan.py -> dataset create --plan-file -> shard pack/import -> mark-built
 #   -> shard unpack -> arcset create/append/import-data
 #   -> stripe pad/import-parity -> stripe ec/import-parity -> per-stripe validate -> complete/export
 #   -> stripe recover/import-recovered -> stripe ec/import-parity -> validate -> complete/export
@@ -15,10 +15,11 @@
 # 环境变量:
 #   PACKFS_BIN          packfs 二进制（默认 packfs）
 #   PACKFS_PG_URL       PostgreSQL DSN（EC 流程必需）
-#   DATA_ROOT           数据根目录（默认 ./data）
+#   DATA_ROOT           输出根目录（默认 ./data；会被清理重建）
+#   SOURCE_ROOT         原始数据根目录（默认 DATA_ROOT；与输出分离时配合 SKIP_SIMULATE）
 #   SHARD_MAX_BYTES     dataset shard 上限（默认 10MiB）
 #   PARTITION_CAPACITY  arcset 单分区容量（默认 10GB）
-#   SKIP_SIMULATE       非空则跳过 simulate
+#   SKIP_SIMULATE       非空则跳过 simulate；此时 SOURCE_ROOT 必须不同于 DATA_ROOT
 
 set -e
 
@@ -44,22 +45,22 @@ PACKFS="${PACKFS_BIN:-packfs}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEF_FILE="${DEF_FILE:-$SCRIPT_DIR/dataset.def}"
 DATA_ROOT="${DATA_ROOT:-$(pwd)/data}"
-DAT_DIR="$DATA_ROOT/dat"
+SOURCE_ROOT="${SOURCE_ROOT:-$DATA_ROOT}"
+DAT_DIR="$SOURCE_ROOT/dat"
 SHARD_DIR="$DATA_ROOT/shard"
 DB_DIR="$DATA_ROOT/db"
 META_DIR="$DATA_ROOT/meta"
 UNPACK_DIR="$DATA_ROOT/unpack"
 ARC_DIR="$DATA_ROOT/arcset"
 DS_DB="$DB_DIR/dataset.db"
+PLAN_TSV="$DATA_ROOT/plan.tsv"
 SHARD_MAX_BYTES="${SHARD_MAX_BYTES:-10485760}"
 PARTITION_CAPACITY="${PARTITION_CAPACITY:-10GB}"
 
 DS_NAME=$(awk '/^  name:/{print $2}' "$DEF_FILE")
 FORMAT=$(awk '/^  format:/{print $2}' "$DEF_FILE")
 COMPRESS=$(awk '/^  compress:/{print $2}' "$DEF_FILE")
-GROUP_SIZE=$(awk '/^  group_size:/{print $2}' "$DEF_FILE")
 [ -z "$FORMAT" ] && FORMAT=tar
-[ -z "$GROUP_SIZE" ] && GROUP_SIZE=40
 
 do_clean() {
   rm -rf "$DATA_ROOT"
@@ -76,6 +77,11 @@ if [ -n "$WITH_EC" ] && [ -z "$PACKFS_PG_URL" ]; then
   exit 1
 fi
 
+if [ -n "$SKIP_SIMULATE" ] && [ "$SOURCE_ROOT" = "$DATA_ROOT" ]; then
+  echo "ERROR: SKIP_SIMULATE requires SOURCE_ROOT != DATA_ROOT" >&2
+  exit 1
+fi
+
 do_clean
 mkdir -p "$DAT_DIR" "$SHARD_DIR" "$DB_DIR" "$META_DIR" "$UNPACK_DIR"
 [ -n "$WITH_EC" ] && mkdir -p "$ARC_DIR"
@@ -84,8 +90,12 @@ START_TOTAL=$(date +%s)
 
 if [ -z "$SKIP_SIMULATE" ]; then
   echo ">>> simulate"
-  DATA_ROOT="$DATA_ROOT" bash "$SCRIPT_DIR/simulate.sh" "$DEF_FILE"
+  DATA_ROOT="$SOURCE_ROOT" bash "$SCRIPT_DIR/simulate.sh" "$DEF_FILE"
 fi
+
+echo ">>> gen plan"
+python3 "$SCRIPT_DIR/gen-plan.py" \
+  --def "$DEF_FILE" --root-dir "$DAT_DIR" --output "$PLAN_TSV"
 
 echo ">>> dataset create (plan only)"
 DS_JSON=$("$PACKFS" dataset create \
@@ -93,7 +103,7 @@ DS_JSON=$("$PACKFS" dataset create \
   --dataset-db="$DS_DB" --shard-root="$SHARD_DIR" \
   --format="$FORMAT" --compress="$COMPRESS" \
   --shard-max-bytes="$SHARD_MAX_BYTES" \
-  --group-regex='ch([0-9]+)' --group-index=1 --group-size="$GROUP_SIZE")
+  --plan-file="$PLAN_TSV")
 DS_UID=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["dataset_uid"])')
 SHARD_COUNT=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["shard_count"])')
 echo "  uid=$DS_UID shards=$SHARD_COUNT"

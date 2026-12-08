@@ -1,11 +1,12 @@
 #!/bin/bash
-# 完整串行 dataset 打包流程（数据面/元数据面拆分）
+# 完整串行 dataset 打包流程（gen-plan -> create --plan-file -> pack）
 #
 # Usage: bash pack-serial.sh [dataset.def]
 #
 # 环境变量:
 #   PACKFS_BIN           packfs 二进制路径（默认 packfs）
-#   DATA_ROOT            数据根目录（默认 ./data）
+#   DATA_ROOT            输出根目录（默认 ./data）
+#   SOURCE_ROOT          原始数据根目录（默认 DATA_ROOT）
 #   SHARD_MAX_BYTES      dataset shard 上限（默认 10MiB）
 
 set -e
@@ -15,12 +16,14 @@ PACKFS="${PACKFS_BIN:-packfs}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 DATA_ROOT="${DATA_ROOT:-./data}"
-DAT_DIR="$DATA_ROOT/dat"
+SOURCE_ROOT="${SOURCE_ROOT:-$DATA_ROOT}"
+DAT_DIR="$SOURCE_ROOT/dat"
 SHARD_DIR="$DATA_ROOT/shard"
 DB_DIR="$DATA_ROOT/db"
 META_DIR="$DATA_ROOT/meta"
 UNPACK_DIR="$DATA_ROOT/unpack"
 DS_DB="$DB_DIR/dataset.db"
+PLAN_TSV="$DATA_ROOT/plan.tsv"
 SHARD_MAX_BYTES="${SHARD_MAX_BYTES:-10485760}"
 
 DS_NAME=$(awk '/^  name:/{print $2}' "$DEF")
@@ -52,8 +55,10 @@ fi
 START_TOTAL=$(date +%s)
 
 echo ""
-echo ">>> Step 1: dataset create (plan only)"
+echo ">>> Step 1: gen plan + dataset create"
 START=$SECONDS
+python3 "$SCRIPT_DIR/gen-plan.py" \
+  --def "$DEF" --root-dir "$DAT_DIR" --output "$PLAN_TSV"
 DS_JSON=$("$PACKFS" dataset create \
   --root-dir="$DAT_DIR" \
   --name="$DS_NAME" \
@@ -62,9 +67,7 @@ DS_JSON=$("$PACKFS" dataset create \
   --format="$FORMAT" \
   --compress="$COMPRESS" \
   --shard-max-bytes="$SHARD_MAX_BYTES" \
-  --group-regex='ch([0-9]+)' \
-  --group-index=1 \
-  --group-size="$GROUP_SIZE")
+  --plan-file="$PLAN_TSV")
 DS_UID=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["dataset_uid"])')
 SHARD_COUNT=$(printf '%s' "$DS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["shard_count"])')
 echo "  dataset_uid=$DS_UID"

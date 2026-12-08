@@ -113,6 +113,7 @@ type Step struct {
 {
   "type": "full_pipeline",
   "root_dir": "/data/source",
+  "plan_file": "/data/plan.tsv",
   "name": "astro",
   "shard_root": "/data/packfs/datasets/astro/shard",
   "format": "tar",
@@ -143,6 +144,7 @@ type Step struct {
 
 - `type` 必填，取值 `dataset_pipeline` / `full_pipeline`。
 - `root_dir` 必填，必须是 WebUI 进程可读的绝对路径。
+- `plan_file` 可选，必须是 WebUI 进程可读的绝对路径；填写后作为 `dataset create --plan-file` 的输入。不填时使用默认序号计划。
 - `shard_root`、`arcset.target_root` 建议使用绝对路径；相对路径按 WebUI 进程工作目录解析，容易与 CLI 不一致。
 - `full_pipeline` 必须提供 `arcset.name`、`arcset.target_root`、`arcset.ec`、`arcset.partition_capacity`。
 - `ec` 使用现有 `k+m` 语法；`m=0` 表示不启用 EC。

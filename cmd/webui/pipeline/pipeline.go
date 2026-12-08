@@ -120,6 +120,7 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 		Name:           spec.Name,
 		DBDir:          r.dbDir,
 		TargetRoot:     spec.ShardRoot,
+		PlanFile:       spec.PlanFile,
 		Format:         spec.Format,
 		Compress:       spec.Compress,
 		ShardMaxBytes:  spec.ShardMaxBytes,
@@ -478,6 +479,7 @@ type Spec struct {
 	RootDir        string
 	Name           string
 	ShardRoot      string
+	PlanFile       string
 	Format         string
 	Compress       string
 	ShardMaxBytes  int64
@@ -511,6 +513,7 @@ func specFromParams(p map[string]any) (*Spec, error) {
 		RootDir:        paramString(p, "root_dir"),
 		Name:           paramString(p, "name"),
 		ShardRoot:      paramString(p, "shard_root"),
+		PlanFile:       paramString(p, "plan_file"),
 		Format:         paramString(p, "format"),
 		Compress:       paramString(p, "compress"),
 		ShardMaxBytes:  paramInt64(p, "shard_max_bytes"),

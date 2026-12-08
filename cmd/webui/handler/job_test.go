@@ -142,6 +142,15 @@ func TestJobAPIValidationAndUnavailable(t *testing.T) {
 		t.Fatalf("relative root: code=%d body=%+v", code, env)
 	}
 
+	code, env = doJSON(t, mux, http.MethodPost, "/api/jobs", map[string]any{
+		"type":      "dataset_pipeline",
+		"root_dir":  root,
+		"plan_file": "relative.tsv",
+	})
+	if code != http.StatusBadRequest || env.OK {
+		t.Fatalf("relative plan file: code=%d body=%+v", code, env)
+	}
+
 	code, env = doJSON(t, mux, http.MethodPost, "/api/jobs",
 		fullJobRequestBody(root, filepath.Join(t.TempDir(), "arc")))
 	if code != http.StatusServiceUnavailable || env.Code != errorCodeUnavailable {
@@ -201,6 +210,13 @@ func TestJobAPICancelAndLogs(t *testing.T) {
 	var v job.View
 	if err := json.Unmarshal(env.Data, &v); err != nil || v.Status != job.StatusCanceled {
 		t.Fatalf("unexpected canceled job: %+v err=%v", v, err)
+	}
+}
+
+func TestJobParamsPlanFile(t *testing.T) {
+	p := jobParams(&createJobRequest{PlanFile: "/data/plan.tsv"})
+	if p["plan_file"] != "/data/plan.tsv" {
+		t.Fatalf("plan_file = %v", p["plan_file"])
 	}
 }
 

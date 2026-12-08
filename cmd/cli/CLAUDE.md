@@ -48,7 +48,7 @@ func subCmd1() *cobra.Command {
 
 ## 分组计划
 
-不再使用旧 shard 分组 `.def`；`examples/astro/dataset.def` 仅为仿真/脚本配置。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。自定义分组通过 `dataset create` 的 `--group-*` 参数或一次性导入结果实现。
+不再使用旧 shard 分组 `.def`；`examples/astro/dataset.def` 仅为仿真/脚本配置。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。默认按 `--group-*` 生成序号计划；应用自定义分组/命名通过 `--plan-file` 导入外部 plan，平台不解析时间/channel/扩展名。
 
 ## 命令参考
 
@@ -68,7 +68,7 @@ packfs stripe validate --arcset-id=... [--group=0] --stripe-seq=N
 packfs stripe recover --arcset-id=... [--group=0] --stripe-seq=N [--io-mode=stream|legacy]
 
 # dataset 元数据面
-packfs dataset create --root-dir=... [--dataset-db=./dataset.db]
+packfs dataset create --root-dir=... [--dataset-db=./dataset.db] [--plan-file=plan.tsv]
 packfs dataset import-shard --dataset-db=... --metadata-dir=...
 packfs dataset add-replica / remove-replica --dataset-db=...
 packfs dataset mark-built --dataset-db=...

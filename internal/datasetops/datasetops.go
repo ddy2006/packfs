@@ -35,6 +35,7 @@ type CreateOptions struct {
 	GroupRegex     string
 	GroupIndex     int
 	GroupSize      int
+	PlanFile       string // optional app-generated shard plan (TSV)
 	IOMode         string
 }
 
@@ -68,6 +69,23 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if err := shard.ValidateCompress(opts.Compress); err != nil {
 		return nil, err
 	}
+
+	var (
+		scan       *dataset.ScanResult
+		customPlan []planShard
+		err        error
+	)
+	if opts.PlanFile != "" {
+		scan, err = dataset.ScanDir(opts.RootDir, opts.IOMode)
+		if err != nil {
+			return nil, err
+		}
+		customPlan, err = parsePlanFile(opts.PlanFile, scan.Files)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	uid, err := dataset.NewUID()
 	if err != nil {
 		return nil, err
@@ -106,11 +124,30 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		sqlitePath = dataset.DBPath(dbDir, uid)
 	}
 
-	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
+	if _, err := os.Stat(sqlitePath); err == nil {
+		return nil, fmt.Errorf("dataset sqlite already exists: %s", sqlitePath)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat dataset sqlite: %w", err)
+	}
+	tempPath := sqlitePath + ".tmp-" + uid
+	_ = os.Remove(tempPath)
+	dsDB, err := db.OpenDatasetSQLite(tempPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("open dataset sqlite: %w", err)
 	}
-	defer dsDB.Close()
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = dsDB.Close()
+		}
+		if !committed {
+			_ = os.Remove(tempPath)
+			_ = os.Remove(tempPath + "-journal")
+			_ = os.Remove(tempPath + "-wal")
+			_ = os.Remove(tempPath + "-shm")
+		}
+	}()
 
 	store := dataset.NewDatasetStore(dsDB)
 	if existing, err := store.Find(ctx, dataset.Filter{Limit: intPtr(1)}); err != nil {
@@ -123,11 +160,19 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if name == "" {
 		name = filepath.Base(opts.RootDir)
 	}
-	ds, err := dataset.CreateFromDirWithOptions(ctx, store, opts.RootDir, name, dataset.CreateOptions{
-		UID:    uid,
-		Status: "building",
-		IOMode: opts.IOMode,
-	})
+	var ds *dataset.Dataset
+	if scan != nil {
+		ds, err = dataset.CreateFromScan(ctx, store, scan, name, dataset.CreateOptions{
+			UID:    uid,
+			Status: "building",
+		})
+	} else {
+		ds, err = dataset.CreateFromDirWithOptions(ctx, store, opts.RootDir, name, dataset.CreateOptions{
+			UID:    uid,
+			Status: "building",
+			IOMode: opts.IOMode,
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -181,10 +226,23 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	}
 	ds.Metadata = meta
 
-	count, err := planShards(ctx, dsDB, store, ds, format)
+	var count int
+	if customPlan != nil {
+		count, err = planShardsFromPlan(ctx, dsDB, store, ds, customPlan, scan)
+	} else {
+		count, err = planShards(ctx, dsDB, store, ds, format)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if err := dsDB.Close(); err != nil {
+		return nil, fmt.Errorf("close dataset sqlite: %w", err)
+	}
+	closed = true
+	if err := os.Rename(tempPath, sqlitePath); err != nil {
+		return nil, fmt.Errorf("publish dataset sqlite: %w", err)
+	}
+	committed = true
 	return &CreateResult{Dataset: ds, SQLitePath: sqlitePath, ShardCount: count}, nil
 }
 

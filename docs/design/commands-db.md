@@ -46,7 +46,7 @@
 
 | 命令 | 作用 |
 |------|------|
-| `dataset create` | 创建 SQLite，扫描文件，写 `t_file` + `t_shard(planned)` + `t_segment`；不打包 |
+| `dataset create` | 创建 SQLite，扫描文件，写 `t_file` + `t_shard(planned)` + `t_segment`；可用 `--plan-file` 应用外部计划；不打包 |
 | `dataset import-shard` | 消费 `shard pack` 结果，更新 packed 状态和 dataset 副本 |
 | `dataset add-replica` / `remove-replica` | 构建期副本登记/删除 |
 | `dataset mark-built` | 检查全部 packed、存在性和大小，置 `built`，冻结 SQLite |
@@ -263,7 +263,8 @@ packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
   [--store-root=DIR] [--name=NAME] [--shard-root=DIR] \
   [--format=bin] [--compress=...] [--shard-max-bytes=N] \
   [--group-regex=...] [--group-index=N] [--group-size=N] \
-  [--shard-sort-regex=...] [--shard-sort-index=...] [--io-mode=stream|legacy]
+  [--shard-sort-regex=...] [--shard-sort-index=...] \
+  [--plan-file=FILE] [--io-mode=stream|legacy]
 ```
 
 - 未指定 `--dataset-db` 且未设置 store root 时，在当前目录创建 `dataset.db`；`--dataset-db` 覆盖。
@@ -273,6 +274,8 @@ packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
 - 不生成 shard 文件；不访问 PG。
 - 默认 shard 输出目录为 `<dataset_dir>/shard/`；`--shard-root` 覆盖。
 - `--group-regex` / `--group-index` / `--group-size` 按文件名分组；`shard_sort_regex` / `shard_sort_index` 写入 dataset metadata，用于 arcset 导入排序。
+- `--plan-file` 应用应用侧生成的 plan.tsv，决定 shard 名称和 segment 组成；平台不解析时间/channel/扩展名。plan 必须完整覆盖全部扫描文件，失败时不会创建 dataset。
+- 不传 `--plan-file` 时按 `<seq>.<format>` 生成默认计划。
 - 输出 `dataset_uid`、`sqlite_path`、`shard_count`。
 
 ### 4.2 `dataset import-shard`

@@ -39,7 +39,7 @@ packfs arcset create --name=arc2 --target-root=/data/arcsets/arc2 \
 
 ### dataset 阶段（无分区前缀）
 
-当前实现使用标准序号名（如 `0000.tar`、`0001.tar`），不带分区前缀。用户自定义文件名仍是目标能力，尚未实现。
+默认使用标准序号名（如 `0000.tar`、`0001.tar`），不带分区前缀；应用可通过 `dataset create --plan-file` 提供自定义 shard 名。arcset 阶段只增加 partition 目录和文件名前缀。
 
 dataset 只识别“不带前缀”的文件名；shard 格式为 `bin` / `tar` / `iso`。bin 支持大文件跨 shard；tar/iso 不拆分文件，单文件超过 `shard_max_bytes` 时整体入一个 shard 并告警。`iso` 现有代码保留，但不纳入 FUSE 新功能。
 

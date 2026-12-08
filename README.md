@@ -48,7 +48,7 @@ packfs arcset complete --id=1
 packfs arcset export --id=1
 ```
 
-> 以上命令已按 `docs/design/objects.md` 的四类对象模型实现。
+> 以上命令已按 `docs/design/objects.md` 的四类对象模型实现。需要应用自定义 shard 名称/分组时，由应用脚本生成 `plan.tsv`，再执行 `packfs dataset create ... --plan-file=plan.tsv`；契约见 `docs/design/app-shard-naming.md`。
 
 `arcset complete` 只检查 PG 布局完整性并置 `status=completed`，不读取 shard 文件，也不代表全量 SHA/EC 校验通过。`arcset export` 要求 `status=completed`，manifest 会带出 `health` 和 `parity_degraded`。
 
@@ -59,7 +59,7 @@ packfs arcset export --id=1
 - dataset SQLite 缺省为当前目录 `./dataset.db`；`PACKFS_STORE_ROOT` 下 `dataset create` 使用固定目录；`--dataset-db` 覆盖。
 - `PACKFS_TEST_PG_URL`：仅测试用；PG 集成测试在临时 schema 中运行，未设置时跳过。
 
-完整应用验收见 `examples/astro/MANUAL.md` 与 `examples/astro/README.md`；WebUI 全流程见 `examples/astro/WEBUI.md`。WebUI 通过独立命令 `packfs-webui --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`。WebUI 已切换到元数据面 API，数据面命令仍由 CLI/worker 执行。
+完整应用验收提供三种独立方式：CLI 见 `examples/astro/MANUAL.md`，Docker 镜像见 `examples/astro/DOCKER.md`，WebUI 见 `examples/astro/WEBUI.md`。三种方式共用 `examples/astro/data/raw` 下的预生成数据，产物分别写到同级的 `cli/`、`docker/`、`webui/`。WebUI 通过独立命令 `packfs-webui --db-dir=...` 启动，arcset 功能需要 `PACKFS_PG_URL`；数据面命令仍由 CLI/worker 执行。
 
 ## 打包格式
 
@@ -79,9 +79,12 @@ packfs arcset export --id=1
 | `docs/design/storage-architecture.md` | dataset SQLite + PostgreSQL |
 | `docs/design/shard-location.md` | 目录、副本、定位与增量构建（目标模型） |
 | `docs/design/commands-db.md` | 命令、DB 字段与实现顺序 |
+| `docs/design/app-shard-naming.md` | 平台默认计划与外部 plan.tsv 契约 |
 | `docs/design/ec-streaming.md` | 大 shard 流式 EC |
-| `examples/astro/MANUAL.md` | 纯手工 CLI 验收步骤 |
-| `examples/astro/README.md` | 应用级全流程验收 |
+| `examples/astro/MANUAL.md` | CLI 手工全流程 |
+| `examples/astro/DOCKER.md` | Docker 镜像全流程 |
+| `examples/astro/WEBUI.md` | WebUI 全流程 |
+| `examples/astro/README.md` | 示例入口、统一数据准备与脚本说明 |
 | `build/README.md` | PostgreSQL 容器与 schema |
 
 ## 技术栈

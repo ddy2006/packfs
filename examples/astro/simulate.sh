@@ -1,5 +1,5 @@
 #!/bin/bash
-# 根据 dataset.def 生成仿真数据文件
+# 根据 dataset.def 生成仿真数据文件；每次重建 <DATA_ROOT>/dat/<dataset>/
 # Usage: DATA_ROOT=./data bash simulate.sh [def-file]
 
 set -e
@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 START=$SECONDS
 python3 - "$DEF" "$DAT_ROOT/dat" << 'PYEOF'
-import sys, os
+import sys, os, shutil
 
 def_file, data_root = sys.argv[1], sys.argv[2]
 
@@ -36,6 +36,8 @@ file_bytes = config.get('file_bytes', 1024)
 
 data = os.urandom(file_bytes)
 base = os.path.join(data_root, name)
+if os.path.isdir(base):
+    shutil.rmtree(base)
 os.makedirs(base, exist_ok=True)
 
 total = 0
@@ -47,8 +49,7 @@ print(f"File size: {file_bytes} bytes")
 for ch in range(ch_start, ch_end + 1):
     count = 0
     for ts in range(start_ts, end_ts + 1):
-        next_ts = ts + 1
-        fname = f"{name}/{ts}_{next_ts}_ch{ch}.dat"
+        fname = f"{name}/{name}_{ts}_ch{ch}.dat"
         with open(os.path.join(data_root, fname), 'wb') as f:
             f.write(data)
         total += 1

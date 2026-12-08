@@ -22,9 +22,9 @@
 
 不再生成旧 shard 分组 `.def` 文件。分组结果直接落在 `t_shard` + `t_segment`：
 
-- `dataset create` 扫描 `t_file`，按内置规则或导入的分组结果写 `t_shard(state=planned)` + `t_segment`。
+- `dataset create` 扫描 `t_file`，按内置规则或 `--plan-file` 的外部计划写 `t_shard(state=planned)` + `t_segment`。
 - `shard_sort_regex` / `shard_sort_index` 决定 dataset 内逻辑顺序；未配置时按 `t_shard.seq` / 文件名。
-- 自定义分组（如 astro 的 channel/time）通过 `dataset create` 分组参数或一次性导入分组结果实现；导入内容不是持久 plan。
+- 自定义分组和命名（如 astro 的 channel/time）由应用脚本生成 `plan.tsv`，`dataset create --plan-file` 导入；平台不解析时间、channel 或扩展名。详见 [app-shard-naming.md](app-shard-naming.md)。
 - `shard pack` 只读 `t_shard` + `t_segment`，不再读 `.def`。
 
 ## 4. 并行打包
@@ -55,7 +55,7 @@
 
 `m=0` 时不存在 EC/PAD，最后一条带可不足 k，不补 PAD。
 
-- dataset 阶段：DATA shard 默认使用标准序号（如 `0000.tar`），不带分区前缀；用户自定义文件名尚未实现。
+- dataset 阶段：DATA shard 默认使用标准序号（如 `0000.tar`），不带分区前缀；应用可通过 `dataset create --plan-file` 自定义 shard 名和 segment 组成。
 - arcset 阶段：partition 目录（默认 2 位、最大 3 位）+ 文件名 seq 前缀：`<partition>/<seq>D-<dataset_key>-<原名>`、`<partition>/<seq>E.<ext>`、`<partition>/<seq>P.<ext>`。`seq` 固定宽度，默认 3，最大 5。
 - PAD 由 `stripe pad` 生成 0 字节文件；`arcset import-parity` 登记元数据。
 - PAD 只占条带位置，不消耗 `used_capacity`；新增 dataset 时优先复用 PAD 位置，并重算受影响 stripe 的 EC。

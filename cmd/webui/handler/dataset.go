@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
@@ -44,6 +45,7 @@ type createDatasetRequest struct {
 	RootDir        string `json:"root_dir"`
 	Name           string `json:"name"`
 	ShardRoot      string `json:"shard_root"`
+	PlanFile       string `json:"plan_file"`
 	Format         string `json:"format"`
 	Compress       string `json:"compress"`
 	ShardMaxBytes  int64  `json:"shard_max_bytes"`
@@ -78,6 +80,10 @@ func (s *Server) createDataset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "root_dir is required")
 		return
 	}
+	if req.PlanFile != "" && !filepath.IsAbs(req.PlanFile) {
+		writeError(w, http.StatusBadRequest, "plan_file must be an absolute path")
+		return
+	}
 	result, err := datasetops.Create(r.Context(), datasetops.CreateOptions{
 		RootDir:        req.RootDir,
 		Name:           req.Name,
@@ -88,6 +94,7 @@ func (s *Server) createDataset(w http.ResponseWriter, r *http.Request) {
 		ShardMaxBytes:  req.ShardMaxBytes,
 		ShardSortRegex: req.ShardSortRegex,
 		ShardSortIndex: req.ShardSortIndex,
+		PlanFile:       req.PlanFile,
 	})
 	if err != nil {
 		writeOpError(w, err)

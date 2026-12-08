@@ -23,6 +23,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - `--packfs-bin` 缺省为 `$PACKFS_BIN` 或 `packfs`。
 - 已有 PostgreSQL 数据库升级时，先执行 `packfs db migrate`；WebUI 启动时不会自动迁移。
 - Datasets 页签读取 `--db-dir` 下的独立 SQLite；`New Pipeline` 创建内存 job。未指定 `shard_root` 时每个 dataset 使用 `<db-dir>/<uid>/shard`，避免多个 dataset 共用 shard 文件名。
+- `New Dataset` / `New Pipeline` 可选 `plan_file`（WebUI 本机绝对路径）；填写后由 `dataset create --plan-file` 应用应用侧计划，不填写保持默认序号命名。
 - `New Pipeline` 当前写扁平 `<db-dir>/<uid>.db`；WebUI 可发现固定目录，但建流程尚未切到固定目录。
 - Arcsets / Shards 页签使用 PostgreSQL；`full_pipeline` 需要 PG，未配置时返回 503。
 - Filesystem 页签展示当前进程所在环境的 OS 挂载表中的 packfs 挂载，并执行只读 fsck；容器内只能看到容器命名空间。

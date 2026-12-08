@@ -21,35 +21,26 @@ type CreateOptions struct {
 	IOMode string // stream: no source SHA; legacy: compute source SHA
 }
 
-// CreateFromDirWithOptions recursively scans a directory and creates a dataset
-// with file records. It only writes the plan; shard packing is a separate step.
-func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath, dsName string, opts CreateOptions) (*Dataset, error) {
+// ScanResult is the file inventory produced before a dataset row is written.
+type ScanResult struct {
+	Root       string
+	Files      []*File
+	TotalBytes int64
+}
+
+// ScanDir recursively scans a directory without writing a dataset.
+func ScanDir(dirPath, ioMode string) (*ScanResult, error) {
 	absPath, err := filepath.Abs(dirPath)
 	if err != nil {
 		return nil, errors.WrapE(err, "resolve absolute path", "dir", dirPath)
 	}
-
-	ioMode, err := shardio.ResolveMode(opts.IOMode)
+	mode, err := shardio.ResolveMode(ioMode)
 	if err != nil {
 		return nil, err
 	}
-	status := opts.Status
-	if status == "" {
-		status = "building"
-	}
-	ds := &Dataset{
-		UID:         opts.UID,
-		Name:        dsName,
-		CurrentPath: absPath,
-		Status:      status,
-	}
-	if err := store.Create(ctx, ds); err != nil {
-		return nil, err
-	}
 
-	var fileCount int
-	var totalBytes int64
 	var files []*File
+	var totalBytes int64
 	err = filepath.WalkDir(absPath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			logrus.Warnf("skip %s: %v", path, err)
@@ -72,7 +63,7 @@ func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath,
 		}
 
 		var checksum string
-		if ioMode.IsLegacy() {
+		if mode.IsLegacy() {
 			checksum, err = fileChecksum(path)
 			if err != nil {
 				logrus.Warnf("skip %s: %v", path, err)
@@ -88,29 +79,64 @@ func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath,
 				"mtime": info.ModTime().UTC().Format(time.RFC3339),
 			},
 			Checksum: checksum,
-			Dataset:  ds.ID,
 		})
-		fileCount++
 		totalBytes += info.Size()
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	return &ScanResult{Root: absPath, Files: files, TotalBytes: totalBytes}, nil
+}
 
+// CreateFromDirWithOptions recursively scans a directory and creates a dataset
+// with file records. It only writes the dataset; shard packing is separate.
+func CreateFromDirWithOptions(ctx context.Context, store *DatasetStore, dirPath, dsName string, opts CreateOptions) (*Dataset, error) {
+	scan, err := ScanDir(dirPath, opts.IOMode)
+	if err != nil {
+		return nil, err
+	}
+	return CreateFromScan(ctx, store, scan, dsName, opts)
+}
+
+// CreateFromScan writes a dataset and its file records from a pre-scanned
+// directory. It allows callers to validate a custom plan before creating the
+// dataset.
+func CreateFromScan(ctx context.Context, store *DatasetStore, scan *ScanResult, dsName string, opts CreateOptions) (*Dataset, error) {
+	if scan == nil {
+		return nil, errors.E("scan result is required")
+	}
+	status := opts.Status
+	if status == "" {
+		status = "building"
+	}
+	ds := &Dataset{
+		UID:         opts.UID,
+		Name:        dsName,
+		CurrentPath: scan.Root,
+		Status:      status,
+	}
+	if err := store.Create(ctx, ds); err != nil {
+		return nil, err
+	}
+
+	for _, f := range scan.Files {
+		f.Dataset = ds.ID
+	}
 	// 批量写入（比逐条 INSERT 快 10x+）
-	if err := store.BatchAddFileRecords(ctx, files); err != nil {
+	if err := store.BatchAddFileRecords(ctx, scan.Files); err != nil {
 		return nil, err
 	}
 
 	if err := store.UpdateMetadata(ctx, ds.ID, map[string]any{
-		"num_files":   fileCount,
-		"total_bytes": totalBytes,
+		"num_files":   len(scan.Files),
+		"total_bytes": scan.TotalBytes,
 	}); err != nil {
 		return nil, err
 	}
 
-	logrus.Infof("created dataset %s with %d files (%d bytes) from %s", dsName, fileCount, totalBytes, absPath)
+	logrus.Infof("created dataset %s with %d files (%d bytes) from %s",
+		dsName, len(scan.Files), scan.TotalBytes, scan.Root)
 	return ds, nil
 }
 

@@ -27,7 +27,7 @@ packfs 不实现介质/磁带管理命令、不维护 `T_tape`/`R_shard_tape`、
 
 ### dataset 阶段
 
-data shard 当前使用标准序号（如 `0000.tar`），不带 partition 前缀；用户自定义文件名仍是目标能力，尚未实现。
+data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前缀；应用可通过 `dataset create --plan-file` 提供自定义 shard 名和 segment 组成。arcset 阶段只在此基础上加 `<partition>/<seq>D-<dataset_key>-` 前缀。
 
 ### arcset 阶段
 

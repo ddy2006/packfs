@@ -28,6 +28,7 @@
 | [arcset-lifecycle.md](arcset-lifecycle.md) | arcset 定义、容量模型、构建/校验/恢复状态机、命名 | P0 | 已实现（核心） |
 | [commands-db.md](commands-db.md) | 数据面/元数据面命令、DB 字段、实施顺序 | P0 | 已实现（核心） |
 | [downstream-handoff.md](downstream-handoff.md) | 命名契约、manifest、分区映射 | P0 | 讨论中 |
+| [app-shard-naming.md](app-shard-naming.md) | 平台缺省计划与外部 plan 文件契约 | P1 | 已定稿（2026-12-08）：`dataset create --plan-file`；WebUI 可选 plan_file |
 | [fuse.md](fuse.md) | mount/unmount/fsck、arcset 挂载、OS 挂载表 | P0 | 已实现（Linux 实测通过） |
 | [api-webui.md](api-webui.md) | API 端点、WebUI 页签、剩余缺口 | P0 | API 新端点已实现；WebUI 已拆为独立服务；串行 job 已接入 |
 | [webui-workflow.md](webui-workflow.md) | WebUI 单机串行 job、REST job 接口、CLI 数据面执行；生产由 scalebox 接管 | P1 | MVP 已实现 |
@@ -54,6 +55,7 @@
 | arcset 生命周期、容量、EC/PAD、状态机 | [arcset-lifecycle.md](arcset-lifecycle.md) | |
 | stripe 级 DATA 校验、EC 加载与恢复 | [validate.md](validate.md) | |
 | 命名契约、`arcset.json` | [downstream-handoff.md](downstream-handoff.md) | |
+| 应用自定义 shard 命名边界 | [app-shard-naming.md](app-shard-naming.md) | 平台默认序号命名；应用脚本负责特定命名 |
 | 打包格式、分组、并行 | [packaging.md](packaging.md) | 旧 shard 分组 `.def` 已移除，分组计划落在 `t_shard`/`t_segment`；`examples/astro/dataset.def` 仅为仿真配置 |
 | 总览 | [overview.md](overview.md) | 只保留概要，细节链接到专题 |
 | 术语 | [glossary.md](glossary.md) | |

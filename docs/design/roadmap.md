@@ -13,7 +13,7 @@
 | P1 | 下游交接契约 | manifest 注册方式、多 group 分区编号、原文件名字符集、恢复取回目录与目标仍待定 | 与下游确认后更新 `downstream-handoff.md` |
 | P2 | WebUI 缺口 | 缺 dataset/arcset 删除、单 shard 校验/解包 API、FUSE 挂载 API、job 持久化；写操作无进程内串行化 | 按实际使用需求逐项补 |
 | P2 | WebUI 体验 `examples/astro` | `full_pipeline` 已实测跑通 astro（1920 文件、48 DATA、12 stripe、72 shard）；文档见 `examples/astro/WEBUI.md` | 保持 UI 字段与文档同步；recover/unpack 仍用 CLI |
-| P2 | 其他 | 命令自动补全、`--task-file`、自定义 shard 文件名 | 有明确调用方再做 |
+| P2 | 其他 | 命令自动补全、`--task-file` | 有明确调用方再做 |
 
 ## 2. 执行顺序
 

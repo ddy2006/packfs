@@ -39,6 +39,66 @@ func doJSON(t *testing.T, mux *http.ServeMux, method, path string, body any) (in
 	return rec.Code, env
 }
 
+func TestCreateDatasetWithPlanFile(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	dbDir := filepath.Join(tmp, "db")
+	planFile := filepath.Join(tmp, "plan.tsv")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.dat", "b.dat"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("0123456789"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := `# packfs-plan v1
+shard_name	file_path	offset	size
+custom.tar.zst	a.dat	0	0
+custom.tar.zst	b.dat	0	0
+`
+	if err := os.WriteFile(planFile, []byte(plan), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	New(nil, dbDir).RegisterRoutes(mux)
+	code, env := doJSON(t, mux, http.MethodPost, "/api/datasets", map[string]any{
+		"root_dir":   src,
+		"name":       "plan-ds",
+		"plan_file":  planFile,
+		"format":     "tar",
+		"compress":   "zstd",
+		"shard_root": filepath.Join(tmp, "shards"),
+	})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("create dataset: code=%d body=%+v", code, env)
+	}
+	var created struct {
+		UID        string `json:"uid"`
+		ShardCount int    `json:"shard_count"`
+	}
+	if err := json.Unmarshal(env.Data, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ShardCount != 1 || created.UID == "" {
+		t.Fatalf("unexpected dataset: %+v", created)
+	}
+	code, env = doJSON(t, mux, http.MethodGet, "/api/datasets/"+created.UID+"/shards", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("list shards: code=%d body=%+v", code, env)
+	}
+	var shards []struct {
+		FilePath string `json:"file_path"`
+	}
+	if err := json.Unmarshal(env.Data, &shards); err != nil || len(shards) != 1 {
+		t.Fatalf("shards=%+v err=%v", shards, err)
+	}
+	if shards[0].FilePath != "custom.tar.zst" {
+		t.Fatalf("logical path = %q", shards[0].FilePath)
+	}
+}
+
 func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 	tmp := t.TempDir()
 	src := filepath.Join(tmp, "src")

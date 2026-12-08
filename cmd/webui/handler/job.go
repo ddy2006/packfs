@@ -24,6 +24,7 @@ type createJobRequest struct {
 	RootDir        string            `json:"root_dir"`
 	Name           string            `json:"name"`
 	ShardRoot      string            `json:"shard_root"`
+	PlanFile       string            `json:"plan_file"`
 	Format         string            `json:"format"`
 	Compress       string            `json:"compress"`
 	ShardMaxBytes  int64             `json:"shard_max_bytes"`
@@ -158,6 +159,9 @@ func validateJobRequest(req *createJobRequest) ([]string, error) {
 	if req.ShardRoot != "" && !filepath.IsAbs(req.ShardRoot) {
 		return nil, fmt.Errorf("shard_root must be an absolute path")
 	}
+	if req.PlanFile != "" && !filepath.IsAbs(req.PlanFile) {
+		return nil, fmt.Errorf("plan_file must be an absolute path")
+	}
 	if req.ShardMaxBytes < 0 {
 		return nil, fmt.Errorf("shard_max_bytes must not be negative")
 	}
@@ -249,6 +253,7 @@ func jobParams(req *createJobRequest) map[string]any {
 		"root_dir":         req.RootDir,
 		"name":             req.Name,
 		"shard_root":       req.ShardRoot,
+		"plan_file":        req.PlanFile,
 		"format":           req.Format,
 		"compress":         req.Compress,
 		"shard_max_bytes":  req.ShardMaxBytes,

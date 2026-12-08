@@ -174,6 +174,85 @@ func TestScanStoreRootLayout(t *testing.T) {
 	}
 }
 
+func TestCreateWithPlanFile(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	dbPath := filepath.Join(tmp, "dataset.db")
+	planPath := filepath.Join(tmp, "plan.tsv")
+	if err := os.MkdirAll(filepath.Join(src, "1177938016"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"1177938016_1177940019_ch133.dat",
+		"1177938016_1177940020_ch133.dat",
+	} {
+		if err := os.WriteFile(filepath.Join(src, "1177938016", name), []byte("0123456789"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := `# packfs-plan v1
+shard_name	file_path	offset	size
+1177940019_1177940020_ch133.tar.zst	1177938016/1177938016_1177940019_ch133.dat	0	0
+1177940019_1177940020_ch133.tar.zst	1177938016/1177938016_1177940020_ch133.dat	0	0
+`
+	if err := os.WriteFile(planPath, []byte(plan), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+		RootDir:   src,
+		Name:      "1177938016",
+		DatasetDB: dbPath,
+		Format:    "tar",
+		Compress:  "zstd",
+		PlanFile:  planPath,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if result.ShardCount != 1 {
+		t.Fatalf("shard count = %d", result.ShardCount)
+	}
+	shards, err := datasetops.ListShards(context.Background(), result.SQLitePath, "planned")
+	if err != nil || len(shards) != 1 {
+		t.Fatalf("shards: %d err=%v", len(shards), err)
+	}
+	if shards[0].FilePath != "1177940019_1177940020_ch133.tar.zst" {
+		t.Fatalf("logical path = %q", shards[0].FilePath)
+	}
+}
+
+func TestCreateWithInvalidPlanLeavesNoDataset(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	dbPath := filepath.Join(tmp, "dataset.db")
+	planPath := filepath.Join(tmp, "plan.tsv")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.dat"), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	plan := `# packfs-plan v1
+shard_name	file_path	offset	size
+x.tar	missing.dat	0	0
+`
+	if err := os.WriteFile(planPath, []byte(plan), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+		RootDir:   src,
+		DatasetDB: dbPath,
+		Format:    "tar",
+		PlanFile:  planPath,
+	}); err == nil {
+		t.Fatal("expected invalid plan error")
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("dataset DB should not exist, stat err=%v", err)
+	}
+}
+
 func TestValidateUID(t *testing.T) {
 	if err := dataset.ValidateUID("11111111-1111-4111-8111-111111111111"); err != nil {
 		t.Fatal(err)
