@@ -1,12 +1,12 @@
 #!/bin/bash
-# 根据 dataset.def 生成仿真数据文件；每次重建 <DATA_ROOT>/dat/<dataset>/
+# 根据 dataset def 生成仿真数据文件；每次重建 <DATA_ROOT>/dat/<dataset>/
 # Usage: DATA_ROOT=./data bash simulate.sh [def-file]
 
 set -e
 
-DEF="${1:-dataset.def}"
-DAT_ROOT="${DATA_ROOT:-./data}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEF="${1:-$SCRIPT_DIR/dataset-1.def}"
+DAT_ROOT="${DATA_ROOT:-./data}"
 
 START=$SECONDS
 python3 - "$DEF" "$DAT_ROOT/dat" << 'PYEOF'

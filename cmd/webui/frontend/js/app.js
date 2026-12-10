@@ -515,7 +515,8 @@
         { name: 'arcset_name', label: 'Arcset name', placeholder: 'full pipeline only' },
         { name: 'arcset_target_root', label: 'Arcset target root', placeholder: '/data/arcset' },
         { name: 'arcset_ec', label: 'Arcset EC', type: 'select', value: '4+2', options: [
-          { value: '4+2', label: '4+2' }, { value: '8+2', label: '8+2' }, { value: '8+4', label: '8+4' },
+          { value: '4+2', label: '4+2' }, { value: '5+2', label: '5+2' },
+          { value: '8+2', label: '8+2' }, { value: '8+4', label: '8+4' },
           { value: '12+4', label: '12+4' }, { value: '16+6', label: '16+6' }, { value: '8', label: '8 (no EC)' },
         ] },
         { name: 'arcset_groups', label: 'Arcset groups', type: 'number', value: '1', min: 1 },
@@ -966,7 +967,7 @@
         { name: 'name', label: 'Name', required: true },
         { name: 'target_root', label: 'Target root', required: true, placeholder: '/data/arcset' },
         { name: 'ec', label: 'EC', type: 'select', value: '8+4', options: [
-          { value: '8+2', label: '8+2' }, { value: '8+4', label: '8+4' },
+          { value: '5+2', label: '5+2' }, { value: '8+2', label: '8+2' }, { value: '8+4', label: '8+4' },
           { value: '12+4', label: '12+4' }, { value: '16+6', label: '16+6' }, { value: '8', label: '8 (no EC)' },
         ] },
         { name: 'groups', label: 'Groups', type: 'number', value: '1', min: 1 },

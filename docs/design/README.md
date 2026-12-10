@@ -56,7 +56,7 @@
 | stripe 级 DATA 校验、EC 加载与恢复 | [validate.md](validate.md) | |
 | 命名契约、`arcset.json` | [downstream-handoff.md](downstream-handoff.md) | |
 | 应用自定义 shard 命名边界 | [app-shard-naming.md](app-shard-naming.md) | 平台默认序号命名；应用脚本负责特定命名 |
-| 打包格式、分组、并行 | [packaging.md](packaging.md) | 旧 shard 分组 `.def` 已移除，分组计划落在 `t_shard`/`t_segment`；`examples/astro/dataset.def` 仅为仿真配置 |
+| 打包格式、分组、并行 | [packaging.md](packaging.md) | 旧 shard 分组 `.def` 已移除，分组计划落在 `t_shard`/`t_segment`；`examples/astro/dataset-1.def`、`dataset-2.def` 仅为仿真配置 |
 | 总览 | [overview.md](overview.md) | 只保留概要，细节链接到专题 |
 | 术语 | [glossary.md](glossary.md) | |
 

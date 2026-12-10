@@ -44,9 +44,9 @@ packfs dataset mark-built ...
 ```text
 # packfs-plan v1
 shard_name	file_path	offset	size
-1177940019_1177940058_ch133.tar.zst	1177938016/1177938016_1177940019_ch133.dat	0	0
-1177940019_1177940058_ch133.tar.zst	1177938016/1177938016_1177940020_ch133.dat	0	0
-1177940059_1177940098_ch133.tar.zst	1177938016/1177938016_1177940059_ch133.dat	0	0
+1177940019_1177940058_ch133.tar.zst	1177938016_1177940019_ch133.dat	0	0
+1177940019_1177940058_ch133.tar.zst	1177938016_1177940020_ch133.dat	0	0
+1177940059_1177940098_ch133.tar.zst	1177938016_1177940059_ch133.dat	0	0
 ```
 
 规则：
@@ -89,7 +89,8 @@ shard_name	file_path	offset	size
 
 应用规则（不是平台规则）：
 
-- 源文件：`<ds>/<ds>_<ts>_ch<channel>.dat`，每个文件 1 秒。
+- 源文件目录：`<dat>/<ds>/`；文件名：`<ds>_<ts>_ch<channel>.dat`，每个文件 1 秒。
+- plan 的 `file_path` 相对 `<dat>/<ds>/`，即 `<ds>_<ts>_ch<channel>.dat`。
 - 每 channel 每 40 个文件一个 shard。
 - shard 名：`<start_ts>_<end_ts>_ch<channel><ext>`。
 - `start_ts` 是首个文件的时间戳，`end_ts` 是最后一个文件的时间戳，右闭区间。
@@ -99,18 +100,18 @@ shard_name	file_path	offset	size
 
 ```sh
 python3 examples/astro/gen-plan.py \
-  --def examples/astro/dataset.def \
-  --root-dir=/data/astro/dat \
+  --def examples/astro/dataset-1.def \
+  --root-dir=/data/astro/dat/1177938016 \
   --output=plan.tsv
 
 packfs dataset create \
-  --root-dir=/data/astro/dat \
+  --root-dir=/data/astro/dat/1177938016 \
   --dataset-db=... \
   --shard-max-bytes=... \
   --plan-file=plan.tsv
 ```
 
-planner 由应用/CI 自己运行；平台不执行脚本。
+`--root-dir` 是单个 dataset 目录，不是包含多个 dataset 的父目录；plan 的 `file_path` 相对该目录。planner 由应用/CI 自己运行；平台不执行脚本。
 
 ## 7. WebUI
 

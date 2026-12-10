@@ -13,7 +13,7 @@ import (
 )
 
 // Config 仿真数据生成参数。
-// 字段与 examples/astro/dataset.def 中的 simulation 节对应。
+// 字段与 examples/astro/dataset-1.def 中的 simulation 节对应。
 type Config struct {
 	// Name 数据集名称，文件将生成在 output_root/name/ 下。
 	Name string `json:"name"`

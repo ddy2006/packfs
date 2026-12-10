@@ -1,7 +1,7 @@
 #!/bin/bash
 # 完整串行 dataset 打包流程（gen-plan -> create --plan-file -> pack）
 #
-# Usage: bash pack-serial.sh [dataset.def]
+# Usage: bash pack-serial.sh [dataset-1.def]
 #
 # 环境变量:
 #   PACKFS_BIN           packfs 二进制路径（默认 packfs）
@@ -11,9 +11,9 @@
 
 set -e
 
-DEF="${1:-dataset.def}"
 PACKFS="${PACKFS_BIN:-packfs}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEF="${1:-$SCRIPT_DIR/dataset-1.def}"
 
 DATA_ROOT="${DATA_ROOT:-./data}"
 SOURCE_ROOT="${SOURCE_ROOT:-$DATA_ROOT}"
@@ -58,9 +58,9 @@ echo ""
 echo ">>> Step 1: gen plan + dataset create"
 START=$SECONDS
 python3 "$SCRIPT_DIR/gen-plan.py" \
-  --def "$DEF" --root-dir "$DAT_DIR" --output "$PLAN_TSV"
+  --def "$DEF" --root-dir "$DAT_DIR/$DS_NAME" --output "$PLAN_TSV"
 DS_JSON=$("$PACKFS" dataset create \
-  --root-dir="$DAT_DIR" \
+  --root-dir="$DAT_DIR/$DS_NAME" \
   --name="$DS_NAME" \
   --dataset-db="$DS_DB" \
   --shard-root="$SHARD_DIR" \

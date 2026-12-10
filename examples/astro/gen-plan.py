@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate an astro packfs plan.tsv from dataset.def and source files."""
+"""Generate an astro packfs plan.tsv from a dataset def and source files."""
 
 import argparse
 import os
@@ -34,8 +34,8 @@ def shard_ext(fmt, compress):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--def", dest="def_file", default="dataset.def", help="dataset.def path")
-    parser.add_argument("--root-dir", required=True, help="directory containing <dataset>/")
+    parser.add_argument("--def", dest="def_file", default="dataset-1.def", help="dataset def path")
+    parser.add_argument("--root-dir", required=True, help="dataset directory")
     parser.add_argument("--output", required=True, help="output plan.tsv")
     args = parser.parse_args()
 
@@ -46,8 +46,7 @@ def main():
     compress = str(config.get("compress", ""))
     ext = shard_ext(fmt, compress)
 
-    root = os.path.abspath(args.root_dir)
-    dataset_dir = os.path.join(root, name)
+    dataset_dir = os.path.abspath(args.root_dir)
     if not os.path.isdir(dataset_dir):
         sys.exit(f"dataset directory not found: {dataset_dir}")
 
@@ -81,7 +80,7 @@ def main():
             end_ts = chunk[-1][0]
             shard_name = f"{start_ts}_{end_ts}_ch{channel}{ext}"
             for _, filename in chunk:
-                rows.append("\t".join([shard_name, f"{name}/{filename}", "0", "0"]))
+                rows.append("\t".join([shard_name, filename, "0", "0"]))
 
     out_dir = os.path.dirname(os.path.abspath(args.output))
     os.makedirs(out_dir, exist_ok=True)

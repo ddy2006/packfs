@@ -43,7 +43,7 @@ done
 
 PACKFS="${PACKFS_BIN:-packfs}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-DEF_FILE="${DEF_FILE:-$SCRIPT_DIR/dataset.def}"
+DEF_FILE="${DEF_FILE:-$SCRIPT_DIR/dataset-1.def}"
 DATA_ROOT="${DATA_ROOT:-$(pwd)/data}"
 SOURCE_ROOT="${SOURCE_ROOT:-$DATA_ROOT}"
 DAT_DIR="$SOURCE_ROOT/dat"
@@ -95,11 +95,11 @@ fi
 
 echo ">>> gen plan"
 python3 "$SCRIPT_DIR/gen-plan.py" \
-  --def "$DEF_FILE" --root-dir "$DAT_DIR" --output "$PLAN_TSV"
+  --def "$DEF_FILE" --root-dir "$DAT_DIR/$DS_NAME" --output "$PLAN_TSV"
 
 echo ">>> dataset create (plan only)"
 DS_JSON=$("$PACKFS" dataset create \
-  --root-dir="$DAT_DIR" --name="$DS_NAME" \
+  --root-dir="$DAT_DIR/$DS_NAME" --name="$DS_NAME" \
   --dataset-db="$DS_DB" --shard-root="$SHARD_DIR" \
   --format="$FORMAT" --compress="$COMPRESS" \
   --shard-max-bytes="$SHARD_MAX_BYTES" \
