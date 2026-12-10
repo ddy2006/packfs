@@ -342,6 +342,26 @@ func (s *DatasetStore) UpsertReplica(ctx context.Context, r *Replica) error {
 	return nil
 }
 
+// ClearGlobalReplicaRoots clears root on global replicas whose root equals
+// root, so readers resolve them against the dataset's shard_root. UPDATE OR
+// REPLACE handles a pre-existing empty-root replica with the same key.
+func (s *DatasetStore) ClearGlobalReplicaRoots(ctx context.Context, root string) (int64, error) {
+	if root == "" {
+		return 0, nil
+	}
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE OR REPLACE t_shard_replica SET root = ''
+		 WHERE kind = 'global' AND root = ?`, root)
+	if err != nil {
+		return 0, errors.WrapE(err, "clear global shard replica roots", "root", root)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.WrapE(err, "count cleared shard replicas")
+	}
+	return n, nil
+}
+
 // ListReplicas returns all replicas of a shard ordered by priority.
 func (s *DatasetStore) ListReplicas(ctx context.Context, shardID int) ([]*Replica, error) {
 	rows, err := s.DB.QueryContext(ctx,

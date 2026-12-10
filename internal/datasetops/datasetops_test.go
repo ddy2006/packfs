@@ -9,6 +9,8 @@ import (
 
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/db"
+	"github.com/ddy2006/packfs/internal/shard"
 	"github.com/ddy2006/packfs/internal/shardmeta"
 )
 
@@ -101,6 +103,98 @@ func TestCreateBuildScanMarkBuilt(t *testing.T) {
 	ds, _, err = datasetops.MarkBuilt(context.Background(), result.SQLitePath)
 	if err != nil || ds.Status != "built" {
 		t.Fatalf("mark built idempotent: status=%s err=%v", ds.Status, err)
+	}
+}
+
+func TestMarkBuiltClearsGlobalReplicaRoot(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	shardDir := filepath.Join(tmp, "shards")
+	otherDir := filepath.Join(tmp, "other")
+	for _, dir := range []string{src, shardDir, otherDir} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.dat"), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := datasetops.Create(ctx, datasetops.CreateOptions{
+		RootDir: src, Name: "replica-root", DBDir: filepath.Join(tmp, "db"),
+		TargetRoot: shardDir, Format: "bin", ShardMaxBytes: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := datasetops.ListShards(ctx, res.SQLitePath, "")
+	if err != nil || len(shards) != 1 {
+		t.Fatalf("list shards: len=%d err=%v", len(shards), err)
+	}
+	sh := shards[0]
+	if err := os.WriteFile(filepath.Join(shardDir, sh.FilePath), []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	metaDir := filepath.Join(tmp, "meta")
+	if err := shardmeta.WriteDataset(metaDir, shardmeta.ShardRecord{
+		DatasetUID: res.Dataset.UID, DatasetSeq: sh.Seq, Type: "DATA",
+		LogicalPath: sh.FilePath, FileSize: 10,
+	}, []shardmeta.ReplicaRecord{{
+		DatasetUID: res.Dataset.UID, DatasetSeq: sh.Seq, Kind: "global",
+		Root: shardDir, RelPath: sh.FilePath, State: "online",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := datasetops.ImportShard(ctx, res.SQLitePath, metaDir); err != nil {
+		t.Fatal(err)
+	}
+
+	dsDB, err := db.OpenDatasetSQLite(res.SQLitePath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := shard.NewDatasetStore(dsDB)
+	for _, replica := range []*shard.Replica{
+		{ShardID: sh.ID, Kind: "global", Root: otherDir, RelPath: sh.FilePath, State: "online"},
+		{ShardID: sh.ID, Kind: "node", NodeIP: "10.0.0.1", Root: shardDir, RelPath: sh.FilePath, State: "online"},
+		{ShardID: sh.ID, Kind: "global", Root: "", RelPath: sh.FilePath, State: "online"},
+	} {
+		if err := store.UpsertReplica(ctx, replica); err != nil {
+			dsDB.Close()
+			t.Fatal(err)
+		}
+	}
+	dsDB.Close()
+
+	if _, _, err := datasetops.MarkBuilt(ctx, res.SQLitePath); err != nil {
+		t.Fatalf("mark built: %v", err)
+	}
+
+	dsDB, err = db.OpenDatasetSQLite(res.SQLitePath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dsDB.Close()
+	replicas, err := shard.NewDatasetStore(dsDB).ListReplicas(ctx, sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var globalEmpty, globalOther, nodeRoot int
+	for _, replica := range replicas {
+		switch {
+		case replica.Kind == "global" && replica.Root == "":
+			globalEmpty++
+		case replica.Kind == "global" && replica.Root == otherDir:
+			globalOther++
+		case replica.Kind == "node" && replica.Root == shardDir:
+			nodeRoot++
+		default:
+			t.Fatalf("unexpected replica kind=%s root=%q", replica.Kind, replica.Root)
+		}
+	}
+	if globalEmpty != 1 || globalOther != 1 || nodeRoot != 1 {
+		t.Fatalf("global_empty=%d global_other=%d node_shard_root=%d replicas=%+v",
+			globalEmpty, globalOther, nodeRoot, replicas)
 	}
 }
 

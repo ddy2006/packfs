@@ -218,7 +218,7 @@ for sh in json.load(sys.stdin):
     --metadata-out="$RECOVER_META"
   "$PACKFS" arcset import-recovered --id="$AS_ID" --metadata-dir="$RECOVER_META"
 
-  NEW_SUM=$(shasum -a 256 "$ARC_DIR/$LOST_PATH" | awk '{print $1}')
+  NEW_SUM=$(sha256sum "$ARC_DIR/$LOST_PATH" | awk '{print $1}')
   if [ "$LOST_SUM" != "$NEW_SUM" ]; then
     echo "ERROR: recovered checksum mismatch" >&2
     exit 1

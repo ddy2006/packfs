@@ -133,7 +133,7 @@ read -r DB_SUM SHARD_PATH <<<"$(
 )"
 echo "db_sha256=$DB_SUM"
 echo "path=$SHARD_PATH"
-shasum -a 256 "$SHARD_PATH"
+sha256sum "$SHARD_PATH"
 ```
 
 两个 SHA-256 应相同。`mark-built` 后 dataset SQLite 变为只读。
@@ -280,7 +280,7 @@ for sh in json.load(sys.stdin):
         break
 ' "$LOST_PATH"
 )
-test "$DB_SUM" = "$(shasum -a 256 "$ARC_DIR/$LOST_PATH" | awk '{print $1}')" \
+test "$DB_SUM" = "$(sha256sum "$ARC_DIR/$LOST_PATH" | awk '{print $1}')" \
   && echo "recover checksum OK"
 ```
 

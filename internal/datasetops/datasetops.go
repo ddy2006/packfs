@@ -532,7 +532,8 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 	if len(shards) == 0 {
 		return nil, 0, fmt.Errorf("dataset has no DATA shards")
 	}
-	root := metaString(ds.Metadata, "shard_root")
+	shardRoot := metaString(ds.Metadata, "shard_root")
+	root := shardRoot
 	if root == "" {
 		root = ds.CurrentPath
 	}
@@ -576,6 +577,11 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 			if sh.Checksum != "" && sum != sh.Checksum {
 				return nil, 0, fmt.Errorf("shard checksum mismatch: %s", sh.FilePath)
 			}
+		}
+	}
+	if shardRoot != "" {
+		if _, err := shardStore.ClearGlobalReplicaRoots(ctx, shardRoot); err != nil {
+			return nil, 0, err
 		}
 	}
 	if ds.Metadata == nil {

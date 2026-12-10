@@ -11,11 +11,10 @@ LABEL maintainer="wukaichao@gmail.com" \
       version="${VERSION}" \
       description="packfs astro example runner"
 
-# full-pipeline.sh uses python3 for JSON parsing; it uses shasum for the
+# full-pipeline.sh uses python3 for JSON parsing and sha256sum for the
 # recovery checksum check.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 \
-        libdigest-sha-perl \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 

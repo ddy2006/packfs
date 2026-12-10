@@ -139,5 +139,5 @@ make -C examples/astro clean
 - `plan does not cover file`：有源文件没有出现在 plan.tsv 中。
 - `permission denied`：`/raw` 是只读挂载，脚本只读取；确认输出目录 `$OUT` 可写。
 - 修改脚本后行为没变：镜像里是构建时复制的脚本，重新执行 `make -C examples/astro build`。
-- 构建卡在 `apt-get`：构建阶段需要访问 Debian 镜像安装 `python3` 和 `libdigest-sha-perl`；网络受限时先给 Docker 配置代理或可用镜像源。
+- 构建卡在 `apt-get`：构建阶段需要访问 Debian 镜像安装 `python3`；网络受限时先给 Docker 配置代理或可用镜像源。
 - macOS 文件共享限制：确保仓库目录在 Docker Desktop 的可共享路径内。

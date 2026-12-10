@@ -356,7 +356,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 默认 location：
 
-- dataset 的 `shard/` 下：`kind=global`，`root` 为实际输出根（当前写绝对路径；为空时按 dataset `shard_root` 解析），`rel_path=<shard_name>`
+- dataset 的 `shard/` 下：`kind=global`，`root` 为实际输出根（`dataset mark-built` 会把等于 dataset `shard_root` 的 `global` 副本 root 清空；为空时按 dataset `shard_root` 解析），`rel_path=<shard_name>`
 - 节点本地：`kind=node`，`node_ip` 由路由模块提供，`root` 为节点绝对路径，`rel_path=<shard_name>`
 - 对象存储：`kind=object`，`root` 为池名，`rel_path` 为对象 key；仅元数据，当前 packfs 不读取
 - 离线介质：`kind=offline`，`root` 为介质编号，`rel_path` 为介质内路径；仅元数据，当前 packfs 不读取
