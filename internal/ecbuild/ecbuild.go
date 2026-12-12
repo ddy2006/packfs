@@ -250,7 +250,7 @@ func EC(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Result, error) 
 		out.Shards[i].FileSize = info.Size()
 		out.Shards[i].PaddedSize = padded
 		if i < len(ecSums) {
-			out.Shards[i].SHA256 = ecSums[i]
+			out.Shards[i].Checksum = ecSums[i]
 		}
 		out.Replicas = append(out.Replicas, shardmeta.ReplicaRecord{
 			ArcsetID: opts.ArcsetID, Partition: out.Shards[i].Partition,

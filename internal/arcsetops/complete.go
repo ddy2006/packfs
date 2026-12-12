@@ -120,8 +120,8 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 			if row.DatasetRef == nil || row.Seq == nil {
 				return nil, fmt.Errorf("DATA shard %s has no dataset_ref/seq", row.FilePath)
 			}
-			if row.SHA256 == nil || *row.SHA256 == "" {
-				return nil, fmt.Errorf("DATA shard %s has no SHA-256", row.FilePath)
+			if row.Checksum == nil || *row.Checksum == "" {
+				return nil, fmt.Errorf("DATA shard %s has no checksum", row.FilePath)
 			}
 			dataCounts[*row.DatasetRef]++
 		case "EC":
@@ -131,8 +131,8 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 			if pos < cfg.K {
 				return nil, fmt.Errorf("EC shard %s is at DATA pos=%d", row.FilePath, pos)
 			}
-			if row.SHA256 == nil || *row.SHA256 == "" {
-				return nil, fmt.Errorf("EC shard %s has no SHA-256", row.FilePath)
+			if row.Checksum == nil || *row.Checksum == "" {
+				return nil, fmt.Errorf("EC shard %s has no checksum", row.FilePath)
 			}
 		case "PAD":
 			if cfg.M == 0 {

@@ -1,8 +1,8 @@
 package validate
 
 import (
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,7 +21,7 @@ func writeData(t *testing.T, dir, name string, data []byte) (string, string) {
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Fatal(err)
 	}
-	return path, fmt.Sprintf("%x", sha256.Sum256(data))
+	return path, fmt.Sprintf("%x", checksum.Sum256(data))
 }
 
 func stripeFixture(t *testing.T, k, m int) (*checker, []string) {
@@ -37,7 +37,7 @@ func stripeFixture(t *testing.T, k, m int) (*checker, []string) {
 		c.rows = append(c.rows, &arcset.ShardRow{
 			GroupNo: &group, StripeSeq: &stripe, Pos: &p,
 			Type: "DATA", FilePath: fmt.Sprintf("d%d", pos),
-			FileSize: int64(len(data)), SHA256: strPtr(sum),
+			FileSize: int64(len(data)), Checksum: strPtr(sum),
 		})
 		c.resolved = append(c.resolved, pathAt(group, stripe, pos, "DATA", int64(len(data)), sum, path))
 	}
@@ -46,7 +46,7 @@ func stripeFixture(t *testing.T, k, m int) (*checker, []string) {
 		c.rows = append(c.rows, &arcset.ShardRow{
 			GroupNo: &group, StripeSeq: &stripe, Pos: &p,
 			Type: "EC", FilePath: fmt.Sprintf("e%d", pos-k),
-			FileSize: 1024, SHA256: strPtr("ec-sha"),
+			FileSize: 1024, Checksum: strPtr("ec-checksum"),
 		})
 	}
 	return c, dataPaths
@@ -55,7 +55,7 @@ func stripeFixture(t *testing.T, k, m int) (*checker, []string) {
 func pathAt(group, stripe, pos int, typ string, size int64, sum, path string) location.ShardPath {
 	return location.ShardPath{
 		GroupNo: group, StripeSeq: stripe, Pos: pos, Type: typ,
-		LogicalPath: fmt.Sprintf("%s-%d", typ, pos), FileSize: size, SHA256: sum,
+		LogicalPath: fmt.Sprintf("%s-%d", typ, pos), FileSize: size, Checksum: sum,
 		Replicas: []location.ReplicaPath{{Kind: "global", State: "online", Path: path}},
 	}
 }

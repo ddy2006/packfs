@@ -10,7 +10,8 @@
 - 后续迁移放在 `internal/db/postgres_migrations/000N_*.sql`，由 `packfs db migrate` 按版本应用；已应用的版本不会重复执行。
 - 新库：先执行 baseline，再执行 `packfs db migrate` 补齐当前版本。
 - Docker 镜像只在初始化时执行 baseline；镜像升级后需要再执行 `packfs db migrate`。
-- 已有库升级：直接执行 `packfs db migrate`；旧库没有 `schema_migrations` 时，会把 v1 当作基线补记。
+- 已有库升级：已发布版本直接执行 `packfs db migrate`；旧库没有 `schema_migrations` 时，会把 v1 当作基线补记。
+- **2026-12 checksum 变更**：当前尚未生产发布，baseline 与 `0001_initial.sql` 已直接改为 `checksum`；2026-12-12 之前创建的开发/基准库不会通过 `db migrate` 改名，必须重建数据库或重建 Docker volume。
 
 ```sh
 PACKFS_PG_URL='postgres://...' packfs db migrate
@@ -118,7 +119,7 @@ arcset 层的逻辑 shard 清单；包含 DATA、EC、PAD 三类。
 | `type` | `TEXT` | `NOT NULL`，取值 `DATA/EC/PAD` | shard 角色 |
 | `logical_path` | `TEXT` | `NOT NULL` | 规范相对路径 `<partition>/<logical_name>`，如 `00/000D-ds3f2a1c9b-0000.tar` |
 | `file_size` | `BIGINT` | `NOT NULL DEFAULT 0` | 物理 shard 文件大小；PAD 通常为 0 |
-| `sha256` | `TEXT` | 可空 | shard 文件 SHA-256 |
+| `checksum` | `TEXT` | 可空 | shard 文件 BLAKE3 checksum |
 | `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | shard 扩展信息，见 §4 |
 | `partition` | `INTEGER` | `NOT NULL` | 分区编号；EC/PAD 也使用 |
 | `pos` | `INTEGER` | `NOT NULL`，`>=0` | 条带内位置；`0..k-1` 为 DATA/PAD，`k..k+m-1` 为 EC |

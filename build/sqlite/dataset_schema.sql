@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS t_file (
   file_path TEXT NOT NULL,
   file_size BIGINT,
   metadata JSON,
-  sha256 TEXT,
+  checksum TEXT,
   dataset INTEGER NOT NULL REFERENCES t_dataset(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_t_file__dataset ON t_file(dataset);
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS t_shard (
   state TEXT NOT NULL DEFAULT 'planned'
     CHECK (state IN ('planned','packed')),
   file_size INTEGER,
-  sha256 TEXT,
+  checksum TEXT,
   metadata JSON,
   last_check DATETIME,
   UNIQUE (dataset, seq)

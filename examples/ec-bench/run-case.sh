@@ -62,7 +62,7 @@ POST_NOTE=""
 LOST_PATH=""
 LOGICAL_PATH=""
 RECOVERED_PATH=""
-EXPECTED_SHA=""
+EXPECTED_CHECKSUM=""
 CURRENT_CID=""
 CURRENT_MON=""
 WARNED_NO_DROP=0
@@ -218,15 +218,14 @@ write_results_header() {
 }
 
 post_recovery() {
-    local sha
     [ -f "$RECOVERED_PATH" ] || {
         warn "恢复文件不存在: $RECOVERED_PATH"
         return 1
     }
-    sha=$(sha256sum "$RECOVERED_PATH" | awk '{print $1}')
-    POST_NOTE="recovered_sha=$sha"
-    if [ -n "$EXPECTED_SHA" ] && [ "$EXPECTED_SHA" != "null" ] && [ "$sha" != "$EXPECTED_SHA" ]; then
-        warn "恢复 SHA 不匹配: expected=$EXPECTED_SHA actual=$sha"
+    checksum=$(b3sum "$RECOVERED_PATH" | awk '{print $1}')
+    POST_NOTE="recovered_checksum=$checksum"
+    if [ -n "$EXPECTED_CHECKSUM" ] && [ "$EXPECTED_CHECKSUM" != "null" ] && [ "$checksum" != "$EXPECTED_CHECKSUM" ]; then
+        warn "恢复 checksum 不匹配: expected=$EXPECTED_CHECKSUM actual=$checksum"
         return 1
     fi
     return 0
@@ -532,7 +531,7 @@ refresh_lost_info() {
         2> "$RUN_LOGS/shard-path.err"
 
     LOGICAL_PATH=$(jq -r '.[0].logical_path // empty' "$RUN_LOGS/shard-path.json")
-    EXPECTED_SHA=$(jq -r '.[0].sha256 // empty' "$RUN_LOGS/shard-path.json")
+    EXPECTED_CHECKSUM=$(jq -r '.[0].checksum // empty' "$RUN_LOGS/shard-path.json")
     LOST_PATH=$(jq -r '.[0].replicas[] | select(.available) | .path' "$RUN_LOGS/shard-path.json" | head -1)
 
     [ -n "$LOGICAL_PATH" ] || die "无法解析 lost shard 的 logical_path"
@@ -681,7 +680,7 @@ run_case_main() {
     [ "$(id -u)" -ne 0 ] || die "不要用 root 运行本脚本；先执行 sudo -v，再用普通用户运行"
     require_cmd docker
     require_cmd jq
-    require_cmd sha256sum
+    require_cmd b3sum
     require_cmd stat
     require_cmd getconf
     [ -f "$REPO_ROOT/build/postgres/arcset_schema.sql" ] || \

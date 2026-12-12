@@ -2,6 +2,7 @@
 
 > 状态：初稿。
 > 范围：preload、EC gen、validate、recover 的读写字节、并发流、缓存、CPU 和拓扑模型。pack/unpack/copy 暂不展开。
+> **2026-12-12 checksum 变更**：算法已从 SHA-256 改为 BLAKE3-256；文中标注 SHA-256 的实测数字保留为历史基线，当前模型见 [local-io.md](local-io.md) 和 [../design/checksum.md](../design/checksum.md)。
 > 关联：[execution.md](execution.md)、[local-io.md](local-io.md)、[benchmark.md](benchmark.md)、[ec-benchmark.md](ec-benchmark.md)、[../design/ec-streaming.md](../design/ec-streaming.md)、[../design/validate.md](../design/validate.md)、[../design/shard-location.md](../design/shard-location.md)。
 
 本文回答“每个操作搬多少字节、开几路流、读写比例是什么、缓存能不能帮上忙、CPU 要做什么”，不记录完整测试结果。实测数据见 [benchmark.md](benchmark.md) 和 [ec-benchmark.md](ec-benchmark.md)。
@@ -19,7 +20,7 @@
 | `W` | 一个 stripe 的总字节，`W = D + E` |
 | `C_eff` | 本操作可用的有效 page cache 预算，不等于机器总内存 |
 | `N` | 并发 I/O 流数 |
-| `R_sha` | 单条 SHA-256 链的吞吐 |
+| `R_checksum` | BLAKE3-256 单文件吞吐（库内自动并行） |
 | `R_rs` | RS 编码/重建的计算吞吐 |
 
 等长 shard 时：
@@ -49,13 +50,13 @@ T_op ≈ max(
   B_read / BW_read(N),
   B_write / BW_write(N),
   B_mixed / BW_mixed(N),
-  B_hash / R_sha / hash_parallelism,
+  B_hash / R_checksum / hash_parallelism,
   B_rs / R_rs
 )
 ```
 
 - `BW_*` 必须用**同拓扑、同读写比例、同流数**的包络值，不能拿单路顺序读的峰值代替。
-- HDD 上通常是 I/O 项占主导；JBOD/NVMe 上 CPU/SHA/RS（编码/恢复）可能先饱和。
+- HDD 上通常是 I/O 项占主导；JBOD/NVMe 上 CPU/checksum/RS（编码/恢复）可能先饱和。
 - 任何操作都应该计算 `操作有效带宽 / 包络带宽`，达到 80%–90% 后停止微调。
 
 ### 2.2 访问模式
@@ -75,19 +76,19 @@ page cache 只在“同一数据被再次读取”时有用：
 
 - `preload`：读一次，后续是否复用取决于下一步；不能假设一定缓存。
 - `EC gen`：读 DATA、写 EC；写会污染缓存，流式路径不应依赖缓存。
-- `validate`：每个 shard 只读一次做 SHA，不需要跨 shard 的 cache 复用；`O_DIRECT`/`fadvise` 可按设备选择。
+- `validate`：每个 shard 只读一次做 checksum，不需要跨 shard 的 cache 复用；`O_DIRECT`/`fadvise` 可按设备选择。
 - `recover`：survivor 只读一次，不需要缓存。
 
 tmpfs 不是通用缓存：它是显式内存盘，会挤占 page cache，且重启丢失；只适合小元数据、临时索引或特殊流水线，不适合百 GB shard。
 
 ### 2.4 CPU 模型
 
-- SHA-256 是单条链；一个文件不能靠多 goroutine 拆段并行。
-- 多个独立输出可以并行：EC gen 的 m 个 EC 输出、validate 的多个 shard SHA、preload 的多个 shard。
-- RS 编码/重建有自己的并行度；要和 SHA、I/O 分开测。validate 不使用 RS。
-- 单输出操作（preload 单 shard、copy、pack）受单条 SHA 链限制，不能套 P1a 的多输出 worker 模型。
+- BLAKE3-256 是 Merkle 树哈希；单文件在库内自动多核并行，不需要外层拆段。
+- 多个独立输出仍可并行：EC gen 的 m 个 EC 输出、validate 的多个 shard、preload 的多个 shard。
+- EC 的 m 个 writer 已并发，使用 serial-hash 模式避免 m × GOMAXPROCS 超订；单输出操作使用默认并行 hasher。
+- RS 编码/重建有自己的并行度；要和 BLAKE3、I/O 分开测。validate 不使用 RS。
 
-dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 gen 慢于 legacy 的主要原因。新 CPU 有 SHA-NI 后，结论会变。
+旧 SHA-256 在 dcu 上单链约 70–90MB/s，是历史基线；BLAKE3 需重新实测。
 
 ## 3. 操作模型
 
@@ -102,14 +103,14 @@ dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 g
 
 | 方式 | 读 | 写 | 说明 |
 |---|---:|---:|---|
-| 硬链接 | `D` | 0 | 只读一遍做 SHA |
-| 跨盘 copy | `D` | `D` | 复制 + SHA |
+| 硬链接 | `D` | 0 | 只读一遍做 checksum |
+| 跨盘 copy | `D` | `D` | 复制 + checksum |
 
 **并发与 CPU**
 
 - 每个 shard 一条顺序流；多 shard 可以并行，但 HDD RAID 建议 2–3 路以内。
-- SHA 是单 shard 单链；多 shard 可并行 hash。
-- 如果后面马上做 EC gen，preload 的 SHA 与 gen 的读取重复；可以设计“延迟 SHA/合并 SHA”，在 gen 第一次读数据时一起算。
+- BLAKE3 单文件自动并行；多 shard 仍可并行。
+- 如果后面马上做 EC gen，preload 的 checksum 与 gen 的读取重复；可以设计“延迟 checksum/合并 checksum”，在 gen 第一次读数据时一起算。
 
 **优化方向**
 
@@ -136,8 +137,8 @@ dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 g
 **CPU**
 
 - RS 编码：读 `D`，生成 `E`。
-- EC SHA：对 `m` 个输出各一条链，可并行。
-- 可选 DATA SHA：如果要把首次构建校验融合进 gen，再对 `k` 个 DATA 各一条链。
+- EC checksum：对 `m` 个输出各一个 writer，可并行；并发输出使用 serial-hash 模式。
+- 可选 DATA checksum：如果要把首次构建校验融合进 gen，再对 `k` 个 DATA 各一条链。
 - 当前 gen 默认 CPU 约 166%，说明 EC 输出 hash 已并行，但 RS/读仍有限。
 
 **缓存**
@@ -149,8 +150,8 @@ dcu 的 Xeon E5-2620 v2 无 SHA-NI，单条 SHA 约 70–90MB/s；这是 1 核 g
 **优化方向**
 
 - HDD RAID：25GB 默认 gen 1485s、201MB/s；对 2:1 包络 279MB/s 约 72%，仍有约 39% 带宽空间。先查流水线和计算重叠，不先加并发。
-- HDD JBOD：按盘分布 k+m 路；CPU SHA/RS 可能成为新瓶颈。
-- NVMe：异步 I/O、多 chunk/stripe、SHA-NI，单独 profile。
+- HDD JBOD：按盘分布 k+m 路；CPU checksum/RS 可能成为新瓶颈。
+- NVMe：异步 I/O、多 chunk/stripe、BLAKE3，单独 profile。
 
 ### 3.3 validate
 
@@ -161,7 +162,7 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 ```
 
 - `--group` 缺省 0；`--stripe-seq` 必填。
-- 只读该 stripe 的 DATA 位置：真实 DATA 校验存在、大小、SHA-256；PAD 校验存在、`size=0`。
+- 只读该 stripe 的 DATA 位置：真实 DATA 校验存在、大小、BLAKE3 checksum；PAD 校验存在、`size=0`。
 - 不读 EC；失败返回失败 DATA shard 数量和位置。
 - 没有 `--stage`，没有 `--ec-chunk-size`，没有整个 arcset 模式；全量由外部按 stripe 循环。
 - 不更新全局 `status`/`health`；单 stripe 结果由编排层汇总。
@@ -194,13 +195,13 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 `dataset validate` 不是命令，是流水线：
 
 1. `dataset list-shards` 或 `shard verify --dataset-db` 枚举 DATA shard；
-2. 逐个检查存在、大小、SHA-256；
+2. 逐个检查存在、大小、BLAKE3 checksum；
 3. 汇总结果；dataset 已冻结，不写状态。
 
 **并发与 CPU**
 
 - 每个 DATA shard 一条顺序流；HDD 上每设备 2–3 路，不按 CPU 核数放大。
-- 只有 SHA-256，没有 RS；单 shard 一条 SHA 链，多 shard 可并行。
+- 只有 BLAKE3 checksum，没有 RS；单文件自动并行，多 shard 可并行。
 
 **成本**
 
@@ -240,30 +241,30 @@ RS 只需要 k 个 survivor：
 **约束**
 
 - `target=data` 只写丢失的 DATA；`target=all` 会重建所有缺失输出，读放大和写放大都更大。
-- 写时 SHA 已存在，提交前比较即可；`target=data` 不需要恢复后的全 stripe 二次校验。
+- 写时 checksum 已存在，提交前比较即可；`target=data` 不需要恢复后的全 stripe 二次校验。
 - JBOD 上应让 survivor 分散在不同盘；HDD RAID 8:1 包络 308MB/s 是最小 survivor 后的目标上限。当前 `target=data/ec` 已改为 k 读 + 1 写；11 读 + 1 写只保留在 `legacy` 和 `target=all`。
 
 ## 4. 操作与介质
 
 | 操作 | HDD RAID | HDD JBOD | NVMe |
 |---|---|---|---|
-| preload | 单流 8–16MiB；多 shard 2–3 路 | 每盘一路；跨盘是 copy | 多流异步，SHA-NI |
+| preload | 单流 8–16MiB；多 shard 2–3 路 | 每盘一路；跨盘是 copy | 多流异步，BLAKE3 |
 | EC gen | k+m 路，8MiB；2:1 包络约 279MB/s | k+m 路按盘分布；CPU 可能先饱和 | 深队列、多 chunk/stripe |
-| validate | 按 shard 读 SHA，2–3 路 | 按盘分布，2–3 路 | 多 worker、异步 |
+| validate | 按 shard 读 checksum，2–3 路 | 按盘分布，2–3 路 | 多 worker、异步 |
 | recover | 最小 survivor，9 路 | k+1 路按盘分布 | 异步多流 |
 
 JBOD 的关键判断：
 
 - 单流 preload/copy 仍然只有单盘带宽，不会因 JBOD 变快。
 - `gen`/`validate`/`recover` 才能利用多盘并行。
-- 12 盘 HDD 理论聚合可达 1.8–2.4GB/s，但单核 SHA 约 70–90MB/s；JBOD 很可能先撞 CPU/SHA，而不是磁盘。
+- 12 盘 HDD 理论聚合可达 1.8–2.4GB/s；旧 SHA-256 单核约 70–90MB/s 是历史瓶颈，BLAKE3 需重新测 JBOD 的 CPU 上限。
 - 必须做 placement：同一 stripe 的 shard 尽量分散到不同物理盘。
 
 NVMe 的关键判断：
 
 - 不能复用 HDD 的“少流、大块”结论。
 - 需要 `io_uring`/异步 I/O、`O_DIRECT`、深队列、多 worker。
-- CPU、SHA-NI/AVX、内存带宽通常才是上限。
+- CPU、BLAKE3 并行效率、内存带宽通常才是上限。
 
 ## 5. 校准点
 
@@ -272,8 +273,8 @@ NVMe 的关键判断：
 | 操作 | 读/写 | wall | 有效带宽 | 说明 |
 |---|---|---:|---:|---|
 | gen | 198GB / 100GB | 1485s | 201MB/s 聚合 | 为 2:1 包络 279MB/s 的 72% |
-| validate 旧 RS 两阶段（历史） | 逻辑 496GB / 磁盘 311GB | 2270s | 137MB/s 磁盘 | 旧实现，已被 SHA-only 取代 |
-| validate 旧 RS 去重 64MiB（历史） | 298GB / 298GB | 2977s | 100MB/s 磁盘 | 旧实现，已被 SHA-only 取代 |
+| validate 旧 RS 两阶段（历史） | 逻辑 496GB / 磁盘 311GB | 2270s | 137MB/s 磁盘 | 旧实现，已被 checksum-only 取代 |
+| validate 旧 RS 去重 64MiB（历史） | 298GB / 298GB | 2977s | 100MB/s 磁盘 | 旧实现，已被 checksum-only 取代 |
 | recover 旧实现 | 273GB / 25GB | 1523s | 196MB/s 聚合 | 11 survivor |
 | recover 最小+并行 8MiB | 198GB / 25GB | 1039.6s | 214.9MB/s 合计 | 冷缓存；8:1 包络 69.8% |
 | recover 最小+并行 64MiB | 198GB / 25GB | 1013.2s | 220.4MB/s 合计 | 冷缓存；8:1 包络 71.6% |
@@ -284,17 +285,17 @@ NVMe 的关键判断：
 
 ```text
 preload:
-  同文件系统 -> hardlink + SHA
-  跨盘 -> copy + SHA
-  后面紧跟 EC gen -> 评估合并/延迟 SHA
+  同文件系统 -> hardlink + checksum
+  跨盘 -> copy + checksum
+  后面紧跟 EC gen -> 评估合并/延迟 checksum
 
 EC gen:
   HDD RAID -> 1 个操作，8MiB，k+m 路，接近包络就停
-  HDD JBOD -> k+m 路按盘分布，CPU 并行 RS/SHA
+  HDD JBOD -> k+m 路按盘分布，CPU 并行 RS/checksum
   NVMe -> 异步、多 chunk/stripe
 
 validate:
-  stripe validate 只做 stripe 的 DATA SHA，不做 RS，不读 EC
+  stripe validate 只做 stripe 的 DATA checksum，不做 RS，不读 EC
   --group 缺省 0，--stripe-seq 必填
   HDD RAID -> 2–3 路顺序读
   HDD JBOD -> 按盘分布，2–3 路
@@ -312,15 +313,15 @@ recover:
 - 分块流式，不整 shard 入内存。
 - buffer 复用，内存约 `(k+m) × chunk × workers`。
 - 读路径支持 buffered / `O_DIRECT` / `fadvise` 选择。
-- 写路径 `.tmp + 写时 SHA + fsync + rename`。
-- SHA 不能拆单文件；只并行独立 output。
+- 写路径 `.tmp + 写时 checksum + fsync + rename`。
+- BLAKE3 单文件已在库内并行；外层只并行独立 output，不再拆同一文件的 hasher。
 - 每个操作输出阶段字节和阶段耗时，便于计算效率。
 - placement 必须能表达 shard → 设备/节点；JBOD 和远程副本都依赖它。
 
 ## 8. 待确认
 
 1. 生产环境 preload 是否总是同文件系统硬链接？跨盘/JBOD 的比例多少？
-2. preload SHA 能否与 EC gen 合并，元数据契约是否允许延迟？
+2. preload checksum 能否与 EC gen 合并，元数据契约是否允许延迟？
 3. validate 结果如何表达：只输出 JSON/TSV，还是同时更新 health；多副本失败如何聚合？
 4. validate 在 HDD/JBOD 上的读并发默认值；需要实测确定 2–3 路是否足够。
 5. 4+2、8+2 对流数、CPU 和恢复读放大的影响。

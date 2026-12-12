@@ -28,7 +28,7 @@
 
 - 当前不继续 EC 调优：EC gen 已完成 P1a，P1b 暂不触发；recover 已停止调优。
 - 先做 P2.2 基线：pack-large、pack-small、copy-single、copy-multi、unpack、preload。
-- 先测单文件单流，记录 wall、CPU、RSS、`rchar/wchar`、`read_bytes/write_bytes` 和磁盘带宽；确认单文件 SHA 是否限制吞吐。
+- 先测单文件单流，记录 wall、CPU、RSS、`rchar/wchar`、`read_bytes/write_bytes` 和磁盘带宽；确认单文件 checksum 是否限制吞吐。
 - 只有基线显示明确瓶颈且改动有 ≥10% 收益，才改代码；不先引入并行 pack/copy 抽象。
 - 详见 [../data-plane/benchmark.md](../data-plane/benchmark.md) §4。
 

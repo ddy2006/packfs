@@ -117,7 +117,7 @@ func (s *DatasetStore) Delete(ctx context.Context, id int) error {
 func (s *DatasetStore) AddFileRecord(ctx context.Context, f *File) error {
 	metadataJSON, _ := json.Marshal(f.Metadata)
 	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO t_file (file_path, file_size, metadata, sha256, dataset)
+		`INSERT INTO t_file (file_path, file_size, metadata, checksum, dataset)
 		 VALUES (?, ?, ?, ?, ?)`,
 		f.FilePath, f.FileSize, string(metadataJSON), f.Checksum, f.Dataset)
 	return errors.WrapE(err, "add file record", "file_path", f.FilePath)
@@ -134,7 +134,7 @@ func (s *DatasetStore) BatchAddFileRecords(ctx context.Context, files []*File) e
 			end = len(files)
 		}
 		chunk := files[i:end]
-		query := "INSERT INTO t_file (file_path, file_size, metadata, sha256, dataset) VALUES "
+		query := "INSERT INTO t_file (file_path, file_size, metadata, checksum, dataset) VALUES "
 		var args []any
 		for j, f := range chunk {
 			if j > 0 {
@@ -152,7 +152,7 @@ func (s *DatasetStore) BatchAddFileRecords(ctx context.Context, files []*File) e
 }
 
 func (s *DatasetStore) ListFiles(ctx context.Context, datasetID int) ([]*File, error) {
-	query := `SELECT file_path, file_size, metadata, sha256, dataset
+	query := `SELECT file_path, file_size, metadata, checksum, dataset
 	          FROM t_file WHERE dataset = ? ORDER BY file_path`
 	rows, err := s.DB.QueryContext(ctx, query, datasetID)
 	if err != nil {
@@ -170,7 +170,7 @@ func (s *DatasetStore) ListFilesPage(ctx context.Context, datasetID, limit, offs
 		return nil, 0, errors.WrapE(err, "count files", "dataset_id", datasetID)
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT file_path, file_size, metadata, sha256, dataset
+		`SELECT file_path, file_size, metadata, checksum, dataset
 		 FROM t_file WHERE dataset = ? ORDER BY file_path LIMIT ? OFFSET ?`,
 		datasetID, limit, offset)
 	if err != nil {

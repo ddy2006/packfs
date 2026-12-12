@@ -324,7 +324,7 @@ packfs fs fsck --dataset-db=/data/datasets/<uid>.db [--checksum] [--json]
 - 每个 `t_shard` 文件存在，磁盘大小与 `t_shard.file_size` 一致。
 - 每个 segment 的 `offset` / `size` / `csize` / `file_offset` 非负；非 shard 级压缩时范围不越界。
 - 同一文件的 segment 在 `file_offset` 上连续、`Size` 之和等于 `t_file.file_size`。
-- `--checksum`：校验 shard SHA-256；文件级 SHA-256 作为后续扩展。
+- `--checksum`：校验 shard BLAKE3 checksum；文件级 BLAKE3 checksum 作为后续扩展。
 
 ### 8.2 arcset
 
@@ -339,8 +339,8 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 - 每个 DATA/EC/PAD 文件存在，磁盘大小与 `t_shard.file_size` 一致。
 - PG DATA shard 的 `(dataset_ref, seq)` 能在对应 dataset SQLite 中找到。
 - stripe 完整：`DATA + PAD = k`、`EC = m`；`m=0` 时最后一条带允许不足 k。
-- `--checksum`：校验每个 shard SHA-256。
-- `--ec`：校验 EC 的 SHA-256，以及 PAD 的存在性和大小=0；不做 RS 校验（见 [validate.md](validate.md)）。
+- `--checksum`：校验每个 shard BLAKE3 checksum。
+- `--ec`：校验 EC 的 BLAKE3 checksum，以及 PAD 的存在性和大小=0；不做 RS 校验（见 [validate.md](validate.md)）。
 
 ### 8.3 输出
 

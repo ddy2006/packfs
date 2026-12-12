@@ -52,7 +52,7 @@
 ## 5. shard verify 批量化
 
 - `shard verify` 支持 dataset 作用域和 arcset 作用域；替代旧 `shard validate`。
-- 检查 DATA/EC/PAD 的副本可用性和大小；PAD 要求 `size=0`；`--checksum` 时重算 DATA/EC SHA-256。
+- 检查 DATA/EC/PAD 的副本可用性和大小；PAD 要求 `size=0`；`--checksum` 时重算 DATA/EC BLAKE3 checksum。
 - 多副本按 priority 回退：一个 shard 至少一个 online 副本通过即有效，失败副本逐个报告。
 - `stripe validate` 只做 stripe 级 DATA 报告，不更新 health/status；EC 校验在恢复流水线中用 `shard verify --checksum`，见 [validate.md](validate.md)。
 

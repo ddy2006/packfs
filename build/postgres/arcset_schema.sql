@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS t_shard (
   type TEXT NOT NULL CHECK (type IN ('DATA','EC','PAD')),
   logical_path TEXT NOT NULL,  -- 规范相对路径 <partition>/<logical_name>
   file_size BIGINT NOT NULL DEFAULT 0,
-  sha256 TEXT,
+  checksum TEXT,
   metadata JSONB NOT NULL DEFAULT '{}',
   partition INTEGER NOT NULL,
   pos INTEGER NOT NULL CHECK (pos >= 0),

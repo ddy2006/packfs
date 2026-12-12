@@ -83,7 +83,8 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 
 ```json
 {
-  "manifest_version": 2,
+  "manifest_version": 3,
+  "checksum_algo": "blake3",
   "arcset": {
     "name": "...",
     "ec": {"k": 8, "m": 4},
@@ -127,13 +128,14 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
     "pos": 0,
     "seq": 0,
     "size": 0,
-    "sha256": "...",
+    "checksum": "...",
     "padded_size": 0,
     "original_size": 0
   }]
 }
 ```
 
+- **v2 → v3**：v3 把 `shards[].sha256` 改名为 `shards[].checksum`，算法改为 BLAKE3-256，并在顶层新增 `checksum_algo: "blake3"`；下游必须按新字段重建校验流程。
 - **v1 → v2**：v2 删除 `datasets[].shard_sort_regex` / `shard_sort_index`，新增 `shards[].dataset_seq`、`arcset.stripes_per_group`、`arcset.shard_max_bytes`。下游必须按 `dataset_seq` 还原 dataset 内顺序，不能依赖文件名或列表顺序；旧的 `shard_sort_*` 字段不再提供。
 - 数据 shard 保留 `name`、`dataset_uid`、`dataset_key`、`dataset_seq`；`original_name` 不再单独持久化，需要原名时从 `name` 去掉 `<partition>/<seq>D-<dataset_key>-` 前缀还原。示例中的 `ds3f2a1c9b` 是缺省 key，也可显式指定为 `astro`。
 - 示例中的 `sqlite_path` 是固定目录目标；当前 `dataset create --dataset-db` 仍可指定任意路径。
@@ -142,7 +144,7 @@ data shard 默认使用标准序号（如 `0000.tar`），不带 partition 前�
 - `m=0` 时 `ec.m=0`，`shards` 中没有 EC/PAD 条目；`raw_capacity` 是物理规划，`data_capacity` 是逻辑容量，二者可能不同；`parity_degraded` 恒为 false。
 - `partitions` 记录每个分区的 `partition_capacity` / `used_capacity` / `available_capacity`；`used_capacity` 按已写入 shard 的实际压缩后大小累计，PAD 不计入。
 - `parity_degraded=true` 表示存在 EC 未就绪的 stripe（`ec_state=pending/stale`）；它是派生字段，不是独立持久状态。
-- recover 不改变 checksum；manifest 中的 `sha256` 始终是构建时的值。
+- recover 不改变 checksum；manifest 中的 `checksum` 始终是构建时的值。
 - append / expand 会更新 manifest，并重算受影响 stripe 的 EC shard；下游应在 `status=completed` 后导入，arcset 变化后重新导入。
 - `arcset.json` 由 PG 生成，不复制 dataset SQLite；file/segment 明细留在原 dataset SQLite。
 - 下游只写介质时，`arcset.json` + shard 文件即可；需要解包/FUSE 时，另行访问 dataset SQLite。

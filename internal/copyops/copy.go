@@ -3,12 +3,12 @@ package copyops
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 
+	"github.com/ddy2006/packfs/internal/checksum"
 	"github.com/ddy2006/packfs/internal/location"
 	"github.com/ddy2006/packfs/internal/shardio"
 )
@@ -35,7 +35,7 @@ type Result struct {
 	TargetNode  string
 	TargetRoot  string
 	FileSize    int64
-	SHA256      string
+	Checksum    string
 }
 
 // Copy copies each shard to ToRoot/<logical_path>.
@@ -64,9 +64,9 @@ func Copy(ctx context.Context, opts Options) ([]Result, error) {
 		targetPath := filepath.Join(toRoot, targetRel)
 		var sum string
 		if mode.IsLegacy() {
-			sum, err = copyVerified(src.Path, targetPath, sh.SHA256)
+			sum, err = copyVerified(src.Path, targetPath, sh.Checksum)
 		} else {
-			sum, err = copyVerifiedStream(src.Path, targetPath, sh.SHA256, opts.ChunkSize)
+			sum, err = copyVerifiedStream(src.Path, targetPath, sh.Checksum, opts.ChunkSize)
 		}
 		if err != nil {
 			return out, fmt.Errorf("copy %s: %w", sh.LogicalPath, err)
@@ -79,7 +79,7 @@ func Copy(ctx context.Context, opts Options) ([]Result, error) {
 		out = append(out, Result{
 			LogicalPath: sh.LogicalPath, SourcePath: src.Path, TargetPath: targetPath,
 			TargetKind: opts.ToKind, TargetNode: opts.ToNode, TargetRoot: toRoot,
-			FileSize: size, SHA256: sum,
+			FileSize: size, Checksum: sum,
 		})
 	}
 	return out, nil
@@ -104,7 +104,7 @@ func selectSource(sh location.ShardPath, opts Options) (location.ReplicaPath, er
 	return location.ReplicaPath{}, fmt.Errorf("shard %s has no matching available replica", sh.LogicalPath)
 }
 
-func copyVerified(src, dst, checksum string) (string, error) {
+func copyVerified(src, dst, wantChecksum string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return "", err
 	}
@@ -119,8 +119,9 @@ func copyVerified(src, dst, checksum string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
+	h := checksum.New()
+	buf := make([]byte, shardio.DefaultChunkSize)
+	if _, err := io.CopyBuffer(io.MultiWriter(out, h), in, buf); err != nil {
 		out.Close()
 		os.Remove(tmp)
 		return "", err
@@ -135,9 +136,9 @@ func copyVerified(src, dst, checksum string) (string, error) {
 		return "", err
 	}
 	sum := fmt.Sprintf("%x", h.Sum(nil))
-	if checksum != "" && sum != checksum {
+	if wantChecksum != "" && sum != wantChecksum {
 		os.Remove(tmp)
-		return "", fmt.Errorf("checksum mismatch: got %s want %s", sum, checksum)
+		return "", fmt.Errorf("checksum mismatch: got %s want %s", sum, wantChecksum)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp)
@@ -146,7 +147,7 @@ func copyVerified(src, dst, checksum string) (string, error) {
 	return sum, nil
 }
 
-func copyVerifiedStream(src, dst, checksum string, chunkSize int) (string, error) {
+func copyVerifiedStream(src, dst, wantChecksum string, chunkSize int) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return "", err
@@ -170,8 +171,8 @@ func copyVerifiedStream(src, dst, checksum string, chunkSize int) (string, error
 		return "", err
 	}
 	sum := out.Hash()
-	if checksum != "" && sum != checksum {
-		return "", fmt.Errorf("checksum mismatch: got %s want %s", sum, checksum)
+	if wantChecksum != "" && sum != wantChecksum {
+		return "", fmt.Errorf("checksum mismatch: got %s want %s", sum, wantChecksum)
 	}
 	if err := out.Commit(); err != nil {
 		return "", err

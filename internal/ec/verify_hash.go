@@ -1,19 +1,19 @@
 package ec
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"hash"
 	"io"
 	"os"
 
+	"github.com/ddy2006/packfs/internal/checksum"
 	"github.com/klauspost/reedsolomon"
 )
 
 // VerifyStripeStreamingHashed verifies a complete stripe chunk by chunk and
-// returns the SHA-256 of each DATA shard's actual bytes. The DATA bytes are
+// returns the BLAKE3-256 checksum of each DATA shard's actual bytes. The DATA bytes are
 // hashed during the same read used by RS verification, so callers do not need
-// a separate full-file SHA pass. Padding bytes beyond a DATA shard's Size are
+// a separate full-file checksum pass. Padding bytes beyond a DATA shard's Size are
 // not included in its hash.
 func VerifyStripeStreamingHashed(files []StreamFile, k, m int, paddedSize int64,
 	chunkSize int) (map[int]string, bool, error) {
@@ -51,7 +51,7 @@ func VerifyStripeStreamingHashed(files []StreamFile, k, m int, paddedSize int64,
 	hashers := make([]hash.Hash, k)
 	for i := 0; i < k; i++ {
 		if files[i].Type == 'D' {
-			hashers[i] = sha256.New()
+			hashers[i] = checksum.New()
 		}
 	}
 

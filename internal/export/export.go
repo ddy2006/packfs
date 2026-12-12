@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/ddy2006/packfs/internal/arcset"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -119,7 +120,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 			Pos:          derefInt(sh.Pos),
 			Seq:          derefInt(sh.StripeSeq),
 			Size:         sh.FileSize,
-			SHA256:       derefString(sh.SHA256),
+			Checksum:     derefString(sh.Checksum),
 			PaddedSize:   metaInt64(sh.Metadata, "padded_size"),
 			OriginalSize: metaInt64(sh.Metadata, "original_size"),
 		}
@@ -135,7 +136,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (string, error) 
 	}
 
 	manifest := manifest{
-		ManifestVersion: 2,
+		ManifestVersion: 3,
+		ChecksumAlgo:    checksum.Algorithm,
 		Arcset: arcsetManifest{
 			Name:            a.Name,
 			EC:              ecManifest{K: meta.k, M: meta.m},
@@ -231,6 +233,7 @@ func parseMeta(m map[string]any) (arcsetMeta, error) {
 
 type manifest struct {
 	ManifestVersion int                 `json:"manifest_version"`
+	ChecksumAlgo    string              `json:"checksum_algo"`
 	Arcset          arcsetManifest      `json:"arcset"`
 	Partitions      []partitionManifest `json:"partitions"`
 	Datasets        []datasetManifest   `json:"datasets"`
@@ -288,7 +291,7 @@ type shardManifest struct {
 	Pos          int    `json:"pos"`
 	Seq          int    `json:"seq"`
 	Size         int64  `json:"size"`
-	SHA256       string `json:"sha256,omitempty"`
+	Checksum     string `json:"checksum,omitempty"`
 	PaddedSize   int64  `json:"padded_size,omitempty"`
 	OriginalSize int64  `json:"original_size,omitempty"`
 }

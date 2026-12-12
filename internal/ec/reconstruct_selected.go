@@ -18,7 +18,7 @@ type PositionedFile struct {
 
 // ReconstructStripeStreamingHashedSelected rebuilds outputs from an explicit
 // survivor set. It opens only survivors and writes only outputs, so callers can
-// pass exactly k survivors instead of every available shard. The output SHA is
+// pass exactly k survivors instead of every available shard. The output checksum is
 // checked against expected before any output is published.
 func ReconstructStripeStreamingHashedSelected(survivors, outputs []PositionedFile,
 	k, m int, paddedSize int64, chunkSize int, expected map[int]string) (map[int]string, error) {

@@ -9,7 +9,7 @@ func TestDatasetRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	shard := ShardRecord{
 		DatasetUID: "uid-1", DatasetKey: "ds1", DatasetSeq: 2, Type: "DATA",
-		LogicalPath: "0002.bin", FileSize: 10, SHA256: "abc",
+		LogicalPath: "0002.bin", FileSize: 10, Checksum: "abc",
 		Segments: []SegmentRecord{{FileID: 1, Offset: 0, Size: 10, FileOffset: 0, FileSize: 10}},
 	}
 	replicas := []ReplicaRecord{{
@@ -41,7 +41,7 @@ func TestArcsetRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	shards := []ShardRecord{{
 		ArcsetID: 1, GroupNo: 0, StripeSeq: 3, Partition: 4, Pos: 5,
-		Type: "EC", LogicalPath: "04/003E.bin", FileSize: 100, SHA256: "def",
+		Type: "EC", LogicalPath: "04/003E.bin", FileSize: 100, Checksum: "def",
 		PaddedSize: 100,
 	}}
 	replicas := []ReplicaRecord{{
@@ -68,10 +68,10 @@ func TestRecoveredDataShardsRoundTrip(t *testing.T) {
 	shards := []ShardRecord{
 		{DatasetUID: "uid-1", DatasetKey: "ds1", DatasetSeq: 0, Type: "DATA",
 			GroupNo: 0, StripeSeq: 0, Partition: 0, Pos: 0, LogicalPath: "p0",
-			FileSize: 10, SHA256: "a", OriginalSize: 10},
+			FileSize: 10, Checksum: "a", OriginalSize: 10},
 		{DatasetUID: "uid-1", DatasetKey: "ds1", DatasetSeq: 1, Type: "DATA",
 			GroupNo: 0, StripeSeq: 0, Partition: 1, Pos: 1, LogicalPath: "p1",
-			FileSize: 20, SHA256: "b", OriginalSize: 20},
+			FileSize: 20, Checksum: "b", OriginalSize: 20},
 	}
 	replicas := []ReplicaRecord{
 		{ArcsetID: 1, Partition: 0, StripeSeq: 0, Pos: 0, Kind: "global",
@@ -84,7 +84,7 @@ func TestRecoveredDataShardsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[1].DatasetSeq != 1 || got[1].SHA256 != "b" {
+	if len(got) != 2 || got[1].DatasetSeq != 1 || got[1].Checksum != "b" {
 		t.Fatalf("unexpected recovered data: %+v", got)
 	}
 	if len(reps) != 1 || reps[0].RelPath != "p0" {
@@ -97,7 +97,7 @@ func TestRecoveredDataRoundTrip(t *testing.T) {
 	shard := ShardRecord{
 		DatasetUID: "uid-1", DatasetKey: "ds1", DatasetSeq: 0,
 		GroupNo: 0, StripeSeq: 0, Partition: 0, Pos: 0, Type: "DATA",
-		LogicalPath: "00/000D-ds1-0000.bin", FileSize: 10, SHA256: "abc",
+		LogicalPath: "00/000D-ds1-0000.bin", FileSize: 10, Checksum: "abc",
 		PaddedSize: 10, OriginalSize: 10,
 	}
 	if err := WriteArcsetData(dir, shard, nil); err != nil {

@@ -104,16 +104,16 @@ func openOptionalPG(ctx context.Context) *pgxpool.Pool {
 }
 
 func writePathTSV(shards []location.ShardPath) error {
-	fmt.Fprintln(os.Stdout, "logical_path\ttype\tsize\tsha256\tkind\tnode_ip\troot\trel_path\tstate\tpriority\tavailable\tpath")
+	fmt.Fprintln(os.Stdout, "logical_path\ttype\tsize\tchecksum\tkind\tnode_ip\troot\trel_path\tstate\tpriority\tavailable\tpath")
 	for _, sh := range shards {
 		for _, r := range sh.Replicas {
 			fmt.Fprintf(os.Stdout, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%t\t%s\n",
-				sh.LogicalPath, sh.Type, sh.FileSize, sh.SHA256, r.Kind, r.NodeIP,
+				sh.LogicalPath, sh.Type, sh.FileSize, sh.Checksum, r.Kind, r.NodeIP,
 				r.Root, r.RelPath, r.State, r.Priority, r.Available, r.Path)
 		}
 		if len(sh.Replicas) == 0 {
 			fmt.Fprintf(os.Stdout, "%s\t%s\t%d\t%s\t\t\t\t\t\t0\tfalse\t\n",
-				sh.LogicalPath, sh.Type, sh.FileSize, sh.SHA256)
+				sh.LogicalPath, sh.Type, sh.FileSize, sh.Checksum)
 		}
 	}
 	return nil

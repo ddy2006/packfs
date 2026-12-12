@@ -775,11 +775,11 @@
         const data = await api(`/api/datasets/${encodeURIComponent(uid)}/files?limit=${limit}&offset=${offset}`);
         const rows = data.items || [];
         table.innerHTML = rows.length ? `<div class="table-wrap"><table class="compact-table">
-          <thead><tr><th>File</th><th class="num">Size</th><th>SHA256</th></tr></thead>
+          <thead><tr><th>File</th><th class="num">Size</th><th>Checksum</th></tr></thead>
           <tbody>${rows.map(f => `<tr>
             <td class="path"><span class="cell-main mono" title="${esc(f.file_path)}">${esc(f.file_path)}</span></td>
             <td class="num">${fmtBytes(f.file_size)}</td>
-            <td class="sha mono">${esc((f.sha256 || '').slice(0, 16) || '-')}</td>
+            <td class="checksum mono">${esc((f.checksum || '').slice(0, 16) || '-')}</td>
           </tr>`).join('')}</tbody></table></div>` : emptyBlock('该 dataset 没有文件', '📄');
         pager($('#df-pager', body), data.total, limit, offset, next => { offset = next; load(); });
       } catch (err) {
@@ -871,7 +871,7 @@
       descItem('State', statusTag(detail.state)),
       descItem('Size', fmtBytes(detail.file_size)),
       descItem('Segments', fmtInt(detail.segment_count)),
-      descItem('SHA256', esc(detail.sha256 || '-'), { mono: true, full: true }),
+      descItem('Checksum', esc(detail.checksum || '-'), { mono: true, full: true }),
       descItem('Logical path', esc(detail.file_path), { mono: true, full: true }),
     ]), `<button class="btn btn-sm" id="dsh-o-refresh"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>`)
       + card('Replicas', 'physical copies from t_shard_replica', replicas.length ? `<div class="table-wrap"><table class="compact-table">
@@ -1285,13 +1285,13 @@
         const positions = (detail.positions || []).map(p => `<tr>
           <td class="num">${p.pos}</td><td>${typeTag(p.type)}</td>
           <td class="path"><span class="cell-main mono" title="${esc(p.logical_path || '')}">${esc(p.logical_path || '-')}</span></td>
-          <td class="num">${fmtBytes(p.file_size)}</td><td class="mono">${esc(p.sha256 || '-')}</td>
+          <td class="num">${fmtBytes(p.file_size)}</td><td class="mono">${esc(p.checksum || '-')}</td>
           <td class="num">${p.replicas}</td><td class="num">${p.online} / ${p.offline} / ${p.staging}</td>
         </tr>`).join('');
         body.innerHTML = card('Positions', `k+m=0..${(detail.positions || []).length - 1}`,
           `<div class="table-wrap"><table class="compact-table">
             <thead><tr><th class="num">Pos</th><th>Type</th><th>Path</th><th class="num">Size</th>
-            <th>SHA256</th><th class="num">Replicas</th><th class="num">online / offline / staging</th></tr></thead>
+            <th>Checksum</th><th class="num">Replicas</th><th class="num">online / offline / staging</th></tr></thead>
             <tbody>${positions || '<tr><td colspan="7">no positions</td></tr>'}</tbody></table></div>`, '')
           + commandBlock('Stripe CLI', [
             `packfs stripe show --arcset-id=${id} --group=${group} --stripe-seq=${seq} --json`,
@@ -1346,7 +1346,7 @@
       descItem('G / S / P', `${detail.group_no == null ? '-' : detail.group_no} / ${detail.stripe_seq == null ? '-' : detail.stripe_seq} / ${detail.pos == null ? '-' : detail.pos}`),
       descItem('Partition', detail.partition == null ? '-' : String(detail.partition)),
       descItem('Size', fmtBytes(detail.file_size)),
-      descItem('SHA256', esc(detail.sha256 || '-'), { mono: true }),
+      descItem('Checksum', esc(detail.checksum || '-'), { mono: true }),
       descItem('Logical path', esc(detail.file_path), { mono: true, full: true }),
     ]), `<button class="btn btn-sm" id="ash-o-refresh"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg> Refresh</button>`)
       + card('Replicas', 'physical copies', replicas.length ? `<div class="table-wrap"><table class="compact-table">
@@ -1503,7 +1503,7 @@
         <div class="form-grid">
           <div class="field"><label>Target</label><select class="select" id="fs-type"><option value="dataset">Dataset</option><option value="arcset">Arcset</option></select></div>
           <div class="field"><label>Object</label><select class="select" id="fs-target"></select></div>
-          <div class="field"><label>Options</label><div class="check-row"><label><input type="checkbox" id="fs-checksum"> SHA256</label><label><input type="checkbox" id="fs-ec"> EC stripes</label></div></div>
+          <div class="field"><label>Options</label><div class="check-row"><label><input type="checkbox" id="fs-checksum"> Checksum</label><label><input type="checkbox" id="fs-ec"> EC stripes</label></div></div>
           <div class="field" style="justify-content:flex-end"><button class="btn btn-primary" id="fs-run">Run fsck</button></div>
         </div>
         <div id="fs-result" style="margin-top:14px"></div>`, '')

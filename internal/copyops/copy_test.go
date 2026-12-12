@@ -2,8 +2,8 @@ package copyops_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,10 +25,10 @@ func TestCopyIOModes(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(srcRoot, "x.bin"), data, 0644); err != nil {
 				t.Fatal(err)
 			}
-			sum := fmt.Sprintf("%x", sha256.Sum256(data))
+			sum := fmt.Sprintf("%x", checksum.Sum256(data))
 			shards := []location.ShardPath{{
 				LogicalPath: "x.bin",
-				SHA256:      sum,
+				Checksum:    sum,
 				Replicas: []location.ReplicaPath{{
 					Kind: "global", Root: srcRoot, RelPath: "x.bin",
 					Path: filepath.Join(srcRoot, "x.bin"), Available: true,
@@ -41,7 +41,7 @@ func TestCopyIOModes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("copy: %v", err)
 			}
-			if len(results) != 1 || results[0].SHA256 != sum {
+			if len(results) != 1 || results[0].Checksum != sum {
 				t.Fatalf("results=%+v", results)
 			}
 			got, err := os.ReadFile(filepath.Join(dstRoot, "x.bin"))
@@ -67,7 +67,7 @@ func TestCopyChecksumMismatchDoesNotPublish(t *testing.T) {
 	}
 	_, err := copyops.Copy(context.Background(), copyops.Options{
 		Shards: []location.ShardPath{{
-			LogicalPath: "x.bin", SHA256: "deadbeef",
+			LogicalPath: "x.bin", Checksum: "deadbeef",
 			Replicas: []location.ReplicaPath{{
 				Kind: "global", Root: srcRoot, RelPath: "x.bin",
 				Path: filepath.Join(srcRoot, "x.bin"), Available: true,

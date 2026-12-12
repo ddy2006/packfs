@@ -4,7 +4,6 @@
 package shardio
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"hash"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/ddy2006/packfs/internal/checksum"
 )
 
 // DefaultChunkSize is the conservative chunk size for 100 GB-class shards.
@@ -87,27 +88,55 @@ func (p *BufferPool) Put(b []byte) {
 
 // HashWriter hashes bytes as they are written.
 type HashWriter struct {
-	w io.Writer
-	h hash.Hash
-	n int64
+	w      io.Writer
+	h      hash.Hash
+	n      int64
+	serial bool
 }
 
-// NewHashWriter wraps w with SHA-256 accounting.
+// NewHashWriter wraps w with BLAKE3-256 accounting. The hasher may use
+// multiple cores internally when a Write is large enough.
 func NewHashWriter(w io.Writer) *HashWriter {
-	return &HashWriter{w: w, h: sha256.New()}
+	return newHashWriter(w, false)
 }
 
-// Write writes p and updates the SHA-256 state.
+// NewHashWriterSerialHash wraps w with BLAKE3-256 accounting but feeds the
+// hasher in small blocks so it does not start its own worker pool. Use this
+// when multiple shard writers already hash concurrently.
+func NewHashWriterSerialHash(w io.Writer) *HashWriter {
+	return newHashWriter(w, true)
+}
+
+func newHashWriter(w io.Writer, serial bool) *HashWriter {
+	return &HashWriter{w: w, h: checksum.New(), serial: serial}
+}
+
+// Write writes p and updates the BLAKE3-256 state.
 func (w *HashWriter) Write(p []byte) (int, error) {
 	n, err := w.w.Write(p)
 	if n > 0 {
-		_, _ = w.h.Write(p[:n])
+		hashed := p[:n]
+		if w.serial {
+			// BLAKE3 only starts parallel workers for writes larger than
+			// several 16 KiB buffers. Feed it 64 KiB blocks instead.
+			const blockSize = 64 << 10
+			for len(hashed) > 0 {
+				block := hashed
+				if len(block) > blockSize {
+					block = block[:blockSize]
+				}
+				_, _ = w.h.Write(block)
+				hashed = hashed[len(block):]
+			}
+		} else {
+			_, _ = w.h.Write(hashed)
+		}
 		w.n += int64(n)
 	}
 	return n, err
 }
 
-// Sum returns the lowercase hex SHA-256 of bytes written so far.
+// Sum returns the lowercase hex BLAKE3-256 of bytes written so far.
 func (w *HashWriter) Sum() string { return fmt.Sprintf("%x", w.h.Sum(nil)) }
 
 // N returns the number of bytes written.
@@ -126,6 +155,17 @@ type AtomicWriter struct {
 
 // NewAtomicWriter creates path.tmp and its parent directory.
 func NewAtomicWriter(path string, perm os.FileMode) (*AtomicWriter, error) {
+	return newAtomicWriter(path, perm, false)
+}
+
+// NewAtomicWriterSerialHash is like NewAtomicWriter but avoids BLAKE3's
+// internal worker pool, for use when callers already write multiple outputs
+// concurrently.
+func NewAtomicWriterSerialHash(path string, perm os.FileMode) (*AtomicWriter, error) {
+	return newAtomicWriter(path, perm, true)
+}
+
+func newAtomicWriter(path string, perm os.FileMode, serialHash bool) (*AtomicWriter, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, err
 	}
@@ -134,7 +174,11 @@ func NewAtomicWriter(path string, perm os.FileMode) (*AtomicWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AtomicWriter{f: f, tmp: tmp, path: path, hw: NewHashWriter(f)}, nil
+	hw := NewHashWriter(f)
+	if serialHash {
+		hw = NewHashWriterSerialHash(f)
+	}
+	return &AtomicWriter{f: f, tmp: tmp, path: path, hw: hw}, nil
 }
 
 // Write writes p to the temporary file and updates the hash.
@@ -145,7 +189,7 @@ func (w *AtomicWriter) Write(p []byte) (int, error) {
 	return w.hw.Write(p)
 }
 
-// Hash returns the SHA-256 of bytes written so far.
+// Hash returns the BLAKE3-256 of bytes written so far.
 func (w *AtomicWriter) Hash() string { return w.hw.Sum() }
 
 // N returns the number of bytes written.
@@ -262,7 +306,7 @@ func writeFull(w io.Writer, p []byte) error {
 	return nil
 }
 
-// HashFile streams a file through SHA-256 and returns its hash and size.
+// HashFile streams a file through BLAKE3-256 and returns its hash and size.
 func HashFile(path string, chunkSize int) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -274,7 +318,7 @@ func HashFile(path string, chunkSize int) (string, int64, error) {
 	buf := pool.Get()
 	defer pool.Put(buf)
 
-	h := sha256.New()
+	h := checksum.New()
 	n, err := CopyRange(h, f, 0, 0, buf)
 	if err != nil {
 		return "", n, err

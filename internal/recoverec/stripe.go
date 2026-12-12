@@ -164,8 +164,8 @@ func RunStripe(ctx context.Context, pool *pgxpool.Pool, opts StripeOptions) (*St
 			continue
 		}
 		if pos < meta.k && row.Type == "DATA" {
-			if row.SHA256 == nil || *row.SHA256 == "" {
-				return nil, fmt.Errorf("DATA shard %s has no SHA-256", row.FilePath)
+			if row.Checksum == nil || *row.Checksum == "" {
+				return nil, fmt.Errorf("DATA shard %s has no checksum", row.FilePath)
 			}
 			targets = append(targets, pos)
 		}
@@ -201,7 +201,7 @@ func RunStripe(ctx context.Context, pool *pgxpool.Pool, opts StripeOptions) (*St
 				Path: path, Size: originalSizes[pos], Type: 'D',
 			},
 		})
-		expected[pos] = *row.SHA256
+		expected[pos] = *row.Checksum
 	}
 	sums, err := ec.ReconstructStripeStreamingHashedSelected(
 		survivors, outputs, meta.k, meta.m, padded, opts.ChunkSize, expected)
@@ -227,7 +227,7 @@ func RunStripe(ctx context.Context, pool *pgxpool.Pool, opts StripeOptions) (*St
 		rec := shardmeta.ShardRecord{
 			ArcsetID: opts.ArcsetID, Type: "DATA", LogicalPath: row.FilePath,
 			GroupNo: group, StripeSeq: stripe, Pos: pos, Partition: *row.Partition,
-			FileSize: info.Size(), SHA256: sums[pos], PaddedSize: padded,
+			FileSize: info.Size(), Checksum: sums[pos], PaddedSize: padded,
 			OriginalSize: originalSizes[pos],
 		}
 		if row.DatasetRef == nil {

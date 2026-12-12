@@ -162,7 +162,7 @@ examples/astro/data/bin/                  # CLI/WebUI 二进制
 
 ## 验收标准
 
-- 两个 dataset 各 48 个 planned shard，`mark-built` 校验全部 DATA shard SHA-256 通过。
+- 两个 dataset 各 48 个 planned shard，`mark-built` 校验全部 DATA shard BLAKE3 checksum 通过。
 - 两个 dataset 合计 96 个 DATA shard；`shard unpack` 文件数分别为 1920。
 - dataset1 完成 PAD/EC 后 `DATA=48 EC=20 PAD=2`，`stripe_seq=9` 为 3 DATA + 2 PAD，arcset 状态 `completed`。
 - 追加 dataset2 后 `stripe_seq=9` 变为 5 DATA，PAD 被替换、EC 为 `stale`；中间态 `DATA=96 EC=18 PAD=0`。

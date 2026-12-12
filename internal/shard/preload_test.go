@@ -2,8 +2,8 @@ package shard_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,9 +54,9 @@ func TestPreloadOneExistingShard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("%x", sha256.Sum256(data))
-	if pre.SHA256 != want {
-		t.Fatalf("sha=%s want=%s", pre.SHA256, want)
+	want := fmt.Sprintf("%x", checksum.Sum256(data))
+	if pre.Checksum != want {
+		t.Fatalf("checksum=%s want=%s", pre.Checksum, want)
 	}
 	if pre.FileSize != int64(len(data)) {
 		t.Fatalf("size=%d", pre.FileSize)
@@ -69,7 +69,7 @@ func TestPreloadOneExistingShard(t *testing.T) {
 	if err := shardmeta.WriteDataset(metaDir, shardmeta.ShardRecord{
 		DatasetUID: pre.DatasetUID, DatasetKey: pre.DatasetKey, DatasetSeq: pre.Seq,
 		Type: "DATA", LogicalPath: pre.LogicalPath, FileSize: pre.FileSize,
-		SHA256: pre.SHA256, Segments: pre.Segments,
+		Checksum: pre.Checksum, Segments: pre.Segments,
 	}, pre.Replicas); err != nil {
 		t.Fatal(err)
 	}

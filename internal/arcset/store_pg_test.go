@@ -87,7 +87,7 @@ func TestPGStoreLifecycle(t *testing.T) {
 	}
 
 	datasetRef := rel.DatasetRef
-	sha := "abc"
+	sum := "abc"
 	row := &arcset.ShardRow{
 		ArcsetID:   int64(a.ID),
 		DatasetRef: &datasetRef,
@@ -101,7 +101,7 @@ func TestPGStoreLifecycle(t *testing.T) {
 		FileSize:   123,
 		Type:       "DATA",
 		Metadata:   map[string]any{"data_bytes": 123},
-		SHA256:     &sha,
+		Checksum:   &sum,
 	}
 	if err := store.InsertShard(ctx, row); err != nil {
 		t.Fatalf("insert DATA shard: %v", err)

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ddy2006/packfs/internal/checksum"
 )
 
 func writeSource(t *testing.T, root, name string, data []byte) {
@@ -93,5 +95,44 @@ func TestAtomicWriterAbortLeavesNoFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("temp file should not exist, err=%v", err)
+	}
+}
+
+func TestHashWriterSerialHashMatchesDefault(t *testing.T) {
+	data := bytes.Repeat([]byte("blake3-serial-hash"), 1<<20)
+	var parallel, serial bytes.Buffer
+	wp := NewHashWriter(&parallel)
+	ws := NewHashWriterSerialHash(&serial)
+	for off := 0; off < len(data); off += 12345 {
+		end := off + 12345
+		if end > len(data) {
+			end = len(data)
+		}
+		if _, err := wp.Write(data[off:end]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ws.Write(data[off:end]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if wp.Sum() != ws.Sum() {
+		t.Fatalf("serial checksum=%s, default=%s", ws.Sum(), wp.Sum())
+	}
+}
+
+func TestHashFileUsesBLAKE3(t *testing.T) {
+	root := t.TempDir()
+	data := bytes.Repeat([]byte("blake3-file"), 1<<20)
+	writeSource(t, root, "data.bin", data)
+	path := filepath.Join(root, "data.bin")
+	got, size, err := HashFile(path, DefaultChunkSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != int64(len(data)) {
+		t.Fatalf("size=%d, want %d", size, len(data))
+	}
+	if want := checksum.Hex(data); got != want {
+		t.Fatalf("checksum=%s, want %s", got, want)
 	}
 }

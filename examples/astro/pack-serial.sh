@@ -101,7 +101,7 @@ read -r SAMPLE_SUM SAMPLE_PATH <<<"$(
   "$PACKFS" shard path --dataset-db="$DS_DB" --dataset-seq=0 --tsv |
     awk -F'\t' 'NR==2 {print $4, $12}'
 )"
-DISK_SUM=$(sha256sum "$SAMPLE_PATH" | awk '{print $1}')
+DISK_SUM=$(b3sum "$SAMPLE_PATH" | awk '{print $1}')
 if [ "$SAMPLE_SUM" = "$DISK_SUM" ]; then
   echo "  checksum OK: $SAMPLE_PATH   time=${SECONDS}s"
 else

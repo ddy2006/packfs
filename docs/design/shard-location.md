@@ -127,7 +127,7 @@ CREATE TABLE t_shard (
   type TEXT NOT NULL CHECK (type IN ('DATA','EC','PAD')),
   logical_path TEXT NOT NULL,  -- 规范相对路径
   file_size BIGINT NOT NULL DEFAULT 0,
-  sha256 TEXT,
+  checksum TEXT,
   metadata JSONB NOT NULL DEFAULT '{}',
   partition INTEGER NOT NULL,
   pos INTEGER NOT NULL CHECK (pos >= 0),
@@ -162,7 +162,7 @@ CREATE TABLE t_shard (
   state TEXT NOT NULL DEFAULT 'planned'
     CHECK (state IN ('planned','packed')),
   file_size INTEGER,
-  sha256 TEXT,
+  checksum TEXT,
   metadata JSON,
   last_check DATETIME,
   UNIQUE (dataset, seq)
@@ -242,7 +242,7 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 
 1. `dataset create --dataset-db=./dataset.db --root-dir=...` 扫描目录，写 `t_file`；同时写 `t_shard(state=planned)` 和 `t_segment`；不打包。
 2. `shard pack --dataset-db=... --dataset-seq=N` 读取 `t_shard` + `t_segment`，生成 shard 文件，输出 `shards.tsv` + `replicas.tsv`；不写数据库。
-3. `dataset import-shard --dataset-db=... --metadata-dir=...` 读取 TSV，更新 `t_shard.file_size/sha256/state=packed`，插入 `t_shard_replica`；只写 dataset SQLite，不写 PG。
+3. `dataset import-shard --dataset-db=... --metadata-dir=...` 读取 TSV，更新 `t_shard.file_size/checksum/state=packed`，插入 `t_shard_replica`；只写 dataset SQLite，不写 PG。
 4. `dataset mark-built --dataset-db=...` 检查所有 DATA shard 已 packed、checksum 通过，置 dataset `built` 并冻结 SQLite。
 
 数据操作与元数据操作分开：
@@ -315,7 +315,7 @@ arcset 模式只以 PG 为准，不读取 dataset SQLite 的副本快照。
    - `node`：当前节点 == `node_ip` 时用 `<root>/<rel_path 或 logical_path>`；否则 NEED_STAGE
    - `object`：当前 packfs 不读取，NEED_STAGE；由下游项目按 pool + key 取回。
    - `offline`：当前 packfs 不读取，NEED_STAGE；由下游项目按介质编号取回。
-3. 校验 size / sha256；失败时尝试下一副本，全部失败则报错。
+3. 校验 size / checksum；失败时尝试下一副本，全部失败则报错。
 4. 没有可访问副本 → NEED_STAGE。
 
 默认根：
@@ -348,7 +348,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 `shards.tsv` 字段：
 
-`dataset_uid`、`dataset_key`（当前可为空）、`dataset_seq`、`type=DATA`、`logical_path`、`file_size`、`sha256`、`segments`
+`dataset_uid`、`dataset_key`（当前可为空）、`dataset_seq`、`type=DATA`、`logical_path`、`file_size`、`checksum`、`segments`
 
 `replicas.tsv` 字段：
 
@@ -365,7 +365,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 `shards.tsv` 字段：
 
-`arcset_id`、`group_no`、`stripe_seq`、`partition`、`pos`、`type=EC|PAD`、`logical_path`、`file_size`、`sha256`、`padded_size`、`original_size`
+`arcset_id`、`group_no`、`stripe_seq`、`partition`、`pos`、`type=EC|PAD`、`logical_path`、`file_size`、`checksum`、`padded_size`、`original_size`
 
 `replicas.tsv` 字段：
 
@@ -392,7 +392,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 1. **对象存储/离线介质（已定）**：packfs 只存元数据，当前只实现 `global`/`node` 读取；`object`/`offline` 由下游项目实现。剩余问题只是下游取回后如何回写 staging 副本。
 2. **`rel_path` 为空时的语义（已定）**：`t_shard_replica.rel_path` 为空表示与 `logical_path` 相同；非空表示物理路径不同。所有副本遵循该规则。
 3. **默认根字段**：dataset/arcset metadata 的 `default_root`、`node_root` 字段命名和写入时机；`object`/`offline` 的 root 由下游填写。
-4. **副本校验与回退**：是否每副本单独存 `sha256`/`verified_at`；校验失败时是否自动尝试下一副本。
+4. **副本校验与回退**：是否每副本单独存 `checksum`/`verified_at`；校验失败时是否自动尝试下一副本。
 5. **副本迁移原子性**：先加新 location、校验通过、再删旧 location；`priority`/`state` 如何配合。
 6. **`shard pack` 输出接口（已定）**：`shard pack --dataset-db --dataset-seq` 读 `t_shard`/`t_segment`，只输出 `shards.tsv` + `replicas.tsv`，不写库；`dataset import-shard` 入库。剩余问题是 TSV 字段版本化。
 7. **mount/unpack 数据未就位**：FUSE `open` 的错误码、staging 后缓存刷新。

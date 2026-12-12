@@ -3,11 +3,12 @@
 > 状态：初稿；5GB/25GB 基线已填，硬件包络见 [benchmark.md](benchmark.md#23-硬件-io-包络2026-12-06)。
 > 范围：第一轮 8+4；每个源文件 25/50/100/200 GB；每档 8 个源文件。5 GB 档只用于代码改动后的功能/趋势预检，不纳入正式基线。后续只做最小追加：25 GB 档的 4+2、8+2，以及必要时 NVMe/并发扩展。400 GB、8+6、m>6 暂不执行。
 > 目标：为 `stripe ec`、`stripe validate`、`stripe recover` 的流式实现建立可重复基线；确定生成、校验、恢复的 CPU 并发、峰值内存和 I/O；为代码优化、机械盘 RAID/NVMe、不同内存/核数、单节点多实例和 k+m 选型提供依据；最终提高 EC 相关操作吞吐。
-> 数据面分块 I/O、SHA 生命周期、设备自适应和 `shardio` 设计见 [local-io.md](local-io.md)；validate/recover/pack/unpack/copy 的后续实验见 [benchmark.md](benchmark.md)。
+> **2026-12-12 checksum 变更**：算法已从 SHA-256 改为 BLAKE3-256；文中标注 SHA-256 的实测数字保留为历史基线。
+> 数据面分块 I/O、checksum 生命周期、设备自适应和 `shardio` 设计见 [local-io.md](local-io.md)；validate/recover/pack/unpack/copy 的后续实验见 [benchmark.md](benchmark.md)。
 >
 > **2026-12 命令名迁移**：目标设计使用 `arcset import-data-shard`（原 `import-data`）、`arcset import-parity`（原 `import-ec`）和 `arcset import-recovered`（原 `import-shard --metadata-dir`）。本文历史命令输出保留旧名，便于复现旧数据。
 >
-> **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA SHA，不读 EC、不做 RS；EC 校验移到恢复流水线（`shard verify --checksum`）。本文中旧的 RS validate 数据保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
+> **2026-12-06 validate 设计变更**：`stripe validate` 收敛为 stripe 级 DATA checksum，不读 EC、不做 RS；EC 校验移到恢复流水线（`shard verify --checksum`）。本文中旧的 RS validate 数据保留作历史；目标设计见 [../design/validate.md](../design/validate.md)。
 >
 > **2026-12-07 命令迁移**：目标命令为 `stripe ec` / `stripe validate` / `stripe recover`；本文历史基准中的 `arcset validate` / `arcset recover` / `shard ec` / `shard pad` / `shard recover` 保留原名，仅作历史记录。
 
@@ -17,7 +18,7 @@
 
 - 测量 shard EC 三个核心操作的吞吐、CPU、峰值内存和 I/O：
   - 生成：`stripe ec`，一次一个 stripe
-  - 校验：目标为单 stripe DATA SHA（`stripe validate --group/--stripe-seq`）；EC 在恢复时用 `shard verify --checksum`
+  - 校验：目标为单 stripe DATA checksum（`stripe validate --group/--stripe-seq`）；EC 在恢复时用 `shard verify --checksum`
   - 恢复：`stripe recover`，丢失一个 DATA shard
 - 判断每个操作适合单核还是多核，以及单个 EC 操作内部是否值得启用多线程。
 - 判断瓶颈在 RS 编码、内存分配/GC、机械盘 RAID 缓存/寻道、还是 NVMe 带宽。
@@ -35,7 +36,7 @@
 - 不做全量 chunk size、CPU core、实例数、磁盘类型的笛卡尔积。
 - 第一轮不做 NVMe；只在机械盘 RAID 基线完成后，按需在 25 GB 档做介质对比。
 - 不做多节点、网络、FUSE 和 WebUI 性能测试。
-- 第一轮只做 P0 最小实现：流式 bin pack、EC/recover 写时 SHA、preload、元数据面去 SHA；不做设备自适应、io_uring、多实例调度等后续优化。
+- 第一轮只做 P0 最小实现：流式 bin pack、EC/recover 写时 checksum、preload、元数据面去 checksum；不做设备自适应、io_uring、多实例调度等后续优化。
 
 ### 1.3 测试设计原则
 
@@ -156,7 +157,7 @@ k = 8，m = 4
 ### 2.4 测量对象
 
 - 生成：按 stripe 循环 `stripe ec`，每次编码一个 stripe。
-- 校验：目标为单 stripe DATA SHA（`stripe validate --group/--stripe-seq`）；不读 EC、不做 RS。EC SHA 在恢复流水线中用 `shard verify --checksum` 单独统计。`validate-plan` 和 `import-validation` 的元数据耗时单独记录，不混入。
+- 校验：目标为单 stripe DATA checksum（`stripe validate --group/--stripe-seq`）；不读 EC、不做 RS。EC checksum 在恢复流水线中用 `shard verify --checksum` 单独统计。`validate-plan` 和 `import-validation` 的元数据耗时单独记录，不混入。
 - 恢复：删除一个 DATA shard，执行一次 `stripe recover`，再导入并校验。
 
 ## 3. 测试环境与限制
@@ -172,7 +173,7 @@ k = 8，m = 4
 - 后续 NVMe 节点尚未实测；NVMe 的队列深度、延迟和带宽与机械盘 RAID 不同，不能直接套用本轮参数。
 - Docker 可用；独立 PostgreSQL 容器可用。
 - dcu 已有 `packfs/webui:local`（内含 `packfs` CLI）和 `packfs/database:local`；脚本默认使用这两个镜像，可用 `PACKFS_CLI_IMAGE` 覆盖。
-- 有 `openssl`、`dd`、`cat`、`sha256sum`；无 `fio`、`iostat`、`pidstat`。
+- 有 `openssl`、`dd`、`cat`、`b3sum`；无 `fio`、`iostat`、`pidstat`。
 
 ### 3.2 已知限制
 
@@ -193,7 +194,7 @@ k = 8，m = 4
 - 每个档位 8 个文件，每个文件 S GB。
 - 内容必须非零，且不能是所有文件重复同一份数据。
 - 内容应接近不可压缩的高熵数据，避免压缩路径影响。
-- 每个文件记录 SHA-256，供恢复校验。
+- 每个文件记录 BLAKE3 checksum，供恢复校验。
 - 数据生成时间不计入 EC 操作时间。
 - 生成完成后执行 `sync`，再 drop caches 后开始计时。
 
@@ -217,7 +218,7 @@ examples/ec-bench/gen-data.sh 25  /home/kaichao/packfs-ec-test/source/S25g
 examples/ec-bench/gen-data.sh 100 /home/kaichao/packfs-ec-test/source/S100g
 ```
 
-`manifest.tsv` 记录 `partition`、`stripe_seq`、`pos`、`dataset_key`、`type`、`path`、`bytes`、`sha256`；恢复测试以其中的 SHA-256 为准。
+`manifest.tsv` 记录 `partition`、`stripe_seq`、`pos`、`dataset_key`、`type`、`path`、`bytes`、`checksum`；恢复测试以其中的 BLAKE3 checksum 为准。
 
 ### 4.3 目录布局
 
@@ -249,7 +250,7 @@ dcu 写入包络约 400–520 MB/s，磁盘侧约 1.7–2.2 小时（3TB）；�
 
 ### 4.5 正确性用例
 
-性能测试以高熵数据为主。每个文件使用独立 key/IV，内容不重复；恢复后必须与 manifest 中的 SHA-256 一致。如需验证压缩路径，再单独生成可压缩数据；本阶段不测压缩。
+性能测试以高熵数据为主。每个文件使用独立 key/IV，内容不重复；恢复后必须与 manifest 中的 BLAKE3 checksum 一致。如需验证压缩路径，再单独生成可压缩数据；本阶段不测压缩。
 
 ## 5. 测试矩阵
 
@@ -260,7 +261,7 @@ dcu 写入包络约 400–520 MB/s，磁盘侧约 1.7–2.2 小时（3TB）；�
 | 操作 | 命令 | 输入/输出 |
 |------|------|-----------|
 | 生成 | `stripe ec` | 读 8 个 DATA shard，写 4 个 EC 文件 |
-| 校验 | `stripe validate --group=0 --stripe-seq=N` | 读 8 DATA；只做 SHA，不做 RS；不读 EC |
+| 校验 | `stripe validate --group=0 --stripe-seq=N` | 读 8 DATA；只做 checksum，不做 RS；不读 EC |
 | 恢复 | `stripe recover` | 丢失 1 个 DATA，读 8 个 survivor（7 DATA + 1 EC），写 1 个 DATA |
 
 每个操作测两种 Go 并发设置：
@@ -292,7 +293,7 @@ dcu 写入包络约 400–520 MB/s，磁盘侧约 1.7–2.2 小时（3TB）；�
 
 第一轮：
 
-0. 5 GB 预检：stream/legacy 各跑一次，确认输出、恢复 SHA 和基本趋势；不作为正式基线。
+0. 5 GB 预检：stream/legacy 各跑一次，确认输出、恢复 checksum 和基本趋势；不作为正式基线。
 1. 25 GB：生成、校验、恢复，各 1 核/默认。
 2. 100 GB：生成、校验、恢复，各 1 核/默认。
 3. 50 GB：生成、校验、恢复，各 1 核/默认。
@@ -328,9 +329,9 @@ P0 实现完成后，同一二进制提供两套路径：
 - 同一档位、同一源数据、同一冷缓存条件下，先跑 `legacy`，再跑 `stream`。
 - `shard pack`、`stripe ec`、`stripe recover` 分别对比，不混在一个结果里。
 - 25/50/100 GB 使用 `shard preload` 准备 DATA shard，避免 `shard pack` 的整 segment 内存影响 EC 对比；200 GB 必须用 `shard pack`。
-- `legacy` 的 `stripe ec` 不计算 EC SHA，`stream` 写时计算；生成时间差异包含 SHA 成本，不能当作纯 I/O 差异。
-- `legacy` 的 `dataset create` / `mark-built` 保留源文件 SHA 和全量重读；`stream` 不计算。这两步单独记录，不混入 EC 生成/校验/恢复计时。
-- 只比较 wall time、CPU、峰值 RSS、逻辑/物理 I/O 和输出 SHA；至少确认输出字节或恢复 SHA 一致。
+- `legacy` 的 `stripe ec` 不计算 EC checksum，`stream` 写时计算；生成时间差异包含 checksum 成本，不能当作纯 I/O 差异。
+- `legacy` 的 `dataset create` / `mark-built` 保留源文件 checksum 和全量重读；`stream` 不计算。这两步单独记录，不混入 EC 生成/校验/恢复计时。
+- 只比较 wall time、CPU、峰值 RSS、逻辑/物理 I/O 和输出 checksum；至少确认输出字节或恢复 checksum 一致。
 - 第一轮先跑 25 GB 对比；只有差异明显或结果异常，才扩展到 50/100/200 GB。
 
 ## 6. 测试步骤与命令
@@ -373,7 +374,7 @@ examples/ec-bench/gen-data.sh "$S" "$SRC" \
   | tee "$CASE/logs/generate-data.log"
 ```
 
-脚本生成 8 个文件，路径符合 arcset DATA shard 命名；SHA-256 和实际大小写入 `$SRC/manifest.tsv`。
+脚本生成 8 个文件，路径符合 arcset DATA shard 命名；BLAKE3 checksum 和实际大小写入 `$SRC/manifest.tsv`。
 
 ### 6.3 dataset 计划、pack、import、mark-built
 
@@ -469,7 +470,7 @@ packfs arcset import-ec --id="$ARCSET_ID" --metadata-dir="$META/ec-default"
 
 ### 6.6 校验：1 核与默认并发（旧 RS 实现，历史）
 
-> 以下命令是旧 RS validate，仅作历史记录。目标改为 stripe 级 DATA SHA：`stripe validate --arcset-id=... --group=0 --stripe-seq=N`；EC SHA 在恢复流水线中用 `shard verify --checksum` 单独统计。
+> 以下命令是旧 RS validate，仅作历史记录。目标改为 stripe 级 DATA checksum：`stripe validate --arcset-id=... --group=0 --stripe-seq=N`；EC checksum 在恢复流水线中用 `shard verify --checksum` 单独统计。
 
 ```sh
 cold_start validate-1core
@@ -519,7 +520,7 @@ packfs arcset import-shard --id="$ARCSET_ID" --metadata-dir="$META/recover-defau
 packfs arcset validate --id="$ARCSET_ID" --stage=all
 ```
 
-恢复前必须确认 `shard path` 返回的路径可用；恢复后用 manifest 校验对应源文件的 SHA-256。
+恢复前必须确认 `shard path` 返回的路径可用；恢复后用 manifest 校验对应源文件的 BLAKE3 checksum。
 
 注意：`shard recover` 默认把重建文件写到 arcset root 下的 logical_path，再由 `arcset import-shard` 登记为新副本；它不回写 dataset shard 目录。测试直接使用这个恢复副本进行校验即可。
 
@@ -536,7 +537,7 @@ packfs arcset validate --id="$ARCSET_ID" --stage=all
 - 物理读/写字节：`/proc/<pid>/io` 的 `read_bytes`、`write_bytes`。
 - 设备读写字节：`/proc/diskstats` 的 sector 计数。
 - I/O 带宽：字节数 / wall time。
-- 输出文件数、大小、`sha256sum`。
+- 输出文件数、大小、`b3sum`。
 - 退出码、错误日志。
 
 ### 7.2 采集方式
@@ -581,7 +582,7 @@ rchar_gb,wchar_gb,read_bytes_gb,write_bytes_gb,read_mbps,write_mbps,status,notes
 
 ### 8.0 5GB 预检（2026-12-05，dcu）
 
-8 × 5GB，总输入 39.603GB；8+4；机械盘 RAID；`shard preload` 准备 DATA。12 项全部 `ok`，最终 `arcset validate --stage=all` 为 `ok`；两种模式的恢复 SHA 均为 `27c3dacccd4a86e827485bc3ba7503a8d2a17d5c047111887af772e2c71a3029`，与 manifest 一致。
+8 × 5GB，总输入 39.603GB；8+4；机械盘 RAID；`shard preload` 准备 DATA。12 项全部 `ok`，最终 `arcset validate --stage=all` 为 `ok`；两种模式的恢复 checksum 均为 `27c3dacccd4a86e827485bc3ba7503a8d2a17d5c047111887af772e2c71a3029`，与 manifest 一致。
 
 | 模式 | 操作 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读(MB/s) | 写(MB/s) |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -602,8 +603,8 @@ rchar_gb,wchar_gb,read_bytes_gb,write_bytes_gb,read_mbps,write_mbps,status,notes
 
 - stream EC 生成在 1 核/默认下分别慢 **1.95x/2.10x**，峰值 RSS 约为 legacy 的 **50%/54%**。
 - validate 走旧路径，两种模式基本一致；recover 慢约 **4%/7%**，但 stream 少读约 5GB。
-- stream 默认并发相对 1 核只快约 4%，说明 EC 输出 SHA 仍是串行瓶颈；默认 24 核没有带来线性收益。
-- dcu 的 Xeon E5-2620 v2 不支持 SHA-NI/AVX2；按生成差值折算，写时 SHA-256 约 70MB/s，是当前主要瓶颈。
+- stream 默认并发相对 1 核只快约 4%，说明旧 SHA-256 的 EC 输出 checksum 仍是串行瓶颈（历史）；默认 24 核没有带来线性收益。
+- dcu 的 Xeon E5-2620 v2 不支持 SHA-NI/AVX2；按生成差值折算，旧 SHA-256 写时约 70MB/s，是当时的主要瓶颈（历史）。
 - 因此 5GB 可作为后续改动的快速回归；正式参数结论仍以 25GB 为准。
 - P1 并行 hash 的目标、P1a/P1b 方案和验收标准见 [local-io.md 5.4](local-io.md#54-哈希并行)。
 
@@ -625,15 +626,15 @@ rchar_gb,wchar_gb,read_bytes_gb,write_bytes_gb,read_mbps,write_mbps,status,notes
 P1a 结论：
 
 - 默认 gen 从旧 stream 的 541.7s 降到 **299.2s**，降低 **44.8%**；相对 legacy 257.5s 只慢 **16.2%**。
-- 1 核 gen 为 526.6s，与旧 stream 的 563.2s 基本持平；P1a 不改变 1 核的串行 SHA 限制。
+- 1 核 gen 为 526.6s，与旧 stream 的 563.2s 基本持平；P1a 不改变 1 核的串行 checksum 限制。
 - 默认 gen CPU 从旧 stream 的 82.5% 升到 **161.3%**，说明 4 个 EC 输出 hash 已经实际并行。
 - 峰值 RSS 130.7MiB，低于 legacy 242.9MiB。
-- validate/recover 与旧 stream 基本一致；恢复 SHA 仍与 manifest 一致。
+- validate/recover 与旧 stream 基本一致；恢复 checksum 仍与 manifest 一致。
 - P1a 已达到 300–340s 的目标，**P1b 暂不触发**。
 
 ### 8.0.2 P1a 25GB 实测（2026-12-05，dcu）
 
-与 5GB 相同的 8+4、机械盘 RAID、preload 准备；25GB 档完整跑完，6 项全部 `ok`，最终 validate `ok`，恢复 SHA `3cfceba61754a3eda9f713c1abf400de8beca5009cc5ef789549f72c7053e35a` 与 manifest 一致。
+与 5GB 相同的 8+4、机械盘 RAID、preload 准备；25GB 档完整跑完，6 项全部 `ok`，最终 validate `ok`，恢复 checksum `3cfceba61754a3eda9f713c1abf400de8beca5009cc5ef789549f72c7053e35a` 与 manifest 一致。
 
 | 模式 | 操作 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读(MB/s) | 写(MB/s) |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -650,7 +651,7 @@ P1a 结论：
 - 5GB P1a 默认 gen 299.2s，按 5 倍折算约 1496s；25GB 实际 1485.3s，线性扩展良好。
 - 1 核 gen 2623.0s，比旧 stream 2826.3s 略低，属于同一串行路径的波动。
 - 默认 CPU 166.4%，说明多输出 hash 并行；RSS 132.8MiB，低于 legacy。
-- validate 旧 RS 实现仍包含 DATA 重复读，2270.0s；该结果只作历史。2026-12-06 起 validate 改为逐 shard SHA，不做 RS，见 [../design/validate.md](../design/validate.md)。
+- validate 旧 RS 实现仍包含 DATA 重复读，2270.0s；该结果只作历史。2026-12-06 起 validate 改为逐 shard checksum，不做 RS，见 [../design/validate.md](../design/validate.md)。
 - recover 1561.8/1522.8s，默认并发相对 1 核提升有限，符合单输出 I/O bound 判断。该表是旧的全 survivor 路径；后续最小 survivor + 并行 reader 已降到 1039.6s（8MiB）/1013.2s（64MiB），见 [benchmark.md](benchmark.md)。
 - P1a 25GB 达标，**P1b 暂不触发**。
 
@@ -682,7 +683,7 @@ P1a 结论：
 
 ### 8.3 恢复一个 DATA shard
 
-| S/文件 | 总输入 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读带宽(MB/s) | 写带宽(MB/s) | SHA-256 |
+| S/文件 | 总输入 | GOMAXPROCS | wall(s) | CPU% | 峰值 RSS(MiB) | 读带宽(MB/s) | 写带宽(MB/s) | checksum |
 |---:|---:|---:|---:|---:|---:|---:|---:|---|
 | 25 GB | 200 GB | 1 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
 | 25 GB | 200 GB | 24 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
@@ -833,7 +834,7 @@ PostgreSQL 数据在 Docker volume `packfs-ec-pgdata`，不使用本地 `pg/` �
 - CLI/WebUI 镜像：`packfs/webui:local`（内含 `packfs` CLI）或 `packfs/cli:latest`；可用 `PACKFS_CLI_IMAGE` 覆盖。
 - PostgreSQL：`packfs/database:local`，容器 `packfs-ec-pg`，端口 55432；每档使用独立数据库 `packfs_ec_s<size>`。
 - 脚本：`examples/ec-bench/setup.sh`、`run-case.sh`、`run-all.sh`。
-- 数据生成：宿主机 `openssl`、`sha256sum`。
+- 数据生成：宿主机 `openssl`、`b3sum`。
 - 监控：`/proc`、`/proc/diskstats`、`sudo drop_caches`。
 
 ### 12.3 原始记录
@@ -860,7 +861,7 @@ shard-path.json / .err
 validate-final.json / .err
 ```
 
-`results.csv` 在 case 根目录，包含 wall time、CPU、RSS、逻辑/物理 I/O、磁盘统计、状态和恢复 SHA。
+`results.csv` 在 case 根目录，包含 wall time、CPU、RSS、逻辑/物理 I/O、磁盘统计、状态和恢复 checksum。
 
 ### 12.4 清理
 

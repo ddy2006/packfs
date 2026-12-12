@@ -10,19 +10,19 @@
 - 一个 stripe 是 `k+m` 个位置；DATA 校验只读其中 `k` 个 DATA 位置。PAD 位置只查存在性和 `size=0`。
 - 命令参数：`--arcset-id`、`--group`（缺省 0）、`--stripe-seq`（必填）。
 - 校验失败返回失败的 shard 数量和位置；整个 arcset 的校验由外部流水线按 stripe 循环调用。
-- EC shard 不在 `stripe validate` 中预校验；恢复时按需从 offline 介质取回，用 `shard verify --checksum --group/--stripe-seq` 校验 EC SHA，集齐 k 个有效 survivor 后启动恢复。
+- EC shard 不在 `stripe validate` 中预校验；恢复时按需从 offline 介质取回，用 `shard verify --checksum --group/--stripe-seq` 校验 EC checksum，集齐 k 个有效 survivor 后启动恢复。
 - `completed` 由 `arcset complete` 的元数据完整性检查显式设置；stripe validate 不更新全局状态。
 - RS 只用于 `stripe ec` 编码和 `stripe recover` 重建；validate 不做 RS，也没有 `--deep`。
 
 ## 2. 不变量
 
-1. `packed` 的 DATA 和 EC shard 必须有 SHA-256；PAD 是 0 字节定义文件，没有 SHA。
+1. `packed` 的 DATA 和 EC shard 必须有 BLAKE3 checksum；PAD 是 0 字节定义文件，没有 checksum。
 2. DATA shard 生成后不再修改；dataset mark-built 后冻结。
-3. EC 与 DATA 同批生成；目标槽位替换 PAD 触发 stripe 重算时，旧 EC 行删除并置 `ec_state=stale`；新 EC 导入后置 `ec_state=ready` 并更新 SHA。
-4. validate 的期望 SHA 来自当前元数据，不从文件内容重新生成。
-5. 恢复输出在发布前与期望 SHA 比较；不一致不得写入最终路径。
+3. EC 与 DATA 同批生成；目标槽位替换 PAD 触发 stripe 重算时，旧 EC 行删除并置 `ec_state=stale`；新 EC 导入后置 `ec_state=ready` 并更新 checksum。
+4. validate 的期望 checksum 来自当前元数据，不从文件内容重新生成。
+5. 恢复输出在发布前与期望 checksum 比较；不一致不得写入最终路径。
 
-在这些不变量下，DATA SHA 有效即表示 DATA 是生成时的字节；EC 是否可用由恢复时的 `shard verify` 判断。
+在这些不变量下，DATA checksum 有效即表示 DATA 是生成时的字节；EC 是否可用由恢复时的 `shard verify` 判断。
 
 ## 3. `stripe validate`
 
@@ -34,7 +34,7 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 - `--stripe-seq`：条带序号，必填。
 - 没有 `--stage`，没有 `--ec-chunk-size`，没有“整个 arcset”模式。
 - 只读该 stripe 的 DATA 位置：
-  - 真实 DATA：存在、大小、SHA-256；
+  - 真实 DATA：存在、大小、BLAKE3 checksum；
   - PAD：存在、`size=0`。
 - 不读 EC；不校验 EC 与 DATA 的关系。
 - 不更新 arcset 的全局 `status` / `health`；`parity_degraded` 是查询时由 stripe 派生的展示字段。只返回本 stripe 结果。
@@ -52,7 +52,7 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
   "data_shards": 8,
   "failed": 1,
   "failures": [
-    {"pos": 2, "logical_path": "00/003D-...", "status": "sha_mismatch"}
+    {"pos": 2, "logical_path": "00/003D-...", "status": "checksum_mismatch"}
   ]
 }
 ```
@@ -63,9 +63,9 @@ packfs stripe validate --arcset-id=ID [--group=0] --stripe-seq=N
 
 1. 统计该 stripe 的有效 DATA shard；无效 DATA 不作为 survivor。
 2. 如果有效 DATA 已 ≥ k，直接恢复缺失 DATA。
-3. 如果有效 DATA < k，按需从 offline 介质取回 EC shard；每次取回后调用 `shard verify --checksum --group/--stripe-seq` 校验 EC SHA。
-4. 丢弃 SHA 失败或不可读的 EC；继续取回，直到有效 survivor（有效 DATA + 有效 EC）≥ k。
-5. 调用 `stripe recover` 按 stripe 重建缺失 DATA；输出 SHA 与期望值比较，失败不发布。
+3. 如果有效 DATA < k，按需从 offline 介质取回 EC shard；每次取回后调用 `shard verify --checksum --group/--stripe-seq` 校验 EC checksum。
+4. 丢弃 checksum 失败或不可读的 EC；继续取回，直到有效 survivor（有效 DATA + 有效 EC）≥ k。
+5. 调用 `stripe recover` 按 stripe 重建缺失 DATA；输出 checksum 与期望值比较，失败不发布。
 6. 如果所有可获取 EC 都无效，有效 survivor < k，恢复失败。
 
 这样 EC 的校验成本只在真正需要恢复时发生；正常 DATA 完整时完全不读 EC。
@@ -80,8 +80,8 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 ```
 
 - 以该 stripe 的 k+m 个位置为基本单元；`--group` 缺省 0，`--stripe-seq` 必填。
-- 对 DATA/EC 校验大小和 SHA-256，对 PAD 校验 `size=0`；无效 DATA 不作为 survivor。
-- 选出 k 个有效 survivor，一次重建该 stripe 所有坏 DATA；输出 SHA 与元数据不一致时不发布。
+- 对 DATA/EC 校验大小和 BLAKE3 checksum，对 PAD 校验 `size=0`；无效 DATA 不作为 survivor。
+- 选出 k 个有效 survivor，一次重建该 stripe 所有坏 DATA；输出 checksum 与元数据不一致时不发布。
 - 只重建 DATA。EC 修复用 `stripe ec --group/--stripe-seq` 重新生成，再 `arcset import-parity`。
 - 不写 PG；输出 `shards.tsv` + `replicas.tsv`，由 `arcset import-recovered --metadata-dir` 导入。
 - 不更新全局 `status`/`health`。
@@ -94,10 +94,10 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 
 - `--dataset-db`：校验 dataset 的 DATA shard。
 - `--arcset-id`：校验 arcset 的 DATA/EC/PAD shard；支持 `--group` / `--stripe-seq` / `--pos` 过滤。
-- 默认只检查副本可用性和大小；`--checksum` 计算 SHA-256。
-- DATA/EC 比较 SHA；PAD 只检查 `size=0`。
+- 默认只检查副本可用性和大小；`--checksum` 计算 BLAKE3 checksum。
+- DATA/EC 比较 checksum；PAD 只检查 `size=0`。
 - 只接受 `state=online` 的 replica；`offline`、`kind=offline` 返回 `NEED_STAGE`；`staging` 建议跳过，等 promote 后再校验。
-- 按 `priority` 顺序尝试 replica；第一个 SHA 失败时继续尝试下一个 online replica，只要有一个通过，shard 有效；失败 replica 单独报告。
+- 按 `priority` 顺序尝试 replica；第一个 checksum 失败时继续尝试下一个 online replica，只要有一个通过，shard 有效；失败 replica 单独报告。
 - 不写 dataset/PG health；只输出结果。
 
 `dataset validate` 不是新命令，而是流水线功能：
@@ -107,11 +107,11 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 3. 汇总每个 shard/replica 的结果；
 4. 不修改 dataset 状态（dataset 已冻结）。
 
-`dataset list-shards` 只列元数据，不读文件、不算 SHA，不能替代校验。
+`dataset list-shards` 只列元数据，不读文件、不算 checksum，不能替代校验。
 
 ## 6. PAD、offline 和副本
 
-- PAD 是 0 字节定义文件，没有 SHA；validate 只查存在性和大小。
+- PAD 是 0 字节定义文件，没有 checksum；validate 只查存在性和大小。
 - `offline` / `kind=offline` 不可读，不能作为有效 survivor；报告 `NEED_STAGE`。
 - `staging` 副本可能未完成，不作为可校验副本；等 promote 到 `online`。
 - 多副本按 `priority` 选择；`t_shard_replica.priority` 已存在，不需要新增排序字段。
@@ -123,11 +123,11 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 
 - DATA 全有效只表示本 stripe 的 DATA 有效；EC 状态由查询时派生的 `parity_degraded` 和恢复时的 `shard verify` 表达。
 - 单 stripe `validate` 不更新 `status` / `health`；全量汇总由外部流水线完成。
-- `completed` 表示**布局完整、可导出**，由 `arcset complete --id` 显式设置，不表示全量 SHA/EC 校验通过。
+- `completed` 表示**布局完整、可导出**，由 `arcset complete --id` 显式设置，不表示全量 checksum/EC 校验通过。
 - `arcset complete` 只读 PG 元数据，不读 shard 文件：
   - 至少一个 stripe；每个 dataset 的 DATA 行数与 relation 的 `shard_count` 一致；
-  - DATA 行有 SHA、stripe 归属和 pos；
-  - `m>0` 时每个 stripe 的 k+m 位置齐全，DATA/EC SHA 非空，PAD `file_size=0`；
+  - DATA 行有 checksum、stripe 归属和 pos；
+  - `m>0` 时每个 stripe 的 k+m 位置齐全，DATA/EC checksum 非空，PAD `file_size=0`；
   - `m=0` 时只检查现有 DATA 行，不要求最后 stripe 填满。
 - `complete` 不修改 `health`；`parity_degraded` 由 stripe 查询时派生，不落库。`health` 由全量校验/恢复编排维护。
 - `arcset export` 只要求 `status=completed`；manifest 带出 `health`/`parity_degraded`，export 是快照，不是验收。
@@ -156,7 +156,7 @@ stripe validate 每个 stripe：读 D=800GB，不读 E
 
 - 数据面使用 `stripe pad/ec/validate/recover`，控制面使用 `arcset import-parity/import-recovered`。
 - `shard verify` 支持 DATA/EC/PAD、大小、PAD `size=0`、多副本 priority 回退和逐 replica 结果。
-- `fsck --ec` 使用 EC SHA + PAD 大小，不调用 `VerifyStripeStreaming`。
+- `fsck --ec` 使用 EC checksum + PAD 大小，不调用 `VerifyStripeStreaming`。
 - WebUI 的 `stripe.validate` 步骤和 REST 端点按 stripe 执行。
 - `arcset complete` 按 `t_stripe` / `v_stripe` 检查 full、EC 行数和 `ec_state=ready`。
 - `arcset export` 只要求 `status=completed`。

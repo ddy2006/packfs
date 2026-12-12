@@ -69,7 +69,7 @@ func packCmd() *cobra.Command {
 			shardRec := shardmeta.ShardRecord{
 				DatasetUID: res.DatasetUID, DatasetKey: res.DatasetKey,
 				DatasetSeq: res.Seq, Type: "DATA", LogicalPath: res.LogicalPath,
-				FileSize: res.FileSize, SHA256: res.SHA256, Segments: res.Segments,
+				FileSize: res.FileSize, Checksum: res.Checksum, Segments: res.Segments,
 			}
 			if err := shardmeta.WriteDataset(metadataOut, shardRec, res.Replicas); err != nil {
 				return err
@@ -81,7 +81,7 @@ func packCmd() *cobra.Command {
 				"logical_path": res.LogicalPath,
 				"output_path":  res.OutputPath,
 				"file_size":    res.FileSize,
-				"sha256":       res.SHA256,
+				"checksum":     res.Checksum,
 				"metadata_out": metadataOut,
 			})
 		},

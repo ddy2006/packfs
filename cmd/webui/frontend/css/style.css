@@ -282,7 +282,7 @@ code, .mono, .num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 
 .wrap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .nowrap { white-space: nowrap; }
 .text-right { text-align: right; }
-.sha { color: var(--text-3); font-size: 11px; }
+.checksum { color: var(--text-3); font-size: 11px; }
 
 @media (max-width: 1100px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

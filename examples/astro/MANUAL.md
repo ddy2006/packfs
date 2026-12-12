@@ -11,7 +11,7 @@
 | EC shard | 40 |
 | PAD shard | 4 |
 
-需要 CGO（SQLite）和 Docker（只用于 PostgreSQL）。
+需要 CGO（SQLite）、Docker（只用于 PostgreSQL）和 `b3sum`（checksum 校验；Docker 镜像内已安装）。
 
 本示例使用 README 生成的两份共享 plan，并在两次 `dataset create` 时分别通过 `--plan-file` 应用；平台默认命名逻辑不变。
 
@@ -126,7 +126,7 @@ done
 # 48
 ```
 
-mark-built 并抽查 SHA-256：
+mark-built 并抽查 BLAKE3 checksum：
 
 ```sh
 "$PACKFS" dataset mark-built --dataset-db="$D1_DB"
@@ -135,11 +135,11 @@ read -r DB_SUM SHARD_PATH <<<"$(
   "$PACKFS" shard path --dataset-db="$D1_DB" --dataset-seq=0 --tsv |
     awk -F'\t' 'NR==2 {print $4, $12}'
 )"
-echo "db_sha256=$DB_SUM"
-sha256sum "$SHARD_PATH"
+echo "db_checksum=$DB_SUM"
+b3sum "$SHARD_PATH"
 ```
 
-两个 SHA-256 应相同。`mark-built` 后 dataset SQLite 变为只读。
+两个 BLAKE3 checksum 应相同。`mark-built` 后 dataset SQLite 变为只读。
 
 解包整个 dataset：
 
@@ -467,7 +467,7 @@ rm -rf "$OUT"
 | dataset create × 2 | 各 1920 个文件，`shard_count=48` |
 | pack + import × 2 | 各 48 个 `packed` shard |
 | mark-built × 2 | `status=built`，SQLite 只读 |
-| shard path | `available=true`，SHA-256 与文件一致 |
+| shard path | `available=true`，BLAKE3 checksum 与文件一致 |
 | shard unpack | 各 1920 个文件；单 shard 为 40 个 |
 | dataset 1 append/import | 48 个 DATA，10 个 stripe |
 | dataset 1 PAD/EC | `DATA=48 EC=20 PAD=2`，`stripe_seq=9` 为 3 DATA + 2 PAD |

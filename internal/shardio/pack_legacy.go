@@ -1,11 +1,12 @@
 package shardio
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/ddy2006/packfs/internal/checksum"
 )
 
 // packBinLegacy is the previous whole-segment bin implementation. It is kept
@@ -25,7 +26,7 @@ func packBinLegacy(cfg PackConfig, segs []Segment, outputPath string) (*PackResu
 
 	var segInfos []SegmentInfo
 	var totalSize int64
-	shardHash := sha256.New()
+	shardHash := checksum.New()
 
 	var shardCompressor io.WriteCloser
 	if isShardCompress {
@@ -91,7 +92,8 @@ func packBinLegacy(cfg PackConfig, segs []Segment, outputPath string) (*PackResu
 		if _, err := out.Seek(0, io.SeekStart); err != nil {
 			return nil, fmt.Errorf("seek shard file for hash: %w", err)
 		}
-		if _, err := io.Copy(shardHash, out); err != nil {
+		buf := make([]byte, DefaultChunkSize)
+		if _, err := io.CopyBuffer(shardHash, out, buf); err != nil {
 			return nil, fmt.Errorf("hash compressed shard: %w", err)
 		}
 		stat, _ := out.Stat()

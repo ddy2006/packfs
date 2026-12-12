@@ -49,7 +49,7 @@ t_shard 1─N t_shard_replica
 
 DATA shard 同时存在于两层元数据：
 
-- dataset SQLite：构建计划、packed 状态、SHA、segment 布局；
+- dataset SQLite：构建计划、packed 状态、checksum、segment 布局；
 - PG：placement、partition、stripe/pos、全局副本。
 
 EC/PAD 只存在于 PG（以及文件系统）。
@@ -141,7 +141,7 @@ planned ──[dataset import-shard]──> packed
 | 状态 | 含义 |
 |------|------|
 | `planned` | 只有分组计划和 segment，没有物理文件 |
-| `packed` | 物理文件已生成，`file_size` / `sha256` 已记录 |
+| `packed` | 物理文件已生成，`file_size` / `checksum` 已记录 |
 
 - `t_shard.state` 只允许 `planned` / `packed`；不声明 `packing` / `failed`。打包失败时 shard 仍为 `planned`，重跑 `shard pack` 即可。
 - DATA 已 packed 后不可修改；dataset 冻结后更不可变。
@@ -164,7 +164,7 @@ stored 状态：`t_stripe.ec_state`。
 |----------|------|----------|
 | `none` | m=0，不需要 EC | 创建 stripe 时 |
 | `pending` | 需要 EC，但尚未导入或尚未生成 | `import-data-shard` 新建 stripe |
-| `ready` | EC/PAD 已导入，SHA 完整 | `import-parity` |
+| `ready` | EC/PAD 已导入，checksum 完整 | `import-parity` |
 | `stale` | m>0 且曾有 EC，DATA placement 变化后失效 | `import-data-shard` 替换 PAD；`import-recovered` 改写 DATA |
 
 > `pending` / `ready` 也可以由 `ec_count` 与 `m` 推导；`stale` 无法只靠计数推导，因此保留 `ec_state`。不再增加 `ec_ready` 持久列。
@@ -205,7 +205,7 @@ building ──[complete]──> completed
 | 状态 | 含义 |
 |------|------|
 | `building` | 已创建；可以没有 dataset，也可以有 dataset；布局或 EC 未完成 |
-| `completed` | 布局完整，可导出；不表示全量 SHA/EC 校验通过 |
+| `completed` | 布局完整，可导出；不表示全量 checksum/EC 校验通过 |
 
 - `arcset create` 直接进入 `building`，不再有 `defined`。空 arcset 由 relation 数量派生，不单独设状态。
 - `status` 和 `health` 是 arcset 的持久字段。
@@ -252,10 +252,10 @@ building ──[complete]──> completed
 | 命令 | 对象 | 作用 |
 |------|------|------|
 | `shard pack` | 一个 DATA shard | 按 dataset 计划打包一个 shard |
-| `shard preload` | 一个 DATA shard | 对已有 shard 文件计算 SHA |
+| `shard preload` | 一个 DATA shard | 对已有 shard 文件计算 checksum |
 | `shard unpack` | 一个或一组 DATA shard | 还原原始文件 |
 | `shard copy` | 一组 shard | 在 POSIX 可见 root 之间复制 |
-| `shard verify` | 一组 shard | 逐副本校验大小/SHA；arcset 作用域支持 stripe/pos 过滤 |
+| `shard verify` | 一组 shard | 逐副本校验大小/checksum；arcset 作用域支持 stripe/pos 过滤 |
 | `shard path` | 一组 shard | 逻辑 shard → 物理副本路径 |
 | `stripe list` | arcset 内多个 stripe | 只读列出 stripe 及派生状态 |
 | `stripe show` | 一个 stripe | 只读展示完整位置布局 |
@@ -326,7 +326,7 @@ arcset complete
 
 - `arcset import-data-shard` 只要求 dataset 中 shard 已 packed，不要求 dataset 已 built。
 - 数据面输出 TSV，控制面导入；同一 stripe 的重跑必须幂等。
-- `stripe ec` 读取每个 DATA 一次，写入 m 个 EC；EC SHA 在写时计算。
+- `stripe ec` 读取每个 DATA 一次，写入 m 个 EC；EC checksum 在写时计算。
 - `stripe recover` 先校验 k+m 个位置，选 k 个有效 survivor，再重建全部坏 DATA。
 
 ## 7. PG 表设计
@@ -381,7 +381,7 @@ CREATE TABLE t_shard (
   type TEXT NOT NULL CHECK (type IN ('DATA','EC','PAD')),
   logical_path TEXT NOT NULL,
   file_size BIGINT NOT NULL DEFAULT 0,
-  sha256 TEXT,
+  checksum TEXT,
   metadata JSONB NOT NULL DEFAULT '{}',
   partition INTEGER NOT NULL,
   pos INTEGER NOT NULL CHECK (pos >= 0),
@@ -529,7 +529,7 @@ EXISTS (
 4. DATA 在 `0..k-1`，EC 在 `k..k+m-1`，PAD 在 `0..k-1`。
 5. DATA shard 的 `dataset_ref` 必须属于该 stripe 所在 arcset。
 6. DATA packed 后不可修改；dataset built 后 SQLite 冻结。
-7. DATA/EC shard 必须有 SHA-256；PAD 必须是 0 字节。
+7. DATA/EC shard 必须有 BLAKE3 checksum；PAD 必须是 0 字节。
 8. `ec_state` 只由控制面 `import-data-shard` / `import-recovered` / `import-parity` 更新。
 9. `stripe ec` 一次读取 k 个 DATA，一次生成 m 个 EC；不允许按单个 EC 重复读 DATA。
 10. `stripe recover` 只重建 DATA；EC 修复用 `stripe ec`。

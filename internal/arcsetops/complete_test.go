@@ -194,11 +194,11 @@ func TestCompleteM0RejectsECRows(t *testing.T) {
 	if _, err := builddata.BuildData(ctx, pool, builddata.Options{ArcsetID: id}); err != nil {
 		t.Fatal(err)
 	}
-	sha := "ec-sha"
+	sum := "ec-checksum"
 	if err := arcset.NewPGStore(pool).InsertShard(ctx, &arcset.ShardRow{
 		ArcsetID: id, GroupNo: testIntPtr(0), StripeSeq: testIntPtr(0),
 		Pos: testIntPtr(4), Partition: testIntPtr(4),
-		FilePath: "04/000E.bin", FileSize: 100, Type: "EC", SHA256: &sha,
+		FilePath: "04/000E.bin", FileSize: 100, Type: "EC", Checksum: &sum,
 	}); err != nil {
 		t.Fatal(err)
 	}

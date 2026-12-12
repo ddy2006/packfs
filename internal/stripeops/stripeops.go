@@ -89,7 +89,7 @@ type ShowPosition struct {
 	Type        string `json:"type"`
 	LogicalPath string `json:"logical_path,omitempty"`
 	FileSize    int64  `json:"file_size,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
+	Checksum    string `json:"checksum,omitempty"`
 	Replicas    int    `json:"replicas"`
 	Online      int    `json:"online"`
 	Offline     int    `json:"offline"`
@@ -158,8 +158,8 @@ func Show(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, group, stripe
 		item := ShowPosition{
 			Pos: pos, Type: row.Type, LogicalPath: row.FilePath, FileSize: row.FileSize,
 		}
-		if row.SHA256 != nil {
-			item.SHA256 = *row.SHA256
+		if row.Checksum != nil {
+			item.Checksum = *row.Checksum
 		}
 		for _, r := range replicas[row.ID] {
 			item.Replicas++

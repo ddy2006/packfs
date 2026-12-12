@@ -2,8 +2,8 @@ package ec
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -94,7 +94,7 @@ func runEncodeHashedMatchesLegacy(t *testing.T, k, m int, sizes []int) {
 		if !bytes.Equal(legacy, stream) {
 			t.Fatalf("EC[%d] differs", i)
 		}
-		want, err := SHA256File(streamPaths[i])
+		want, err := ChecksumFile(streamPaths[i])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestReconstructHashedChecksExpectedBeforePublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := map[int]string{
-		2: fmt.Sprintf("%x", sha256.Sum256(data[2])),
+		2: fmt.Sprintf("%x", checksum.Sum256(data[2])),
 	}
 	sums, err := ReconstructStripeStreamingHashed(files, intSizes, k, m, padded, chunk, "data", expected)
 	if err != nil {

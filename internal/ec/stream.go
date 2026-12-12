@@ -1,12 +1,12 @@
 package ec
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 
+	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/klauspost/reedsolomon"
 )
 
@@ -337,18 +337,10 @@ func ReconstructStripeStreaming(files []StreamFile, originalSizes []int64, k, m 
 	return nil
 }
 
-// SHA256File returns the streaming SHA-256 of a file.
-func SHA256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
+// ChecksumFile returns the streaming BLAKE3-256 checksum of a file.
+func ChecksumFile(path string) (string, error) {
+	sum, _, err := shardio.HashFile(path, shardio.DefaultChunkSize)
+	return sum, err
 }
 
 func max64(a, b int64) int64 {

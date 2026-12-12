@@ -9,7 +9,7 @@
 - **打包**：将目录下文件打包成多个 shard。支持 bin（二进制拼接）、tar 和 iso，支持 zstd / xz 压缩（shard 级或 segment 级）。bin 支持大文件跨 shard；tar/iso 不拆分文件。`zstd_seekable` 未实现，入口直接报错。
 - **解包**：从 shard 恢复原始文件，自动处理压缩；支持 bin、tar 和 iso。
 - **挂载**：通过 FUSE 只读挂载 dataset 或 arcset；arcset 挂载跨 PG 与 dataset SQLite 读取。bin/tar 支持挂载，iso 不纳入 FUSE 新功能。
-- **校验**：重算 SHA-256 checksum 与 DB 记录对比；recover 不改变 checksum。
+- **校验**：重算 BLAKE3 checksum 与 DB 记录对比；recover 不改变 checksum。
 - **导出**：`arcset complete` 检查布局完整性后，`arcset export` 生成 `arcset.json`；不复制 dataset SQLite。
 
 ## 2. 领域模型
@@ -32,7 +32,7 @@ dataset SQLite
 | dataset | 每 dataset 一个 SQLite | 不可变文件集合，从磁盘目录递归扫描创建 |
 | arcset | PostgreSQL | 多个 dataset 的聚合容器；只直接引用 stripe |
 | stripe | PostgreSQL | 一条 k+m 条带；拥有该条带的全部 shard |
-| shard（dataset 层） | dataset SQLite | 打包后的 DATA shard，含 SHA-256 checksum |
+| shard（dataset 层） | dataset SQLite | 打包后的 DATA shard，含 BLAKE3 checksum |
 | shard（arcset 层） | PostgreSQL | DATA/EC/PAD 的布局与全局清单；归属 stripe |
 | segment | dataset SQLite | shard 内一个片段，对应源文件的某个字节范围 |
 | file | dataset SQLite | dataset 内的单个文件记录 |
@@ -96,7 +96,7 @@ arcset:          building ──> completed
 |------|------|------|
 | `building` / `built` | dataset SQLite | 计划已生成 / 所有 DATA shard 已 packed |
 | frozen | dataset SQLite | `dataset mark-built` 后只读；append 不冻结 |
-| `planned` / `packed` | dataset shard | 仅有计划 / 已有物理文件和 SHA |
+| `planned` / `packed` | dataset shard | 仅有计划 / 已有物理文件和 checksum |
 | `open` / `full` / `ec_ready` / `stale` | stripe | 派生状态；`ec_state` 为 `none/pending/ready/stale` |
 | `building` / `completed` | arcset | 生命周期状态；`build_phase` 查询时由 stripe 派生，不落库 |
 | `ok` / `degraded` / `failed` | arcset health | 数据健康/恢复状态，与 status 正交 |
@@ -118,7 +118,7 @@ arcset:          building ──> completed
 - `m=0` 表示不启用 EC，只生成 k 个 DATA shard，无 EC/PAD。
 - 100GB 级 shard 必须使用 [ec-streaming.md](ec-streaming.md) 的分块流式编码/恢复/校验，禁止整 shard 读入内存。
 - EC/PAD 命名、条带/分区计算、PAD 替换见 [arcset-lifecycle.md](arcset-lifecycle.md)。
-- 恢复：定位 stripe/position -> 收集存活 shard -> 分块重建 -> 流式校验；重建 SHA-256 必须与原记录一致，不更新 checksum。
+- 恢复：定位 stripe/position -> 收集存活 shard -> 分块重建 -> 流式校验；重建 BLAKE3 必须与原记录一致，不更新 checksum。
 - `m=0` 时任意 DATA shard 丢失都无法恢复。
 - 首版不实现 `arcset rebuild`；修改 EC 参数需新建 arcset 重新构建。
 

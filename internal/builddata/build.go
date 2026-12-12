@@ -348,7 +348,7 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 	row.FilePath = filepath.Join(partitionDir, fileName)
 	row.FileSize = size
 	row.Type = "DATA"
-	row.SHA256 = stringPtr(sh.Checksum)
+	row.Checksum = stringPtr(sh.Checksum)
 	row.Metadata = map[string]any{"data_bytes": size}
 	if err := persistPlacedShard(ctx, im.store, row, shardRoot, sh.FilePath); err != nil {
 		if isUniqueViolation(err) {

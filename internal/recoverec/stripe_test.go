@@ -2,8 +2,8 @@ package recoverec
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"testing"
@@ -124,15 +124,15 @@ func TestRunStripeRecoversCorruptDATA(t *testing.T) {
 	if len(result.Recovered) != 1 || result.Recovered[0].Pos != 0 {
 		t.Fatalf("unexpected recovered shards: %+v", result.Recovered)
 	}
-	if result.Recovered[0].SHA256 != data.SHA256 {
-		t.Fatalf("recovered sha=%s want %s", result.Recovered[0].SHA256, data.SHA256)
+	if result.Recovered[0].Checksum != data.Checksum {
+		t.Fatalf("recovered checksum=%s want %s", result.Recovered[0].Checksum, data.Checksum)
 	}
 	recoveredPath := filepath.Join(arcRoot, result.Recovered[0].LogicalPath)
 	got, err := os.ReadFile(recoveredPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum := fmt.Sprintf("%x", sha256.Sum256(got)); sum != data.SHA256 {
-		t.Fatalf("recovered file sha=%s want %s", sum, data.SHA256)
+	if sum := fmt.Sprintf("%x", checksum.Sum256(got)); sum != data.Checksum {
+		t.Fatalf("recovered file checksum=%s want %s", sum, data.Checksum)
 	}
 }

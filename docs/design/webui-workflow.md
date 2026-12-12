@@ -23,7 +23,7 @@
 - 多节点调度、并行 shard pack、EC 并行、失败自动重试、断点续跑。
 - WebUI 重启后的 job 恢复。
 - 生产级认证、多租户、审计、配额。
-- 真正的 `arcset freeze`；`completed` 只表示布局完整、可导出，不表示全量 SHA/EC 校验通过。
+- 真正的 `arcset freeze`；`completed` 只表示布局完整、可导出，不表示全量 checksum/EC 校验通过。
 - `object` / `offline` 副本的自动 staging；这些仍由下游或 scalebox 处理。
 
 ## 2. 架构
@@ -225,7 +225,7 @@ HTTP 状态：
 | `dataset.pack` | CLI `shard pack` | 按 `seq=0..shard_count-1` 串行执行，每个 seq 输出到 `<job-dir>/meta/<seq>` |
 | `dataset.import` | `datasetops.ImportShard` | 逐 seq 消费 metadata 目录，写回 dataset SQLite |
 | `dataset.mark_built` | `datasetops.MarkBuilt` | 校验全部 packed，置 `built` 并冻结 |
-| `dataset.verify` | CLI `shard verify --dataset-db=<sqlite> [--checksum] --json` | 校验副本可用性；`verify_checksum=true` 时同时校验 SHA-256；`ok=false` 或非零退出即失败 |
+| `dataset.verify` | CLI `shard verify --dataset-db=<sqlite> [--checksum] --json` | 校验副本可用性；`verify_checksum=true` 时同时校验 BLAKE3 checksum；`ok=false` 或非零退出即失败 |
 
 `dataset.pack` 和 `dataset.import` 都按 seq 串行；这是 MVP 的简化。生产 scalebox 可以并行 pack，再由 router 串行导入。
 
@@ -240,7 +240,7 @@ HTTP 状态：
 | `arcset.import_pad` | `arcsetops.ImportParity`（CLI `arcset import-parity`） | 导入 PAD 元数据 |
 | `stripe.ec` | CLI `stripe ec` | 仅在 `m>0` 时执行；按 stripe 循环 |
 | `arcset.import_ec` | `arcsetops.ImportParity`（CLI `arcset import-parity`） | 导入 EC 元数据 |
-| `stripe.validate` | CLI `stripe validate` 或 `validate.Run` 按 stripe 循环，只读 DATA SHA | 不更新全局 health/status；失败返回失败 shard 数 |
+| `stripe.validate` | CLI `stripe validate` 或 `validate.Run` 按 stripe 循环，只读 DATA checksum | 不更新全局 health/status；失败返回失败 shard 数 |
 | `arcset.complete` | `arcsetops.Complete` | 校验成功后执行；只查元数据，置 `completed`，不改 health |
 | `arcset.export` | CLI `arcset export` | 可选；要求 `status=completed`；请求 `export=true` 时执行 |
 
@@ -250,7 +250,7 @@ HTTP 状态：
 - `full_pipeline` 只使用一个 `shard_max_bytes` 输入：以 `arcset.shard_max_bytes` 为准，服务端派生 dataset 侧的值；顶层字段可省略。`dataset_pipeline` 仍必须提供顶层 `shard_max_bytes`。`arcset.append` 会再次校验 dataset 与 arcset 一致。
 - `m=0` 时跳过 `stripe.pad`、`arcset.import_pad`、`stripe.ec` 和 `arcset.import_ec`；这两个导入步骤都调用同一个 `arcset import-parity`。`stripe.validate` 仍按 stripe 校验 DATA。
 - `stripe.validate` 不置 `completed`；校验成功后由 `arcset.complete` 显式置 `completed`，再执行可选 export。
-- `completed` 只表示布局完整、可导出，不表示全量 SHA/EC 校验通过；UI 文案不要写“冻结”或“校验完成”。
+- `completed` 只表示布局完整、可导出，不表示全量 checksum/EC 校验通过；UI 文案不要写“冻结”或“校验完成”。
 - 如果需要真正的不可变 arcset，必须另立设计，新增 `frozen` 状态，不在本次实现。
 
 ### 5.3 步骤结果

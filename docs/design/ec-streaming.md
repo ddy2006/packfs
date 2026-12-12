@@ -1,8 +1,8 @@
 # EC 流式编解码
 
-> 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/ecbuild`、`internal/recoverec.RunData` 使用；validate/fsck 改为 SHA 校验后，不再使用 RS Verify。
+> 解决 100GB 级 shard 的 EC 编码/恢复/校验内存问题。`internal/ec/stream.go` 已实现分块流式 API，并由 `internal/ecbuild`、`internal/recoverec.RunData` 使用；validate/fsck 改为 checksum 校验后，不再使用 RS Verify。
 >
-> 2026-12-06 起，validate 只校验 shard SHA，不做 RS；设计见 [validate.md](validate.md)。本文第 5 节已按新语义更新。
+> 2026-12-06 起，validate 只校验 shard checksum，不做 RS；设计见 [validate.md](validate.md)。本文第 5 节已按新语义更新。
 
 ## 实现状态（2026-12）
 
@@ -58,7 +58,7 @@
    - 调用 `reedsolomon.Reconstruct` 重建缺失的 `n` 字节块。
    - 只将目标 DATA 位置的块写入临时文件。
 4. 最后一个 chunk 按 `original_size` 截断。
-5. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 SHA-256，必须与 PG 记录的 `sha256` 一致，否则失败。
+5. 每个重建文件完成后 `fsync` + `rename`；对 DATA 计算 BLAKE3 checksum，必须与 PG 记录的 `checksum` 一致，否则失败。
 6. checksum 不更新；数据面 `stripe recover` 只写重建文件和 TSV，元数据由 `arcset import-recovered` 更新；`stripe validate` 只报告 stripe 级 DATA 结果。
 7. EC 修复走 `stripe ec`：重新生成全部 m 个 EC，再由 `arcset import-parity` 更新元数据。
 
@@ -69,11 +69,11 @@
 `stripe validate` 只校验一个 stripe 的 DATA shard，不做 RS，也不读 EC；完整语义见 [validate.md](validate.md)。
 
 1. 按 `--arcset-id`、`--group`（缺省 0）和 `--stripe-seq` 定位一个 stripe。
-2. 对 k 个 DATA 位置流式计算 SHA-256，与 PG 中的期望值比较；PAD 只检查存在和 `size=0`。
+2. 对 k 个 DATA 位置流式计算 BLAKE3 checksum，与 PG 中的期望值比较；PAD 只检查存在和 `size=0`。
 3. 失败返回失败 DATA shard 数量、位置和原因；不更新全局 health/status。
 4. 整个 arcset 由外部按 stripe 循环校验。
-5. EC shard 在恢复时按需取回，用 `shard verify --checksum` 校验 EC SHA；有效 survivor ≥ k 后启动恢复。
-6. validate 不使用 `reedsolomon.Verify`；RS 只用于编码和恢复。`fsck --ec` 目标改为 EC SHA、PAD 大小校验。
+5. EC shard 在恢复时按需取回，用 `shard verify --checksum` 校验 EC checksum；有效 survivor ≥ k 后启动恢复。
+6. validate 不使用 `reedsolomon.Verify`；RS 只用于编码和恢复。`fsck --ec` 目标改为 EC checksum、PAD 大小校验。
 
 ## 6. 与 placement/命名的关系
 
@@ -94,7 +94,7 @@
 ## 8. 代码改造范围
 
 - `internal/ec/stream.go`：流式 API；旧 `internal/ec/encode.go` / `decode.go` 保留兼容测试。
-- 调用方：`internal/ecbuild`、`internal/recoverec.RunData` 使用 RS 流式 API；`internal/validate`、`internal/fsck` 目标改为 SHA 校验，不再调用 RS Verify。旧 `internal/makeec`、`internal/recoverec.Run` 已删除。
+- 调用方：`internal/ecbuild`、`internal/recoverec.RunData` 使用 RS 流式 API；`internal/validate`、`internal/fsck` 目标改为 checksum 校验，不再调用 RS Verify。旧 `internal/makeec`、`internal/recoverec.Run` 已删除。
 - 测试：用 2–4GiB 稀疏/生成文件做内存上限测试；用小文件做正确性测试；100GB 场景用 mock/chunk 计数验证不整文件读取。
 
 ## 9. 待确认

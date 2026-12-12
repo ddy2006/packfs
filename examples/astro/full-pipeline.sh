@@ -190,7 +190,7 @@ for st in json.load(sys.stdin)["stripes"]:
 import json,sys
 for sh in json.load(sys.stdin):
     if sh.get("type") == "DATA":
-        print(sh["logical_path"], sh["sha256"], sh.get("group_no", 0), sh.get("stripe_seq", 0))
+        print(sh["logical_path"], sh["checksum"], sh.get("group_no", 0), sh.get("stripe_seq", 0))
         break
 '
   )")
@@ -218,7 +218,7 @@ for sh in json.load(sys.stdin):
     --metadata-out="$RECOVER_META"
   "$PACKFS" arcset import-recovered --id="$AS_ID" --metadata-dir="$RECOVER_META"
 
-  NEW_SUM=$(sha256sum "$ARC_DIR/$LOST_PATH" | awk '{print $1}')
+  NEW_SUM=$(b3sum "$ARC_DIR/$LOST_PATH" | awk '{print $1}')
   if [ "$LOST_SUM" != "$NEW_SUM" ]; then
     echo "ERROR: recovered checksum mismatch" >&2
     exit 1

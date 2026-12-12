@@ -2,11 +2,11 @@ package shard
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/ddy2006/packfs/internal/checksum"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/kdomanski/iso9660"
 )
@@ -19,7 +19,7 @@ func makeIso(cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult,
 	}
 
 	var segInfos []rawSegmentInfo
-	shardHash := sha256.New()
+	shardHash := checksum.New()
 
 	w, err := iso9660.NewWriter()
 	if err != nil {
@@ -107,7 +107,7 @@ func makeIso(cfg MakeConfig, segs []SegmentDef, outputPath string) (*MakeResult,
 	shardChecksum := fmt.Sprintf("%x", shardHash.Sum(nil))
 	infos := makeSegmentInfos(segInfos)
 
-	fmt.Fprintf(os.Stderr, "created shard %s (%d bytes, sha256=%s, %d segments)\n", outputPath, shardFileSize, shardChecksum, len(segInfos))
+	fmt.Fprintf(os.Stderr, "created shard %s (%d bytes, checksum=%s, %d segments)\n", outputPath, shardFileSize, shardChecksum, len(segInfos))
 	return &MakeResult{Path: outputPath, Size: shardFileSize, Checksum: shardChecksum,
 		Segments: len(segInfos), SegmentInfos: infos}, nil
 }

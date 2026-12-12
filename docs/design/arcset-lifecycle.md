@@ -300,10 +300,10 @@ failed ──外部补齐 shard──> degraded
 
 ### 6.4 `completed` 的语义
 
-`completed` 表示**布局完整、可导出**，不是“全量 SHA/EC 校验通过”：
+`completed` 表示**布局完整、可导出**，不是“全量 checksum/EC 校验通过”：
 
 - 由 `arcset complete --id` 显式设置；只检查 PG 元数据，不读 shard 文件。
-- 至少一个 stripe；检查 dataset DATA 行数与 `shard_count` 一致；`m>0` 时每个 stripe full、`ec_state=ready`，DATA/EC 有 SHA，PAD `file_size=0`。
+- 至少一个 stripe；检查 dataset DATA 行数与 `shard_count` 一致；`m>0` 时每个 stripe full、`ec_state=ready`，DATA/EC 有 checksum，PAD `file_size=0`。
 - 不修改 `health`；`parity_degraded` 由 stripe 派生。
 - 仍可 append / expand；append 新 dataset 会回到 `building`，需要重新 `complete`。
 - 下游应在 `completed` 后导入；arcset 发生变化后需要重新导入。
@@ -339,7 +339,7 @@ failed ──外部补齐 shard──> degraded
    - EC shard 不预校验；DATA 失败后由恢复流水线按需取回 EC，用 `shard verify` 校验，集齐 k 个 survivor 后用 `stripe recover` 按 stripe 恢复。
    - `validate` 只报告单 stripe 结果；`health` 的全量汇总由外部编排处理。
 5. **complete（元数据完整性检查）**
-   - `arcset complete --id=ID` 检查 DATA 行数、stripe 完整性、类型和 SHA 字段；不读 shard 文件。
+   - `arcset complete --id=ID` 检查 DATA 行数、stripe 完整性、类型和 checksum 字段；不读 shard 文件。
    - `m>0` 时要求每个 stripe full 且 `ec_state=ready`。
    - 成功后置 `status=completed`；不修改 `health`；`parity_degraded` 为派生字段。
 6. **export（按需，不是状态）**
@@ -348,7 +348,7 @@ failed ──外部补齐 shard──> degraded
 
 ## 8. 取回后校验与 recover
 
-- 下游取回 shard 到工作目录后，packfs 用 `shard verify` 重新校验 SHA；`stripe validate` 只报告 stripe 级 DATA 结果，health/status 更新由外部编排处理，不做 RS 校验。
+- 下游取回 shard 到工作目录后，packfs 用 `shard verify` 重新校验 checksum；`stripe validate` 只报告 stripe 级 DATA 结果，health/status 更新由外部编排处理，不做 RS 校验。
 - 每条带 k+m 个 shard，至少需要 k 个可用（数据或校验均可）才能恢复。
 - `m=0` 时任意 DATA shard 缺失即不可恢复（可用 shard 数 `< k`），直接置 `failed`。
 - 恢复能力：
@@ -358,7 +358,7 @@ failed ──外部补齐 shard──> degraded
 - 恢复流程：
   1. `stripe recover` 从 PG 定位条带与位置，校验 k+m 个位置；数据命令只读 shard、写重建文件。
   2. 选 k 个有效 survivor；可用 shard 数 `< k` 时恢复失败。
-  3. 按 [ec-streaming.md](ec-streaming.md) 分块 RS 解码重建；重建后逐个校验 SHA-256，必须与 PG 记录一致；不一致视为恢复失败。
+  3. 按 [ec-streaming.md](ec-streaming.md) 分块 RS 解码重建；重建后逐个校验 BLAKE3 checksum，必须与 PG 记录一致；不一致视为恢复失败。
   4. 重建结果由 `arcset import-recovered` 入库；EC/PAD 由 `arcset import-parity` 入库。
   5. `stripe validate` / `stripe recover` 不更新全局状态；`health` 由外部编排处理，`parity_degraded` 查询时由 stripe 派生。
 - checksum 不因 recover 改变；元数据命令只更新 shard 行和副本，不改变 arcset `health`。
@@ -375,7 +375,7 @@ failed ──外部补齐 shard──> degraded
 2. 从 PG 读取 arcset、dataset 关系、DATA/EC/PAD shard 清单；manifest 记录 `dataset_uid`、`dataset_key`、`sqlite_path` 和 shard 清单。
 3. 不复制 dataset SQLite，不生成 arcset 范围 `packfs.db`。
 4. 不改变 `status`，可重复执行；arcset 变化后重新 export。
-5. 不对 shard 文件做存在性、SHA 或 EC 校验；manifest 带出 `health` / `parity_degraded`，下游自行验收。
+5. 不对 shard 文件做存在性、checksum 或 EC 校验；manifest 带出 `health` / `parity_degraded`，下游自行验收。
 
 不再有 `finalize` 状态转换。
 

@@ -1,8 +1,8 @@
 package ec
 
 import (
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,7 +47,7 @@ func TestVerifyStripeStreamingHashedDataSums(t *testing.T) {
 		t.Fatal("valid stripe should verify")
 	}
 	for i := 0; i < k; i++ {
-		want := fmt.Sprintf("%x", sha256.Sum256(data[i]))
+		want := fmt.Sprintf("%x", checksum.Sum256(data[i]))
 		if sums[i] != want {
 			t.Fatalf("DATA[%d] hash=%s want=%s", i, sums[i], want)
 		}
@@ -72,7 +72,7 @@ func TestVerifyStripeStreamingHashedDataSums(t *testing.T) {
 	if ok {
 		t.Fatal("mutated stripe should not verify")
 	}
-	if sums[1] == fmt.Sprintf("%x", sha256.Sum256(data[1])) {
+	if sums[1] == fmt.Sprintf("%x", checksum.Sum256(data[1])) {
 		t.Fatal("mutated DATA hash should differ")
 	}
 }

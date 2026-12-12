@@ -12,7 +12,7 @@ import (
 )
 
 // EncodeStripeStreamingHashed encodes k DATA files into m EC files with
-// reusable chunk buffers and computes each EC file's SHA-256 on the write path.
+// reusable chunk buffers and computes each EC file's BLAKE3-256 checksum on the write path.
 // On multi-core runs, the m EC outputs are written and hashed concurrently.
 func EncodeStripeStreamingHashed(dataPaths []string, dataSizes []int64, ecPaths []string,
 	k, m, chunkSize int) (int64, []string, error) {
@@ -66,11 +66,18 @@ func EncodeStripeStreamingHashed(dataPaths []string, dataSizes []int64, ecPaths 
 			}
 		}
 	}()
+	parallelWriters := m > 1 && runtime.GOMAXPROCS(0) > 1
 	for i, p := range ecPaths {
 		if p == "" {
 			return 0, nil, fmt.Errorf("empty EC output path at position %d", i)
 		}
-		out, err := shardio.NewAtomicWriter(p, 0644)
+		var out *shardio.AtomicWriter
+		var err error
+		if parallelWriters {
+			out, err = shardio.NewAtomicWriterSerialHash(p, 0644)
+		} else {
+			out, err = shardio.NewAtomicWriter(p, 0644)
+		}
 		if err != nil {
 			return 0, nil, fmt.Errorf("create EC temp %q: %w", p, err)
 		}
@@ -88,7 +95,7 @@ func EncodeStripeStreamingHashed(dataPaths []string, dataSizes []int64, ecPaths 
 		}
 	}()
 
-	if m > 1 && runtime.GOMAXPROCS(0) > 1 {
+	if parallelWriters {
 		if err := encodeChunksParallel(dataFiles, dataSizes, dataPaths, outs, k, m,
 			chunkSize, padded, enc, bufs); err != nil {
 			return 0, nil, err
@@ -239,7 +246,7 @@ func readEncodeChunk(dataFiles []*os.File, dataSizes []int64, dataPaths []string
 }
 
 // ReconstructStripeStreamingHashed rebuilds missing shards with reusable
-// buffers and computes SHA-256 for every output on the write path. Expected
+// buffers and computes BLAKE3-256 checksums for every output on the write path. Expected
 // hashes are checked before any output is published.
 func ReconstructStripeStreamingHashed(files []StreamFile, originalSizes []int64, k, m int,
 	paddedSize int64, chunkSize int, target string, expected map[int]string) ([]string, error) {

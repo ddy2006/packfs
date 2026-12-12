@@ -44,6 +44,9 @@ func TestCreateFromDir(t *testing.T) {
 	if ds.CurrentPath != tmpDir {
 		t.Errorf("CurrentPath: got %q, want %q", ds.CurrentPath, tmpDir)
 	}
+	if got, _ := ds.Metadata["checksum_algo"].(string); got != "blake3" {
+		t.Errorf("checksum_algo: got %q, want blake3", got)
+	}
 
 	gotFiles, err := store.ListFiles(ctx, ds.ID)
 	if err != nil {

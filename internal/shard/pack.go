@@ -29,7 +29,7 @@ type PackOneResult struct {
 	LogicalPath string
 	OutputPath  string
 	FileSize    int64
-	SHA256      string
+	Checksum    string
 	Segments    []shardmeta.SegmentRecord
 	Replicas    []shardmeta.ReplicaRecord
 }
@@ -112,7 +112,7 @@ func PackOne(ctx context.Context, opts PackOneOptions) (*PackOneResult, error) {
 		LogicalPath: logicalPath,
 		OutputPath:  outputPath,
 		FileSize:    res.Size,
-		SHA256:      res.Checksum,
+		Checksum:    res.Checksum,
 	}
 	for _, si := range res.SegmentInfos {
 		out.Segments = append(out.Segments, shardmeta.SegmentRecord{

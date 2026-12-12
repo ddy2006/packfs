@@ -50,7 +50,7 @@ type ShardPath struct {
 	Type        string        `json:"type"`
 	LogicalPath string        `json:"logical_path"`
 	FileSize    int64         `json:"file_size"`
-	SHA256      string        `json:"sha256,omitempty"`
+	Checksum    string        `json:"checksum,omitempty"`
 	Partition   int           `json:"partition"`
 	GroupNo     int           `json:"group_no"`
 	StripeSeq   int           `json:"stripe_seq"`
@@ -113,7 +113,7 @@ func ResolveDataset(ctx context.Context, dsDBPath string, filter Filter, pool *p
 		sp := ShardPath{
 			DatasetUID: ds.UID, DatasetKey: metaString(ds.Metadata, "dataset_key"),
 			DatasetSeq: sh.Seq, Type: sh.Type, LogicalPath: sh.FilePath,
-			FileSize: sh.FileSize, SHA256: sh.Checksum,
+			FileSize: sh.FileSize, Checksum: sh.Checksum,
 		}
 		seen := map[string]bool{}
 		addDatasetReplica(ctx, &sp, shardStore, sh, shardRoot, localIPs, seen)
@@ -303,8 +303,8 @@ func ResolveArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, filt
 		if row.Pos != nil {
 			sp.Pos = *row.Pos
 		}
-		if row.SHA256 != nil {
-			sp.SHA256 = *row.SHA256
+		if row.Checksum != nil {
+			sp.Checksum = *row.Checksum
 		}
 		for _, r := range replicas[row.ID] {
 			root := r.Root

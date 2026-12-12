@@ -36,7 +36,7 @@ func listShardsCmd() *cobra.Command {
 					"logical_path": sh.FilePath,
 					"state":        sh.State,
 					"file_size":    sh.FileSize,
-					"sha256":       sh.Checksum,
+					"checksum":     sh.Checksum,
 				})
 			}
 			return json.NewEncoder(os.Stdout).Encode(out)

@@ -57,8 +57,8 @@ func ImportRecoveredData(ctx context.Context, pool *pgxpool.Pool, arcsetID int64
 		}
 		row.FilePath = rec.LogicalPath
 		row.FileSize = rec.FileSize
-		sha := rec.SHA256
-		row.SHA256 = &sha
+		sum := rec.Checksum
+		row.Checksum = &sum
 		if row.Metadata == nil {
 			row.Metadata = map[string]any{}
 		}

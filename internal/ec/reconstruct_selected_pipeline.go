@@ -211,7 +211,7 @@ func reconstructSelectedParallel(enc reedsolomon.Encoder, survivors, outputs []P
 			bufs[s.Pos] = nil
 		}
 		// Release read buffers before writing the output, so readers can
-		// prefetch the next chunk while the writer and SHA run.
+		// prefetch the next chunk while the writer and checksum run.
 		for i := 0; i < nWorkers; i++ {
 			ret[i] <- struct{}{}
 		}

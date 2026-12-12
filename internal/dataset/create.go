@@ -2,13 +2,11 @@ package dataset
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/ddy2006/packfs/internal/checksum"
 	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/sirupsen/logrus"
@@ -18,7 +16,7 @@ import (
 type CreateOptions struct {
 	UID    string
 	Status string
-	IOMode string // stream: no source SHA; legacy: compute source SHA
+	IOMode string // stream: no source checksum; legacy: compute source checksum
 }
 
 // ScanResult is the file inventory produced before a dataset row is written.
@@ -129,8 +127,9 @@ func CreateFromScan(ctx context.Context, store *DatasetStore, scan *ScanResult, 
 	}
 
 	if err := store.UpdateMetadata(ctx, ds.ID, map[string]any{
-		"num_files":   len(scan.Files),
-		"total_bytes": scan.TotalBytes,
+		"num_files":     len(scan.Files),
+		"total_bytes":   scan.TotalBytes,
+		"checksum_algo": checksum.Algorithm,
 	}); err != nil {
 		return nil, err
 	}
@@ -141,15 +140,6 @@ func CreateFromScan(ctx context.Context, store *DatasetStore, scan *ScanResult, 
 }
 
 func fileChecksum(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
+	sum, _, err := shardio.HashFile(path, shardio.DefaultChunkSize)
+	return sum, err
 }

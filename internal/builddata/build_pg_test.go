@@ -110,7 +110,7 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 		t.Fatal("no DATA row")
 	}
 	lostPath := lost.FilePath
-	lostSum := *lost.SHA256
+	lostSum := *lost.Checksum
 	if err := store.DeleteShard(ctx, lost.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 	if rel == "" {
 		rel = restored.FilePath
 	}
-	sum, err := ec.SHA256File(filepath.Join(root, rel))
+	sum, err := ec.ChecksumFile(filepath.Join(root, rel))
 	if err != nil || sum != lostSum {
 		t.Fatalf("restored checksum=%s err=%v, want %s", sum, err, lostSum)
 	}

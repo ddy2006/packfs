@@ -287,7 +287,7 @@ func BuildAll(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, er
 			dsDB.Close()
 			return nil, 0, err
 		}
-		if err := shardStore.MarkPacked(ctx, sh.ID, res.FileSize, res.SHA256); err != nil {
+		if err := shardStore.MarkPacked(ctx, sh.ID, res.FileSize, res.Checksum); err != nil {
 			dsDB.Close()
 			return nil, 0, err
 		}
@@ -371,11 +371,11 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 		if err != nil {
 			return nil, err
 		}
-		if sh.Checksum != "" && rec.SHA256 != "" && sh.Checksum != rec.SHA256 {
+		if sh.Checksum != "" && rec.Checksum != "" && sh.Checksum != rec.Checksum {
 			return nil, fmt.Errorf("shard dataset_seq=%d checksum mismatch: sqlite=%s metadata=%s",
-				rec.DatasetSeq, sh.Checksum, rec.SHA256)
+				rec.DatasetSeq, sh.Checksum, rec.Checksum)
 		}
-		if err := shardStore.MarkPacked(ctx, sh.ID, rec.FileSize, rec.SHA256); err != nil {
+		if err := shardStore.MarkPacked(ctx, sh.ID, rec.FileSize, rec.Checksum); err != nil {
 			return nil, err
 		}
 		if len(rec.Segments) > 0 {
@@ -496,7 +496,7 @@ func ListShards(ctx context.Context, sqlitePath, state string) ([]*shard.Shard, 
 
 // MarkBuiltOptions controls dataset finalization.
 type MarkBuiltOptions struct {
-	IOMode string // stream: metadata checks only; legacy: re-read SHA
+	IOMode string // stream: metadata checks only; legacy: re-read checksum
 }
 
 // MarkBuilt validates all DATA shards and sets status=built.
@@ -570,7 +570,7 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 				sh.FilePath, sh.FileSize, info.Size())
 		}
 		if ioMode.IsLegacy() {
-			sum, err := ec.SHA256File(path)
+			sum, err := ec.ChecksumFile(path)
 			if err != nil {
 				return nil, 0, fmt.Errorf("validate shard %s: %w", sh.FilePath, err)
 			}

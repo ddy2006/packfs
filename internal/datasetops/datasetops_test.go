@@ -127,6 +127,9 @@ func TestMarkBuiltClearsGlobalReplicaRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, _ := res.Dataset.Metadata["checksum_algo"].(string); got != "blake3" {
+		t.Fatalf("checksum_algo=%q, want blake3", got)
+	}
 	shards, err := datasetops.ListShards(ctx, res.SQLitePath, "")
 	if err != nil || len(shards) != 1 {
 		t.Fatalf("list shards: len=%d err=%v", len(shards), err)

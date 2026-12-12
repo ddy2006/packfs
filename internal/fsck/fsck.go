@@ -149,11 +149,11 @@ func CheckDataset(ctx context.Context, sqlitePath string, opts Options) (*Report
 				fmt.Sprintf("db=%d disk=%d", sh.FileSize, info.Size()))
 		}
 		if opts.Checksum && sh.Checksum != "" {
-			sum, err := ec.SHA256File(path)
+			sum, err := ec.ChecksumFile(path)
 			if err != nil {
 				report.add("shard_checksum", sh.FilePath, err.Error())
 			} else if sum != sh.Checksum {
-				report.add("shard_checksum", sh.FilePath, "sha256 mismatch")
+				report.add("shard_checksum", sh.FilePath, "checksum mismatch")
 			}
 		}
 
@@ -270,12 +270,12 @@ func CheckArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, opts O
 			report.add("shard_size", row.FilePath,
 				fmt.Sprintf("db=%d disk=%d", row.FileSize, info.Size()))
 		}
-		if opts.Checksum && row.SHA256 != nil && *row.SHA256 != "" {
-			sum, err := ec.SHA256File(path)
+		if opts.Checksum && row.Checksum != nil && *row.Checksum != "" {
+			sum, err := ec.ChecksumFile(path)
 			if err != nil {
 				report.add("shard_checksum", row.FilePath, err.Error())
-			} else if sum != *row.SHA256 {
-				report.add("shard_checksum", row.FilePath, "sha256 mismatch")
+			} else if sum != *row.Checksum {
+				report.add("shard_checksum", row.FilePath, "checksum mismatch")
 			}
 		}
 	}
@@ -445,15 +445,15 @@ func checkStripes(rows []*arcset.ShardRow, k, m int, verify bool,
 			if path == "" {
 				continue
 			}
-			if row.SHA256 == nil || *row.SHA256 == "" {
-				report.add("ec_checksum", row.FilePath, "metadata has no SHA-256")
+			if row.Checksum == nil || *row.Checksum == "" {
+				report.add("ec_checksum", row.FilePath, "metadata has no checksum")
 				continue
 			}
-			sum, err := ec.SHA256File(path)
+			sum, err := ec.ChecksumFile(path)
 			if err != nil {
 				report.add("ec_checksum", row.FilePath, err.Error())
-			} else if sum != *row.SHA256 {
-				report.add("ec_checksum", row.FilePath, "sha256 mismatch")
+			} else if sum != *row.Checksum {
+				report.add("ec_checksum", row.FilePath, "checksum mismatch")
 			}
 		}
 	}

@@ -24,7 +24,7 @@
 - 本地磁盘：HDD/SSD/NVMe，RAID/JBOD，文件/块设备。
 - 操作：preload、EC gen、validate、recover。
 - 缓存：page cache、`O_DIRECT`、`posix_fadvise`、buffer pool；tmpfs 仅作受限手段。
-- 执行：流式读写、buffer 复用、读写重叠、有界并发、SHA/RS 计算。
+- 执行：流式读写、buffer 复用、读写重叠、有界并发、checksum/RS 计算。
 - placement：shard 到设备/节点的映射与故障域。
 
 **条件纳入**
@@ -55,9 +55,9 @@
 | 文档 | 内容 |
 |------|------|
 | [workloads.md](workloads.md) | preload/gen/validate/recover 的读写字节、流数、读写比、缓存与 CPU 模型 |
-| [execution.md](execution.md) | 流式、buffer、pipeline、SHA/RS 重叠、并发与背压 |
+| [execution.md](execution.md) | 流式、buffer、pipeline、checksum/RS 重叠、并发与背压 |
 | [profiles.md](profiles.md) | HDD RAID、HDD JBOD、NVMe 的 profile 与操作选择 |
-| [local-io.md](local-io.md) | 本地流式 I/O、buffer、SHA、设备自适应、tmpfs 与基准扩展 |
+| [local-io.md](local-io.md) | 本地流式 I/O、buffer、checksum、设备自适应、tmpfs 与基准扩展 |
 | [benchmark.md](benchmark.md) | validate/recover/pack/unpack/copy 与原始数据加载实验计划 |
 | [ec-benchmark.md](ec-benchmark.md) | 8+4 shard EC 生成/校验/恢复测试口径、SOP 和优化基线 |
 
@@ -70,7 +70,7 @@
 1. 生产环境中 shard 是否通过网络读取，或 packfs 是否需要主动推送到下游？
 2. JBOD 是否作为生产目标；若目标，是否需要设备级 placement 和 anti-affinity？
 3. 临时数据丢失可接受时，EC/元数据的保护边界如何定义？
-4. NVMe 节点的 CPU、SHA-NI/AVX、内存带宽规格，决定多线程模型的上限。
+4. NVMe 节点的 CPU、BLAKE3 并行效率、内存带宽规格，决定多线程模型的上限。
 
 ## 6. 与 design/ 的关系
 

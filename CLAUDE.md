@@ -47,7 +47,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 - **dataset**：不可变文件集合；每个 dataset 一个 SQLite，持有 file/segment/DATA shard 与存储配置（format/compress/shard_max_bytes）
 - **arcset**：EC 纠删码容器，元数据在全局 PostgreSQL；多个 dataset 通过 append 关联
-- **shard**：打包大文件，由多个 segment 组成，含 SHA-256 checksum。dataset 层只有 DATA；arcset 层有 DATA / EC / PAD
+- **shard**：打包大文件，由多个 segment 组成，含 BLAKE3 checksum。dataset 层只有 DATA；arcset 层有 DATA / EC / PAD
 - **segment**：shard 内一个片段，对应源文件的某个字节范围
 
 ## 目录结构

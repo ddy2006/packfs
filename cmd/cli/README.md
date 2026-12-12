@@ -43,7 +43,7 @@ packfs shard pack --dataset-db=./dataset.db --dataset-seq=0 \
   [--output-dir=DIR] [--metadata-out=DIR] \
   [--io-mode=stream|legacy] [--io-chunk-size=8MiB]
 
-# 对已有 shard 文件做流式 SHA，输出 metadata（不复制）
+# 对已有 shard 文件做流式 checksum，输出 metadata（不复制）
 packfs shard preload --dataset-db=./dataset.db --dataset-seq=0 \
   [--source-path=FILE] [--metadata-out=DIR] [--io-chunk-size=8MiB]
 

@@ -68,7 +68,8 @@ func TestExportIncludesDatasetSeqAndLogicalOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest struct {
-		ManifestVersion int `json:"manifest_version"`
+		ManifestVersion int    `json:"manifest_version"`
+		ChecksumAlgo    string `json:"checksum_algo"`
 		Arcset          struct {
 			StripesPerGroup int   `json:"stripes_per_group"`
 			ShardMaxBytes   int64 `json:"shard_max_bytes"`
@@ -80,13 +81,17 @@ func TestExportIncludesDatasetSeqAndLogicalOrder(t *testing.T) {
 		Shards []struct {
 			Type       string `json:"type"`
 			DatasetSeq *int   `json:"dataset_seq"`
+			Checksum   string `json:"checksum"`
 		} `json:"shards"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if manifest.ManifestVersion != 2 {
-		t.Fatalf("manifest_version=%d, want 2", manifest.ManifestVersion)
+	if manifest.ManifestVersion != 3 {
+		t.Fatalf("manifest_version=%d, want 3", manifest.ManifestVersion)
+	}
+	if manifest.ChecksumAlgo != "blake3" {
+		t.Fatalf("checksum_algo=%q, want blake3", manifest.ChecksumAlgo)
 	}
 	if manifest.Arcset.StripesPerGroup <= 0 || manifest.Arcset.ShardMaxBytes != 100 {
 		t.Fatalf("arcset manifest: %+v", manifest.Arcset)
@@ -105,6 +110,9 @@ func TestExportIncludesDatasetSeqAndLogicalOrder(t *testing.T) {
 		}
 		if sh.DatasetSeq == nil {
 			t.Fatalf("DATA shard has no dataset_seq: %+v", sh)
+		}
+		if sh.Checksum == "" {
+			t.Fatalf("DATA shard has no checksum: %+v", sh)
 		}
 		seqs = append(seqs, *sh.DatasetSeq)
 	}

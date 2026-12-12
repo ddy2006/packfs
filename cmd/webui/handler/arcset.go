@@ -541,7 +541,7 @@ type arcsetShardResponse struct {
 	FileSize   int64          `json:"file_size"`
 	Type       string         `json:"type"`
 	Metadata   map[string]any `json:"metadata"`
-	SHA256     *string        `json:"sha256"`
+	Checksum   *string        `json:"checksum"`
 	LastCheck  *time.Time     `json:"last_check"`
 }
 
@@ -556,7 +556,7 @@ func newArcsetShardResponse(sh *arcset.ShardRow) arcsetShardResponse {
 		Seq: sh.Seq, GroupNo: sh.GroupNo, StripeSeq: sh.StripeSeq, Pos: sh.Pos,
 		Partition: sh.Partition, FilePath: sh.FilePath,
 		FileSize: sh.FileSize, Type: sh.Type, Metadata: sh.Metadata,
-		SHA256: sh.SHA256, LastCheck: sh.LastCheck,
+		Checksum: sh.Checksum, LastCheck: sh.LastCheck,
 	}
 }
 

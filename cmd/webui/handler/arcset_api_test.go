@@ -227,7 +227,7 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		Pos        *int    `json:"pos"`
 		FilePath   string  `json:"file_path"`
 		FileSize   int64   `json:"file_size"`
-		SHA256     *string `json:"sha256"`
+		Checksum   *string `json:"checksum"`
 		Replicas   []struct {
 			ID       int64  `json:"id"`
 			Kind     string `json:"kind"`
@@ -313,7 +313,7 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 		Type:         "DATA",
 		LogicalPath:  arcShardDetail.FilePath,
 		FileSize:     arcShardDetail.FileSize,
-		SHA256:       stringValue(arcShardDetail.SHA256),
+		Checksum:     stringValue(arcShardDetail.Checksum),
 		PaddedSize:   arcShardDetail.FileSize,
 		OriginalSize: arcShardDetail.FileSize,
 	}, nil); err != nil {

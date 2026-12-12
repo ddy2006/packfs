@@ -12,17 +12,17 @@ import (
 )
 
 const (
-	StatusOK              = "ok"
-	StatusMissing         = "missing"
-	StatusSizeMismatch    = "size_mismatch"
-	StatusSHAMismatch     = "sha_mismatch"
-	StatusMissingChecksum = "missing_checksum"
-	StatusUnreadable      = "unreadable"
-	StatusNeedStage       = "need_stage"
-	StatusSkipped         = "skipped"
-	StatusNoReplica       = "no_replica"
-	StatusNoUsableReplica = "no_usable_replica"
-	StatusNotReady        = "not_ready"
+	StatusOK               = "ok"
+	StatusMissing          = "missing"
+	StatusSizeMismatch     = "size_mismatch"
+	StatusChecksumMismatch = "checksum_mismatch"
+	StatusMissingChecksum  = "missing_checksum"
+	StatusUnreadable       = "unreadable"
+	StatusNeedStage        = "need_stage"
+	StatusSkipped          = "skipped"
+	StatusNoReplica        = "no_replica"
+	StatusNoUsableReplica  = "no_usable_replica"
+	StatusNotReady         = "not_ready"
 )
 
 // ReplicaResult is one replica attempt.
@@ -41,21 +41,21 @@ type Result struct {
 	LogicalPath string          `json:"logical_path"`
 	Type        string          `json:"type"`
 	Pos         int             `json:"pos"`
-	SHA256      string          `json:"sha256,omitempty"`
+	Checksum    string          `json:"checksum,omitempty"`
 	OK          bool            `json:"ok"`
 	Status      string          `json:"status"`
 	Replicas    []ReplicaResult `json:"replicas"`
 }
 
 // Check verifies every replica in priority order. A shard is valid when at
-// least one online local replica passes. DATA and EC compare SHA-256 when
+// least one online local replica passes. DATA and EC compare BLAKE3-256 checksums when
 // checksum is set; PAD only checks that it exists and is zero bytes.
 func Check(sh location.ShardPath, checksum bool) Result {
 	res := Result{
 		LogicalPath: sh.LogicalPath,
 		Type:        sh.Type,
 		Pos:         sh.Pos,
-		SHA256:      sh.SHA256,
+		Checksum:    sh.Checksum,
 		Replicas:    make([]ReplicaResult, 0, len(sh.Replicas)),
 	}
 	for _, replica := range sh.Replicas {
@@ -125,20 +125,20 @@ func checkReplica(sh location.ShardPath, r location.ReplicaPath, checksum bool) 
 		rr.Status = StatusOK
 		return rr
 	}
-	if sh.SHA256 == "" {
+	if sh.Checksum == "" {
 		rr.Status = StatusMissingChecksum
-		rr.Detail = "metadata has no SHA-256"
+		rr.Detail = "metadata has no checksum"
 		return rr
 	}
-	sum, err := ec.SHA256File(r.Path)
+	sum, err := ec.ChecksumFile(r.Path)
 	if err != nil {
 		rr.Status = StatusUnreadable
 		rr.Detail = err.Error()
 		return rr
 	}
-	if sum != sh.SHA256 {
-		rr.Status = StatusSHAMismatch
-		rr.Detail = "sha256 mismatch"
+	if sum != sh.Checksum {
+		rr.Status = StatusChecksumMismatch
+		rr.Detail = "checksum mismatch"
 		return rr
 	}
 	rr.Status = StatusOK

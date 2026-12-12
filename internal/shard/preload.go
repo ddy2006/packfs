@@ -22,7 +22,7 @@ type PreloadOneOptions struct {
 	ChunkSize     int
 }
 
-// PreloadOne computes the SHA-256 of an existing planned shard and returns
+// PreloadOne computes the BLAKE3-256 checksum of an existing planned shard and returns
 // the same metadata shape as PackOne.
 func PreloadOne(ctx context.Context, opts PreloadOneOptions) (*PackOneResult, error) {
 	if opts.DB == nil {
@@ -109,7 +109,7 @@ func PreloadOne(ctx context.Context, opts PreloadOneOptions) (*PackOneResult, er
 		LogicalPath: logicalPath,
 		OutputPath:  sourcePath,
 		FileSize:    size,
-		SHA256:      sum,
+		Checksum:    sum,
 	}
 	var offset int64
 	for _, seg := range segs {

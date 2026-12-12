@@ -67,6 +67,6 @@ func sourcePath(root, path string) string {
 }
 
 func printPackResult(outputPath string, size int64, checksum string, segments int) {
-	fmt.Fprintf(os.Stderr, "created shard %s (%d bytes, sha256=%s, %d segments)\n",
+	fmt.Fprintf(os.Stderr, "created shard %s (%d bytes, checksum=%s, %d segments)\n",
 		outputPath, size, checksum, segments)
 }

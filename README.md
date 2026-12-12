@@ -50,7 +50,7 @@ packfs arcset export --id=1
 
 > 以上命令已按 `docs/design/objects.md` 的四类对象模型实现。需要应用自定义 shard 名称/分组时，由应用脚本生成 `plan.tsv`，再执行 `packfs dataset create ... --plan-file=plan.tsv`；契约见 `docs/design/app-shard-naming.md`。
 
-`arcset complete` 只检查 PG 布局完整性并置 `status=completed`，不读取 shard 文件，也不代表全量 SHA/EC 校验通过。`arcset export` 要求 `status=completed`，manifest 会带出 `health` 和 `parity_degraded`。
+`arcset complete` 只检查 PG 布局完整性并置 `status=completed`，不读取 shard 文件，也不代表全量 checksum/EC 校验通过。`arcset export` 要求 `status=completed`，manifest 会带出 `health` 和 `parity_degraded`。
 
 环境变量：
 

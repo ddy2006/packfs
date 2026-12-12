@@ -104,8 +104,8 @@ func showCmd() *cobra.Command {
 			fmt.Printf("stripe group=%d seq=%d padded_size=%d ec_state=%s state=%s\n",
 				res.GroupNo, res.StripeSeq, res.PaddedSize, res.ECState, res.State)
 			for _, p := range res.Positions {
-				fmt.Printf("  pos=%d type=%s path=%s size=%d sha=%s replicas=%d online=%d offline=%d staging=%d\n",
-					p.Pos, p.Type, p.LogicalPath, p.FileSize, p.SHA256,
+				fmt.Printf("  pos=%d type=%s path=%s size=%d checksum=%s replicas=%d online=%d offline=%d staging=%d\n",
+					p.Pos, p.Type, p.LogicalPath, p.FileSize, p.Checksum,
 					p.Replicas, p.Online, p.Offline, p.Staging)
 			}
 			return nil
@@ -317,7 +317,7 @@ func recoverCmd() *cobra.Command {
 			recovered := make([]map[string]any, 0, len(res.Recovered))
 			for _, rec := range res.Recovered {
 				recovered = append(recovered, map[string]any{
-					"pos": rec.Pos, "logical_path": rec.LogicalPath, "sha256": rec.SHA256,
+					"pos": rec.Pos, "logical_path": rec.LogicalPath, "checksum": rec.Checksum,
 				})
 			}
 			out["recovered"] = recovered

@@ -3,6 +3,8 @@
 本目录的 [`dataset_schema.sql`](dataset_schema.sql) 定义单个 dataset 的本地元数据。每个 dataset 一个 SQLite 文件，默认文件名为 `<dataset_uid>.db`。
 
 > 表结构按 [docs/design/objects.md](../../docs/design/objects.md) 实现：`t_shard.state` 只允许 `planned` / `packed`。
+>
+> **2026-12 checksum 变更**：`t_file` / `t_shard` 的 `sha256` 已改为 `checksum`（BLAKE3-256）。当前尚未生产发布，baseline 直接修改、无迁移；2026-12-12 之前创建的 dataset.db 必须重建。
 
 ## 1. 作用与边界
 
@@ -56,7 +58,7 @@ dataset 中的原始文件清单。
 | `file_path` | `TEXT` | `NOT NULL` | 相对于 dataset 源根的路径 |
 | `file_size` | `BIGINT` | 可空 | 原始文件大小（字节） |
 | `metadata` | `JSON` | 可空 | 文件扩展信息；当前写入 `ctime`、`mtime` |
-| `sha256` | `TEXT` | 可空 | 原始文件 SHA-256 |
+| `checksum` | `TEXT` | 可空 | 原始文件 BLAKE3 |
 | `dataset` | `INTEGER` | `NOT NULL`，外键 `t_dataset(id)`，级联删除 | 所属 dataset |
 
 索引：`idx_t_file__dataset(dataset)`。
@@ -74,7 +76,7 @@ dataset 层的 DATA shard 计划和构建结果。一个 shard 由多个 segment
 | `logical_path` | `TEXT` | `NOT NULL` | shard 在 dataset shard 根下的相对路径，通常是 `0000.<format>` |
 | `state` | `TEXT` | `NOT NULL DEFAULT 'planned'`，取值 `planned/packed` | 构建状态；`mark-built` 要求全部为 `packed` |
 | `file_size` | `INTEGER` | 可空 | 实际 shard 文件大小；打包后写入 |
-| `sha256` | `TEXT` | 可空 | 实际 shard 文件 SHA-256；打包后写入 |
+| `checksum` | `TEXT` | 可空 | 实际 shard 文件 BLAKE3 checksum；打包后写入 |
 | `metadata` | `JSON` | 可空 | shard 扩展信息 |
 | `last_check` | `DATETIME` | 可空 | 最近一次校验时间 |
 

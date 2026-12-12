@@ -39,7 +39,7 @@ type ShardRecord struct {
 	Type         string
 	LogicalPath  string
 	FileSize     int64
-	SHA256       string
+	Checksum     string
 	PaddedSize   int64
 	OriginalSize int64
 	Segments     []SegmentRecord
@@ -70,7 +70,7 @@ func WriteDataset(dir string, shard ShardRecord, replicas []ReplicaRecord) error
 		{
 			shard.DatasetUID, shard.DatasetKey, strconv.Itoa(shard.DatasetSeq),
 			shard.Type, shard.LogicalPath, strconv.FormatInt(shard.FileSize, 10),
-			shard.SHA256, encodeSegments(shard.Segments),
+			shard.Checksum, encodeSegments(shard.Segments),
 		},
 	}); err != nil {
 		return err
@@ -159,7 +159,7 @@ func ReadDataset(dir string) ([]ShardRecord, []ReplicaRecord, error) {
 		}
 		shards = append(shards, ShardRecord{
 			DatasetUID: row[0], DatasetKey: row[1], DatasetSeq: seq, Type: row[3],
-			LogicalPath: row[4], FileSize: size, SHA256: row[6], Segments: segs,
+			LogicalPath: row[4], FileSize: size, Checksum: row[6], Segments: segs,
 		})
 	}
 
@@ -203,7 +203,7 @@ func WriteArcset(dir string, shards []ShardRecord, replicas []ReplicaRecord) err
 		rows = append(rows, []string{
 			strconv.FormatInt(s.ArcsetID, 10), strconv.Itoa(s.GroupNo),
 			strconv.Itoa(s.StripeSeq), strconv.Itoa(s.Partition), strconv.Itoa(s.Pos),
-			s.Type, s.LogicalPath, strconv.FormatInt(s.FileSize, 10), s.SHA256,
+			s.Type, s.LogicalPath, strconv.FormatInt(s.FileSize, 10), s.Checksum,
 			strconv.FormatInt(s.PaddedSize, 10), strconv.FormatInt(s.OriginalSize, 10),
 		})
 	}
@@ -237,7 +237,7 @@ func WriteArcsetDataShards(dir string, shards []ShardRecord, replicas []ReplicaR
 			shard.DatasetUID, shard.DatasetKey, strconv.Itoa(shard.DatasetSeq),
 			strconv.Itoa(shard.GroupNo), strconv.Itoa(shard.StripeSeq),
 			strconv.Itoa(shard.Partition), strconv.Itoa(shard.Pos), shard.Type,
-			shard.LogicalPath, strconv.FormatInt(shard.FileSize, 10), shard.SHA256,
+			shard.LogicalPath, strconv.FormatInt(shard.FileSize, 10), shard.Checksum,
 			strconv.FormatInt(shard.PaddedSize, 10), strconv.FormatInt(shard.OriginalSize, 10),
 		})
 	}
@@ -259,7 +259,7 @@ func ReadArcsetData(dir string) ([]ShardRecord, []ReplicaRecord, error) {
 			return nil, nil, fmt.Errorf("invalid recovered DATA row: got %d columns", len(row))
 		}
 		s := ShardRecord{
-			DatasetUID: row[0], DatasetKey: row[1], Type: row[7], LogicalPath: row[8], SHA256: row[10],
+			DatasetUID: row[0], DatasetKey: row[1], Type: row[7], LogicalPath: row[8], Checksum: row[10],
 		}
 		s.DatasetSeq, _ = strconv.Atoi(row[2])
 		s.GroupNo, _ = strconv.Atoi(row[3])
@@ -289,7 +289,7 @@ func ReadArcset(dir string) ([]ShardRecord, []ReplicaRecord, error) {
 		if len(row) < 11 {
 			return nil, nil, fmt.Errorf("invalid %s row: got %d columns", ShardsFile, len(row))
 		}
-		s := ShardRecord{Type: row[5], LogicalPath: row[6], SHA256: row[8]}
+		s := ShardRecord{Type: row[5], LogicalPath: row[6], Checksum: row[8]}
 		s.ArcsetID, _ = strconv.ParseInt(row[0], 10, 64)
 		s.GroupNo, _ = strconv.Atoi(row[1])
 		s.StripeSeq, _ = strconv.Atoi(row[2])

@@ -79,7 +79,7 @@ func createCmd() *cobra.Command {
 	cmd.Flags().Int("group-index", 1, "capture group index used as group key")
 	cmd.Flags().Int("group-size", 0, "max files per shard within a group (0=unlimited)")
 	cmd.Flags().String("plan-file", "", "optional app-generated shard plan (TSV)")
-	cmd.Flags().String("io-mode", "", "stream (default, no source SHA) or legacy (compute source SHA)")
+	cmd.Flags().String("io-mode", "", "stream (default, no source checksum) or legacy (compute source checksum)")
 	return cmd
 }
 

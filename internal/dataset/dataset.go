@@ -14,11 +14,11 @@ type Dataset struct {
 
 // File represents a row in the t_file table.
 type File struct {
-	FilePath string
-	FileSize int64
-	Metadata map[string]any
-	Checksum string
-	Dataset  int
+	FilePath string         `json:"file_path"`
+	FileSize int64          `json:"file_size"`
+	Metadata map[string]any `json:"metadata,omitempty"`
+	Checksum string         `json:"checksum"`
+	Dataset  int            `json:"dataset"`
 }
 
 // SegmentDesc describes a file portion to be packed into a shard.

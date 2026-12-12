@@ -175,7 +175,7 @@ type datasetShardResponse struct {
 	FileSize     int64                 `json:"file_size"`
 	Type         string                `json:"type"`
 	State        string                `json:"state"`
-	Checksum     string                `json:"sha256"`
+	Checksum     string                `json:"checksum"`
 	Metadata     map[string]any        `json:"metadata,omitempty"`
 	Segments     []datasetShardSegment `json:"segments"`
 	SegmentCount int                   `json:"segment_count"`
@@ -193,7 +193,7 @@ type datasetShardSummary struct {
 	FileSize     int64  `json:"file_size"`
 	Type         string `json:"type"`
 	State        string `json:"state"`
-	Checksum     string `json:"sha256"`
+	Checksum     string `json:"checksum"`
 	SegmentCount int    `json:"segment_count"`
 	ReplicaCount int    `json:"replica_count"`
 }

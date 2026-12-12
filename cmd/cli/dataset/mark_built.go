@@ -38,6 +38,6 @@ func markBuiltCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite")
-	cmd.Flags().String("io-mode", "", "stream (default, metadata checks) or legacy (re-read SHA)")
+	cmd.Flags().String("io-mode", "", "stream (default, metadata checks) or legacy (re-read checksum)")
 	return cmd
 }

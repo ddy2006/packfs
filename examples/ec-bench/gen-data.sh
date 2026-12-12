@@ -79,17 +79,13 @@ for cmd in openssl head stat date; do
         exit 2
     fi
 done
-if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
-    echo "ERROR: need sha256sum or shasum" >&2
+if ! command -v b3sum >/dev/null 2>&1; then
+    echo "ERROR: need b3sum for BLAKE3 checksums" >&2
     exit 2
 fi
 
-sha256_file() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
-    else
-        shasum -a 256 "$1" | awk '{print $1}'
-    fi
+checksum_file() {
+    b3sum "$1" | awk '{print $1}'
 }
 
 stat_bytes() {
@@ -112,7 +108,7 @@ START_TS=$(date +%s)
     echo "stripe_seq=$STRIPE_SEQ variation_pct=$VARIATION_PCT ext=$EXT"
 } | tee "$LOG"
 
-printf 'partition\tstripe_seq\tpos\tdataset_key\ttype\tpath\tbytes\tsha256\n' > "$MANIFEST"
+printf 'partition\tstripe_seq\tpos\tdataset_key\ttype\tpath\tbytes\tchecksum\n' > "$MANIFEST"
 
 for i in $(seq 0 $((FILES - 1))); do
     part=$(printf '%02d' "$i")
@@ -149,7 +145,7 @@ for i in $(seq 0 $((FILES - 1))); do
         fi
     fi
 
-    sum=$(sha256_file "$path")
+    sum=$(checksum_file "$path")
     printf '%s\t%s\t%s\t%s\tDATA\t%s\t%s\t%s\n' \
         "$part" "$STRIPE_SEQ" "$i" "$DATASET_KEY" "$rel" "$actual" "$sum" \
         >> "$MANIFEST"

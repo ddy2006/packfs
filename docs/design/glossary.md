@@ -49,8 +49,8 @@
 | **status** | arcset 生命周期：`building` / `completed`；不再有 `defined` | — |
 | **build_phase** | `building` 下的阶段：`data` / `ec` / `none`；查询时由 stripe 状态派生，不存 `t_arcset` | — |
 | **health** | arcset 健康状态：`ok` / `degraded` / `failed`；由外部全量校验/恢复编排维护 | — |
-| **completed** | 布局完整、可导出；由 `arcset complete` 设置，不表示全量 SHA/EC 校验通过；仍可 append / expand，不是封存态 | — |
-| **complete** | 控制面命令：检查 DATA 行数、stripe 完整性和 SHA 字段后置 `completed`；不读 shard、不改 health | — |
+| **completed** | 布局完整、可导出；由 `arcset complete` 设置，不表示全量 checksum/EC 校验通过；仍可 append / expand，不是封存态 | — |
+| **complete** | 控制面命令：检查 DATA 行数、stripe 完整性和 checksum 字段后置 `completed`；不读 shard、不改 health | — |
 | **parity_degraded** | EC/PAD 缺失或已知损坏的派生展示字段；查询时由 stripe `ec_state` 计算，不存 `t_arcset` | — |
 | **import-parity** | arcset 控制面命令：消费 `stripe ec` / `stripe pad` 结果，登记 EC/PAD 行和副本；替代旧 `import-ec` | — |
 | **import-recovered** | arcset 控制面命令：消费 `stripe recover` 的 DATA 结果，更新已有 DATA 行；替代旧 `import-shard --metadata-dir` | — |

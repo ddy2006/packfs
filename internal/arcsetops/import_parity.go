@@ -113,7 +113,7 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 				"padded_size":   rec.PaddedSize,
 				"original_size": rec.OriginalSize,
 			}
-			sha := rec.SHA256
+			sum := rec.Checksum
 			row := &arcset.ShardRow{
 				StripeID:  st.ID,
 				ArcsetID:  arcsetID,
@@ -125,7 +125,7 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 				FileSize:  rec.FileSize,
 				Type:      rec.Type,
 				Metadata:  meta,
-				SHA256:    &sha,
+				Checksum:  &sum,
 			}
 			if err := store.InsertShard(ctx, row); err != nil {
 				return imported, err

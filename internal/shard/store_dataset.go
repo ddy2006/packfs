@@ -47,11 +47,11 @@ func (s *DatasetStore) CreateShard(ctx context.Context, sh *Shard) error {
 
 	metadataJSON, _ := json.Marshal(sh.Metadata)
 	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO t_shard (seq, logical_path, state, file_size, type, metadata, sha256, last_check, dataset)
+		`INSERT INTO t_shard (seq, logical_path, state, file_size, type, metadata, checksum, last_check, dataset)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(dataset, logical_path) DO UPDATE SET
 		   seq=excluded.seq, state=excluded.state, file_size=excluded.file_size,
-		   type=excluded.type, metadata=excluded.metadata, sha256=excluded.sha256,
+		   type=excluded.type, metadata=excluded.metadata, checksum=excluded.checksum,
 		   last_check=excluded.last_check`,
 		sh.Seq, sh.FilePath, sh.State, sh.FileSize, sh.Type, string(metadataJSON),
 		sh.Checksum, nullTimeValue(sh.LastCheck), datasetID)
@@ -91,7 +91,7 @@ func (s *DatasetStore) ReplaceSegments(ctx context.Context, shardID int, segs []
 func (s *DatasetStore) FindByDataset(ctx context.Context, datasetID int) ([]*Shard, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
-		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''),
+		        type, COALESCE(metadata,'{}'), COALESCE(checksum,''),
 		        COALESCE(last_check,''), dataset
 		 FROM t_shard WHERE dataset = ? ORDER BY seq, logical_path`, datasetID)
 	if err != nil {
@@ -117,7 +117,7 @@ func (s *DatasetStore) ListShardsPage(ctx context.Context, datasetID int, state 
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
-		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''),
+		        type, COALESCE(metadata,'{}'), COALESCE(checksum,''),
 		        COALESCE(last_check,''), dataset
 		 FROM t_shard WHERE `+where+`
 		 ORDER BY seq, logical_path LIMIT ? OFFSET ?`, pageArgs...)
@@ -221,7 +221,7 @@ func (s *DatasetStore) FindBySeq(ctx context.Context, datasetID, seq int) (*Shar
 	var lastCheck string
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
-		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''),
+		        type, COALESCE(metadata,'{}'), COALESCE(checksum,''),
 		        COALESCE(last_check,''), dataset
 		 FROM t_shard WHERE dataset = ? AND seq = ?`, datasetID, seq).Scan(
 		&sh.ID, &sh.Seq, &sh.FilePath, &sh.State, &sh.FileSize, &sh.Type,
@@ -245,10 +245,10 @@ func (s *DatasetStore) FindBySeq(ctx context.Context, datasetID, seq int) (*Shar
 }
 
 // MarkPacked updates one shard with the result of a data-plane pack.
-func (s *DatasetStore) MarkPacked(ctx context.Context, shardID int, fileSize int64, sha256 string) error {
+func (s *DatasetStore) MarkPacked(ctx context.Context, shardID int, fileSize int64, checksum string) error {
 	_, err := s.DB.ExecContext(ctx,
-		`UPDATE t_shard SET state='packed', file_size=?, sha256=?, last_check=?
-		 WHERE id=?`, fileSize, sha256, time.Now(), shardID)
+		`UPDATE t_shard SET state='packed', file_size=?, checksum=?, last_check=?
+		 WHERE id=?`, fileSize, checksum, time.Now(), shardID)
 	return errors.WrapE(err, "mark shard packed", "shard_id", shardID)
 }
 
@@ -280,7 +280,7 @@ func (s *DatasetStore) FindByFilePath(ctx context.Context, datasetID int, filePa
 	var metadataBytes []byte
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT id, seq, logical_path, COALESCE(state,'packed'), COALESCE(file_size,0),
-		        type, COALESCE(metadata,'{}'), COALESCE(sha256,''), dataset
+		        type, COALESCE(metadata,'{}'), COALESCE(checksum,''), dataset
 		 FROM t_shard WHERE dataset = ? AND logical_path = ?`,
 		datasetID, filePath).Scan(
 		&sh.ID, &sh.Seq, &sh.FilePath, &sh.State, &sh.FileSize, &sh.Type,

@@ -13,17 +13,18 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 | 包 | 存储 | 说明 |
 |----|--------|------|
+| `checksum` | 无 | BLAKE3-256 算法常量、hasher、官方测试向量 |
 | `dataset` | dataset SQLite：`t_dataset`、`t_file`、`t_shard`(DATA)、`t_shard_replica`、`t_segment` | 不可变文件集合，`CreateFromDir` 扫描目录创建计划 |
 | `datasetops` | dataset SQLite | CLI/API 共享的 create、import-shard、mark-built、scan |
 | `arcset` | PG：`t_arcset`、`t_dataset_ref`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`、`t_shard_replica` | 多 dataset 的聚合容器；`t_shard` 只引用 `t_stripe` |
 | `arcsetops` | PG + dataset SQLite | CLI/API 共享的 create、append、complete、expand |
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
-| `shardio` | 文件 | bin 打包双路径、分块 I/O、buffer 复用、写时 SHA、原子发布 |
+| `shardio` | 文件 | bin 打包双路径、分块 I/O、buffer 复用、写时 checksum、原子发布 |
 | `builddata` | dataset SQLite + PG | 按 `dataset_seq` 计算 logical placement；目标槽位为 PAD 时替换并失效 EC；只写元数据，不移动文件 |
 | `recoverec` | PG + 文件 | 流式恢复；`RunStripe` 按 stripe 恢复全部坏 DATA |
-| `validate` | PG + 文件 | stripe 级 DATA SHA；不读 EC、不做 RS；不写 health/status（见 `docs/design/validate.md`） |
+| `validate` | PG + 文件 | stripe 级 DATA checksum；不读 EC、不做 RS；不写 health/status（见 `docs/design/validate.md`） |
 | `stripeops` | PG | `stripe list/show` 只读查询与派生状态 |
-| `shardverify` | 文件 | DATA/EC/PAD 逐副本校验；priority 回退、SHA、PAD `size=0`；供 verify/validate/recover 共用 |
+| `shardverify` | 文件 | DATA/EC/PAD 逐副本校验；priority 回退、checksum、PAD `size=0`；供 verify/validate/recover 共用 |
 | `export` | PG | 生成 arcset.json |
 | `fuse` | dataset SQLite + PG + 文件 | 只读 FUSE 索引、目录树、segment 读取 |
 | `fsops` | dataset SQLite + PG + OS 挂载表 | CLI/API 共享的挂载准备、OS 挂载表、卸载 |

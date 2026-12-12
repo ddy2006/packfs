@@ -101,7 +101,7 @@ func verifyCmd() *cobra.Command {
 	cmd.Flags().Int("group", -1, "filter by group number (arcset scope)")
 	cmd.Flags().Int("stripe-seq", -1, "filter by stripe sequence (arcset scope)")
 	cmd.Flags().Int("pos", -1, "filter by position (arcset scope)")
-	cmd.Flags().Bool("checksum", false, "recompute SHA-256 for DATA/EC shards")
+	cmd.Flags().Bool("checksum", false, "recompute BLAKE3 checksums for DATA/EC shards")
 	cmd.Flags().Bool("json", true, "output JSON")
 	return cmd
 }

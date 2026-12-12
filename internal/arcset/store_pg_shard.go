@@ -27,13 +27,13 @@ type ShardRow struct {
 	FileSize  int64
 	Type      string
 	Metadata  map[string]any
-	SHA256    *string
+	Checksum  *string
 	LastCheck *time.Time
 }
 
 const shardSelect = `SELECT sh.id, st.arcset, sh.stripe, sh.dataset_ref, sh.dataset_key,
 	sh.seq, st.stripe_seq, st.group_no, sh.pos, sh.partition, sh.logical_path,
-	sh.file_size, sh.type, COALESCE(sh.metadata,'{}'::jsonb), sh.sha256, sh.last_check
+	sh.file_size, sh.type, COALESCE(sh.metadata,'{}'::jsonb), sh.checksum, sh.last_check
 	FROM t_shard sh
 	JOIN t_stripe st ON st.id = sh.stripe`
 
@@ -42,7 +42,7 @@ func scanShard(row pgx.Row) (*ShardRow, error) {
 	var metadata []byte
 	err := row.Scan(&sh.ID, &sh.ArcsetID, &sh.StripeID, &sh.DatasetRef, &sh.DatasetKey,
 		&sh.Seq, &sh.StripeSeq, &sh.GroupNo, &sh.Pos, &sh.Partition, &sh.FilePath,
-		&sh.FileSize, &sh.Type, &metadata, &sh.SHA256, &sh.LastCheck)
+		&sh.FileSize, &sh.Type, &metadata, &sh.Checksum, &sh.LastCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -154,11 +154,11 @@ func (s *PGStore) InsertShard(ctx context.Context, sh *ShardRow) error {
 	err := s.Pool.QueryRow(ctx,
 		`INSERT INTO t_shard
 		   (stripe, dataset_ref, dataset_key, seq, type, logical_path, file_size,
-		    sha256, metadata, partition, pos, last_check)
+		    checksum, metadata, partition, pos, last_check)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12)
 		 RETURNING id`,
 		sh.StripeID, sh.DatasetRef, sh.DatasetKey, sh.Seq, sh.Type, sh.FilePath,
-		sh.FileSize, sh.SHA256, string(metadata), *sh.Partition, *sh.Pos,
+		sh.FileSize, sh.Checksum, string(metadata), *sh.Partition, *sh.Pos,
 		sh.LastCheck).Scan(&id)
 	if err != nil {
 		return fmt.Errorf("insert shard %s: %w", sh.FilePath, err)
@@ -177,11 +177,11 @@ func (s *PGStore) UpdateShardData(ctx context.Context, sh *ShardRow) error {
 	metadata, _ := json.Marshal(sh.Metadata)
 	_, err := s.Pool.Exec(ctx,
 		`UPDATE t_shard SET stripe=$2, dataset_ref=$3, dataset_key=$4, seq=$5,
-		 type=$6, logical_path=$7, file_size=$8, sha256=$9, metadata=$10::jsonb,
+		 type=$6, logical_path=$7, file_size=$8, checksum=$9, metadata=$10::jsonb,
 		 partition=$11, pos=$12
 		 WHERE id=$1`,
 		sh.ID, sh.StripeID, sh.DatasetRef, sh.DatasetKey, sh.Seq,
-		sh.Type, sh.FilePath, sh.FileSize, sh.SHA256, string(metadata),
+		sh.Type, sh.FilePath, sh.FileSize, sh.Checksum, string(metadata),
 		*sh.Partition, *sh.Pos)
 	if err != nil {
 		return fmt.Errorf("update shard %s: %w", sh.FilePath, err)

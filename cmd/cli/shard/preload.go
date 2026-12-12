@@ -67,7 +67,7 @@ func preloadCmd() *cobra.Command {
 			shardRec := shardmeta.ShardRecord{
 				DatasetUID: res.DatasetUID, DatasetKey: res.DatasetKey,
 				DatasetSeq: res.Seq, Type: "DATA", LogicalPath: res.LogicalPath,
-				FileSize: res.FileSize, SHA256: res.SHA256, Segments: res.Segments,
+				FileSize: res.FileSize, Checksum: res.Checksum, Segments: res.Segments,
 			}
 			if err := shardmeta.WriteDataset(metadataOut, shardRec, res.Replicas); err != nil {
 				return err
@@ -79,7 +79,7 @@ func preloadCmd() *cobra.Command {
 				"logical_path": res.LogicalPath,
 				"source_path":  res.OutputPath,
 				"file_size":    res.FileSize,
-				"sha256":       res.SHA256,
+				"checksum":     res.Checksum,
 				"metadata_out": metadataOut,
 			})
 		},

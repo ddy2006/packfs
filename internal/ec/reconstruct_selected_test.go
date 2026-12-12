@@ -2,8 +2,8 @@ package ec
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
+	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,7 +64,7 @@ func TestReconstructSelectedMinimalSurvivorsData(t *testing.T) {
 		t.Fatalf("survivors=%d want %d", len(survivors), k)
 	}
 	outputs := []PositionedFile{{Pos: lostPos, File: files[lostPos]}}
-	want := map[int]string{lostPos: fmt.Sprintf("%x", sha256.Sum256(data[lostPos]))}
+	want := map[int]string{lostPos: fmt.Sprintf("%x", checksum.Sum256(data[lostPos]))}
 
 	if _, err := ReconstructStripeStreamingHashedSelected(survivors, outputs, k, m, padded, chunk,
 		map[int]string{lostPos: "deadbeef"}); err == nil {
@@ -135,7 +135,7 @@ func TestReconstructSelectedSerialAndParallel(t *testing.T) {
 		{Pos: k, File: files[k]},
 	}
 	outputs := []PositionedFile{{Pos: lostPos, File: files[lostPos]}}
-	want := map[int]string{lostPos: fmt.Sprintf("%x", sha256.Sum256(data[lostPos]))}
+	want := map[int]string{lostPos: fmt.Sprintf("%x", checksum.Sum256(data[lostPos]))}
 
 	for _, procs := range []int{1, 4} {
 		old := runtime.GOMAXPROCS(procs)
