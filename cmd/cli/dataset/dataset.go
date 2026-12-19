@@ -17,10 +17,12 @@ func Command() *cobra.Command {
 	cmd.AddCommand(addReplicaCmd())
 	cmd.AddCommand(removeReplicaCmd())
 	cmd.AddCommand(markBuiltCmd())
+	cmd.AddCommand(deleteCmd())
 	cmd.AddCommand(registerCmd())
 	cmd.AddCommand(syncCmd())
 	cmd.AddCommand(touchAccessCmd())
 	cmd.AddCommand(listShardsCmd())
+	cmd.AddCommand(listFilesCmd())
 	cmd.AddCommand(listCmd())
 	return cmd
 }
