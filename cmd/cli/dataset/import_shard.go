@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/db"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -28,7 +29,16 @@ func importShardCmd() *cobra.Command {
 			if err != nil {
 				return errors.WrapE(err, "resolve dataset sqlite path")
 			}
-			res, err := datasetops.ImportShard(context.Background(), absDB, metadataDir)
+			ctx := context.Background()
+			pool, err := db.OpenOptionalPostgres(ctx)
+			if err != nil {
+				return errors.WrapE(err, "open postgres")
+			}
+			if pool != nil {
+				defer pool.Close()
+			}
+			res, err := datasetops.ImportShardWithOptions(ctx, absDB, metadataDir,
+				datasetops.ImportOptions{Pool: pool})
 			if err != nil {
 				return err
 			}

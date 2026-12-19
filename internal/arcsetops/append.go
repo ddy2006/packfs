@@ -10,6 +10,7 @@ import (
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/datasetreg"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -72,6 +73,9 @@ func Append(ctx context.Context, pool *pgxpool.Pool, opts AppendOptions) (*Appen
 	})
 	if err != nil {
 		return nil, fmt.Errorf("append dataset: %w", err)
+	}
+	if _, err := datasetreg.Sync(ctx, pool, absPath); err != nil {
+		return nil, fmt.Errorf("register dataset summary: %w", err)
 	}
 	return &AppendResult{Relation: rel, Dataset: ds, DatasetKey: rel.DatasetKey}, nil
 }

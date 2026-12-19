@@ -269,6 +269,9 @@ func (fh *fileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.Re
 	if len(readBuf) == 0 {
 		return nil, 0
 	}
+	for _, seg := range fh.segments {
+		fh.idx.touchAccess(seg.DatasetUID)
+	}
 	return fuse.ReadResultData(readBuf), 0
 }
 

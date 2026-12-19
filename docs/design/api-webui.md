@@ -31,6 +31,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - **API 负责**：dataset/arcset 元数据导入、副本登记、mark-built、validate、complete、export，只读列表/详情/布局/fsck，以及预定义的串行 workflow job。
 - **API 不负责**：FUSE 挂载/卸载、并行/分布式调度、失败续跑。job 的数据面步骤调用 `packfs` CLI，但只接受预定义 job 类型，不提供任意命令代理。
 - `mark-built`、`validate`、`fsck` 和 job 数据面步骤会读取本地 shard 文件；`packfs-webui` 必须能访问这些路径，否则返回错误。
+- WebUI 配置 PG 时，`POST /api/datasets`、`import-shard`、`mark-built` 以及 pipeline 的对应步骤会同步 `t_dataset_ref` / `t_dataset_shard_summary` 摘要；未配置 PG 时仍只操作本地 SQLite。历史 dataset 用 CLI `dataset register` / `dataset sync` 补登记。
 - 导入、append、validate 等重复调用不产生重复行；`POST /api/datasets` 和 `POST /api/arcsets` 是创建操作，不是幂等。
 - WebUI 与 CLI 共用 `datasetops` / `arcsetops` / placement / EC / validate / complete / export 逻辑；WebUI 只调用控制面操作，`shard pack` / `stripe ec` / `shard copy` 等数据面命令由 job/worker 执行，挂载/卸载仍由 CLI 触发。
 

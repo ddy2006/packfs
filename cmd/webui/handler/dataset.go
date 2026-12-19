@@ -97,6 +97,7 @@ func (s *Server) createDataset(w http.ResponseWriter, r *http.Request) {
 		Compress:      req.Compress,
 		ShardMaxBytes: req.ShardMaxBytes,
 		PlanFile:      req.PlanFile,
+		Pool:          s.Pool,
 	})
 	if err != nil {
 		writeOpError(w, err)
@@ -516,7 +517,8 @@ func (s *Server) importDatasetShard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "metadata_dir is required")
 		return
 	}
-	res, err := datasetops.ImportShard(r.Context(), dataset.DBPath(s.DBDir, uid), req.MetadataDir)
+	res, err := datasetops.ImportShardWithOptions(r.Context(), dataset.DBPath(s.DBDir, uid),
+		req.MetadataDir, datasetops.ImportOptions{Pool: s.Pool})
 	if err != nil {
 		writeOpError(w, err)
 		return
@@ -532,7 +534,8 @@ func (s *Server) markDatasetBuilt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ds, count, err := datasetops.MarkBuilt(r.Context(), dataset.DBPath(s.DBDir, uid))
+	ds, count, err := datasetops.MarkBuiltWithOptions(r.Context(), dataset.DBPath(s.DBDir, uid),
+		datasetops.MarkBuiltOptions{Pool: s.Pool})
 	if err != nil {
 		writeOpError(w, err)
 		return

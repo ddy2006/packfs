@@ -21,9 +21,11 @@
 | **DATA / EC / PAD** | shard 类型：数据、校验、0 字节填充；`m=0` 时只有 DATA | — |
 | **dataset** | 不可变文件集合，生成不带分区前缀的数据 shard | — |
 | **dataset SQLite** | 每个 dataset 一个独立 SQLite 文件，默认当前目录 `./dataset.db`；保存 dataset/file/segment/DATA shard/副本 | — |
-| **PostgreSQL 全局库** | arcset 层权威库：`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`（DATA/EC/PAD）、`t_shard_replica`；`t_fs_mount` 已废弃 | — |
+| **PostgreSQL 全局库** | 全局摘要与 arcset 权威库：`t_dataset_ref`（dataset 摘要）、`t_dataset_shard_summary`（dataset 级 shard 摘要）、`t_arcset`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`（DATA/EC/PAD）、`t_shard_replica`；`t_fs_mount` 已废弃 | — |
 | **dataset_uid** | dataset 的全局标识，本地生成 UUID；写入 dataset SQLite 和 PG 的 `t_dataset_ref` | — |
-| **dataset status** | dataset SQLite 生命周期：`building` / `built`；`dataset create` 只写计划，`shard pack` + `dataset import-shard` 逐个 packed，`dataset mark-built` 置 `built` 并冻结 | — |
+| **dataset status** | dataset SQLite 生命周期：`building` / `built`；`dataset create` 只写计划，`shard pack` + `dataset import-shard` 逐个 packed，`dataset mark-built` 置 `built` 并冻结；配置 PG 时同步到 `t_dataset_ref.status` | — |
+| **t_dataset_shard_summary** | dataset 级 shard 摘要表（`dataset_ref`、`seq`、`logical_path`、`file_size`、`checksum`、`state`）；不是 arcset placement，EC/PAD 不进入此表 | — |
+| **last_access_at** | dataset 级最近实际访问时间（PG `t_dataset_ref`）；由 `dataset touch-access`、unpack/copy、FUSE 读取单调更新 | — |
 | **shard state（dataset）** | dataset `t_shard.state`：只有 `planned` / `packed`；`packing` / `failed` 不是持久状态 | — |
 | **stripe state** | `t_stripe.ec_state`：`none` / `pending` / `ready` / `stale`；`open/full/ec_ready/stale` 由 shard 计数和 `ec_state` 派生 | — |
 | **shard command** | 数据面 `shard` 命名空间：`pack` / `preload` / `unpack` / `copy` / `verify` / `path`；arcset 作用域的 `verify` 支持 stripe/pos 过滤 | — |

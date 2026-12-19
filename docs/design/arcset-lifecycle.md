@@ -122,9 +122,10 @@ seq=6  D D D D E E
 
 ### 3.1 dataset 生命周期与冻结
 
-- 每个 dataset 一个 SQLite 文件，默认当前目录的 `dataset.db`；保存 `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ 构建期 `t_shard_replica`（`mark-built` 清空）。
+- 每个 dataset 一个 SQLite 文件，默认当前目录的 `dataset.db`；保存 `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ 构建期 `t_shard_replica`（`mark-built` 清空）；应用可附加自定义表，packfs 不删除。
 - `t_dataset.status`：`building` → `built`；`dataset create` 只写计划，`shard pack` + `dataset import-shard` 逐个生成 packed shard；全部 packed 后 `dataset mark-built` 置 `built` 并冻结。
-- `arcset append` 在 PG 注册 dataset 并分配 `dataset_key` / `append_order`；允许 dataset 处于 `building`，不冻结 SQLite。
+- 配置 PG 时，`dataset create` / `import-shard` / `mark-built` 同步 `t_dataset_ref` 与 `t_dataset_shard_summary`（历史 dataset 可用 `dataset register` / `sync` 补登记）。
+- `arcset append` 复用/补登记 PG dataset 摘要并注册 `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`；允许 dataset 处于 `building`，不冻结 SQLite。
 - 不记录 relation 的 registered/absorbed 状态；arcset `t_shard` 中 DATA 行是否存在表示该 shard 是否已导入。
 - 一个 dataset SQLite 只加入一个 arcset；需要第二份归档时重新创建 dataset。
 
@@ -313,14 +314,14 @@ failed ──外部补齐 shard──> degraded
 ## 7. 阶段与校验
 
 1. **append dataset**
-   - 允许 dataset SQLite `status=building` 或 `built`；在 PG 注册 `t_dataset_ref` 与 `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
+   - 允许 dataset SQLite `status=building` 或 `built`；在 PG 复用/创建 `t_dataset_ref` 并同步 dataset/shard 摘要，写 `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
    - append 不构建 shard、不冻结 SQLite；冻结由 `dataset mark-built` 完成。
    - append 校验 dataset 的 `shard_max_bytes` 与 arcset 一致且 > 0；`arcset import-data-shard` 校验实际 shard 大小不超过该值。
    - 不因其他 stripe 正在 EC 而阻塞；替换目标 PAD 时，由 `import-data-shard` 把受影响 stripe 置为 `stale`（已有/曾有 EC）；从未有 EC 则保持 `pending`。
    - 若 arcset 为 `status=completed`，追加新 dataset 时回到 `building`。
 2. **import data**
    - `arcset import-data-shard` 每次登记一个已 packed DATA shard；直接使用 dataset SQLite 中的 shard，不重新生成。
-   - 按 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算固定逻辑槽位，创建/复用 `t_stripe`，写 PG `t_shard(DATA)`；不自动写默认副本记录；导入顺序任意。
+   - 按 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算固定逻辑槽位，创建/复用 `t_stripe`，写 PG `t_shard(DATA)`；不自动写默认副本记录；导入顺序任意。历史 dataset 缺摘要时按 `t_dataset_ref.sqlite_path` 自动补登记。
    - **不移动/复制文件**；物理文件留在原副本，跨节点/介质由 `shard copy` 或下游完成。
    - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
    - 若目标逻辑槽位已有 PAD，替换 PAD 行；已有 EC 行或 `ec_state=ready/stale` 时删除 EC 行并置 `stale`，从未有 EC 则保持 `pending`。

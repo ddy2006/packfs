@@ -12,6 +12,7 @@ import (
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/location"
 	"github.com/ddy2006/packfs/internal/shardmeta"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -61,12 +62,15 @@ func copyCmd() *cobra.Command {
 
 			var shards []location.ShardPath
 			var err error
+			var accessPool *pgxpool.Pool
+			var datasetSQLite string
 			if arcsetID > 0 {
 				pool, e := db.OpenPostgres(ctx)
 				if e != nil {
 					return errors.WrapE(e, "open postgres")
 				}
 				defer pool.Close()
+				accessPool = pool
 				shards, err = location.ResolveArcset(ctx, pool, arcsetID, filter)
 			} else {
 				if dsDB == "" {
@@ -76,9 +80,11 @@ func copyCmd() *cobra.Command {
 				if e != nil {
 					return errors.WrapE(e, "resolve dataset sqlite path")
 				}
+				datasetSQLite = absDB
 				pool := openOptionalPG(ctx)
 				if pool != nil {
 					defer pool.Close()
+					accessPool = pool
 				}
 				shards, err = location.ResolveDataset(ctx, absDB, filter, pool)
 			}
@@ -96,6 +102,19 @@ func copyCmd() *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+			if accessPool != nil {
+				if arcsetID > 0 {
+					refs := make([]int64, 0, len(shards))
+					for _, sh := range shards {
+						if sh.Type == "DATA" && sh.DatasetRef > 0 {
+							refs = append(refs, sh.DatasetRef)
+						}
+					}
+					touchDatasetRefsAccess(ctx, accessPool, refs)
+				} else if datasetSQLite != "" {
+					touchDatasetAccess(ctx, accessPool, datasetSQLite)
+				}
 			}
 
 			if metadataOut != "" {

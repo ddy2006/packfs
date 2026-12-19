@@ -95,6 +95,7 @@ func unpackCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				touchDatasetAccess(ctx, pool, absDB)
 				fmt.Printf("unpacked %d files from shard %d\n", count, seq)
 				return nil
 			}
@@ -121,6 +122,7 @@ func unpackCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			touchDatasetAccess(ctx, pool, absDB)
 			fmt.Printf("unpacked %d files from dataset %s\n", count, ds.UID)
 			return nil
 		},

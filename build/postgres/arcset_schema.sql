@@ -7,10 +7,43 @@ CREATE TABLE IF NOT EXISTS t_dataset_ref (
   uid UUID NOT NULL UNIQUE,
   name TEXT NOT NULL,
   sqlite_path TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'building'
+    CHECK (status IN ('building','built')),
+  format TEXT NOT NULL DEFAULT '',
+  compress TEXT NOT NULL DEFAULT '',
+  shard_max_bytes BIGINT NOT NULL DEFAULT 0,
+  num_files BIGINT NOT NULL DEFAULT 0,
+  total_bytes BIGINT NOT NULL DEFAULT 0,
+  shard_count INTEGER NOT NULL DEFAULT 0,
+  shard_bytes BIGINT NOT NULL DEFAULT 0,
   metadata JSONB NOT NULL DEFAULT '{}',
   create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
+  build_completed_at TIMESTAMPTZ,
+  last_access_at TIMESTAMPTZ,
   comment TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_t_dataset_ref_status ON t_dataset_ref(status);
+CREATE INDEX IF NOT EXISTS idx_t_dataset_ref_name ON t_dataset_ref(name);
+CREATE INDEX IF NOT EXISTS idx_t_dataset_ref_create_time ON t_dataset_ref(create_time);
+CREATE INDEX IF NOT EXISTS idx_t_dataset_ref_last_access_at ON t_dataset_ref(last_access_at);
+
+-- Dataset-level shard summary used for search/listing without opening
+-- dataset.db. Arcset placement (DATA/EC/PAD stripe slots) remains in t_shard.
+CREATE TABLE IF NOT EXISTS t_dataset_shard_summary (
+  dataset_ref BIGINT NOT NULL REFERENCES t_dataset_ref(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL CHECK (seq >= 0),
+  logical_path TEXT NOT NULL,
+  file_size BIGINT NOT NULL DEFAULT 0,
+  checksum TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'planned'
+    CHECK (state IN ('planned','packed')),
+  PRIMARY KEY (dataset_ref, seq),
+  UNIQUE (dataset_ref, logical_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_t_dataset_shard_summary_state
+  ON t_dataset_shard_summary(state);
 
 CREATE TABLE IF NOT EXISTS t_arcset (
   id BIGSERIAL PRIMARY KEY,
@@ -108,7 +141,7 @@ CREATE TABLE IF NOT EXISTS t_shard_replica (
   shard BIGINT NOT NULL REFERENCES t_shard(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('global','node','object')),
   node_ip TEXT,                  -- node 类型使用
-  root TEXT NOT NULL DEFAULT '', -- global 目录 / node 绝对路径 / 对象存储池名 / 离线介质编号
+  root TEXT NOT NULL DEFAULT '', -- global 目录 / node 绝对路径 / 对象存储池名
   rel_path TEXT NOT NULL DEFAULT '', -- 空=与 logical_path 相同；非空=相对根的物理路径 / 对象 key
   state TEXT NOT NULL DEFAULT 'online'
     CHECK (state IN ('online','offline','staging')),

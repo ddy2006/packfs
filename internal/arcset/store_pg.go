@@ -290,7 +290,8 @@ func (s *PGStore) AppendDataset(ctx context.Context, p AppendDatasetParams) (*Re
 		`INSERT INTO t_dataset_ref (uid, name, sqlite_path, metadata)
 		 VALUES ($1::uuid, $2, $3, $4::jsonb)
 		 ON CONFLICT (uid) DO UPDATE SET name = EXCLUDED.name,
-		   sqlite_path = EXCLUDED.sqlite_path, metadata = EXCLUDED.metadata
+		   sqlite_path = EXCLUDED.sqlite_path,
+		   metadata = t_dataset_ref.metadata || EXCLUDED.metadata
 		 RETURNING id`,
 		p.UID, p.Name, p.SQLitePath, string(dsMeta)).Scan(&datasetRefID)
 	if err != nil {

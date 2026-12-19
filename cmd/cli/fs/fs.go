@@ -9,11 +9,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
+	"github.com/ddy2006/packfs/internal/datasetreg"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/fsck"
 	"github.com/ddy2006/packfs/internal/fsops"
 	pfuse "github.com/ddy2006/packfs/internal/fuse"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -85,13 +88,33 @@ func mountCmd() *cobra.Command {
 					return err
 				}
 				index, fsName = m.Index, m.FsName
+				index.OnAccess = func(uid string) {
+					if _, err := datasetreg.TouchAccess(ctx, pool, uid, time.Now()); err != nil {
+						fmt.Fprintf(os.Stderr, "warning: update dataset last_access_at: %v\n", err)
+					}
+				}
 				close = func() error { return nil }
 			} else {
+				var pool *pgxpool.Pool
+				if p, err := db.OpenOptionalPostgres(ctx); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: postgres unavailable for access tracking: %v\n", err)
+				} else if p != nil {
+					pool = p
+					defer pool.Close()
+				}
 				m, err := fsops.OpenDataset(ctx, sourceRoot, datasetDB, datasetUID)
 				if err != nil {
 					return err
 				}
 				index, fsName = m.Index, m.FsName
+				if pool != nil {
+					sqlitePath := m.SQLitePath
+					index.OnAccess = func(_ string) {
+						if _, err := datasetreg.TouchAccessForSQLite(ctx, pool, sqlitePath, time.Now()); err != nil {
+							fmt.Fprintf(os.Stderr, "warning: update dataset last_access_at: %v\n", err)
+						}
+					}
+				}
 				close = m.Close
 			}
 			defer close()

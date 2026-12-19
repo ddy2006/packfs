@@ -13,6 +13,7 @@ import (
 
 	"github.com/ddy2006/packfs/internal/arcset"
 	"github.com/ddy2006/packfs/internal/dataset"
+	"github.com/ddy2006/packfs/internal/datasetreg"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/shard"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -141,16 +142,30 @@ func NewImporter(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Impo
 		shardCount: make(map[string]int64, len(relations)),
 	}
 	var base int64
-	for _, rel := range relations {
-		count := metaInt64(rel.Metadata, "shard_count")
+	for i := range relations {
+		rel := relations[i]
+		count := int(metaInt64(rel.Metadata, "shard_count"))
+		summary, err := datasetreg.EnsureSummary(ctx, pool, rel.UID, rel.SQLitePath, count)
+		if err != nil {
+			return nil, fmt.Errorf("register dataset %s summary: %w", rel.UID, err)
+		}
+		if summary != nil {
+			count = summary.ShardCount
+			if rel.Metadata == nil {
+				rel.Metadata = map[string]any{}
+			}
+			rel.Metadata["shard_count"] = count
+			relations[i] = rel
+		}
 		if count <= 0 {
 			return nil, fmt.Errorf("dataset %s metadata is missing shard_count", rel.UID)
 		}
 		im.byUID[rel.UID] = rel
 		im.baseOrder[rel.UID] = base
-		im.shardCount[rel.UID] = count
-		base += count
+		im.shardCount[rel.UID] = int64(count)
+		base += int64(count)
 	}
+	im.relations = relations
 	return im, nil
 }
 

@@ -78,6 +78,17 @@ func OpenPostgres(ctx context.Context) (*pgxpool.Pool, error) {
 	return OpenPostgresDSN(ctx, dsn)
 }
 
+// OpenOptionalPostgres returns nil when PACKFS_PG_URL is not configured. A
+// configured but unreachable PostgreSQL returns an error so callers do not
+// silently skip summary registration.
+func OpenOptionalPostgres(ctx context.Context) (*pgxpool.Pool, error) {
+	dsn := os.Getenv("PACKFS_PG_URL")
+	if dsn == "" {
+		return nil, nil
+	}
+	return OpenPostgresDSN(ctx, dsn)
+}
+
 // OpenPostgresDSN opens a pgx pool from an explicit DSN.
 func OpenPostgresDSN(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)

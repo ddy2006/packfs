@@ -1,6 +1,6 @@
 # PostgreSQL 元数据 schema
 
-本目录的 [`arcset_schema.sql`](arcset_schema.sql) 定义 packfs 的全局 arcset 元数据。dataset 的文件、segment 和 DATA shard 计划保存在每个 dataset 自己的 SQLite 中，不在本库。
+本目录的 [`arcset_schema.sql`](arcset_schema.sql) 定义 packfs 的全局元数据：dataset 摘要与 dataset 级 shard 摘要、arcset 布局和临时/额外副本。dataset 的文件、segment 和 DATA shard 明细仍保存在每个 dataset 自己的 SQLite 中。
 
 > 表结构按 [docs/design/objects.md](../../docs/design/objects.md) 实现：`t_stripe` 是一等对象，`t_shard` 只引用 `stripe`；`t_arcset.status` 为 `building/completed`，`build_phase` / `parity_degraded` 查询时派生。
 
@@ -12,6 +12,7 @@
 - Docker 镜像只在初始化时执行 baseline；镜像升级后需要再执行 `packfs db migrate`。
 - 已有库升级：已发布版本直接执行 `packfs db migrate`；旧库没有 `schema_migrations` 时，会把 v1 当作基线补记。
 - **2026-12 checksum 变更**：当前尚未生产发布，baseline 与 `0001_initial.sql` 已直接改为 `checksum`；2026-12-12 之前创建的开发/基准库不会通过 `db migrate` 改名，必须重建数据库或重建 Docker volume。
+- **2026-12 dataset 摘要变更**：`t_dataset_ref` 新增摘要列并新增 `t_dataset_shard_summary` 表；当前同样直接修改 baseline/`0001_initial.sql`，已有开发库必须重建。
 
 ```sh
 PACKFS_PG_URL='postgres://...' packfs db migrate
@@ -20,8 +21,8 @@ PACKFS_PG_URL='postgres://...' packfs db migrate
 
 ## 1. 作用与边界
 
-- PostgreSQL 保存 arcset 的全局身份、dataset relation、DATA/EC/PAD 布局和临时/额外物理副本。
-- 不保存 `t_file` / `t_segment`；这些在 dataset SQLite 中。
+- PostgreSQL 保存全局 dataset 摘要、dataset 级 shard 摘要、dataset relation、DATA/EC/PAD 布局和临时/额外物理副本。
+- 不保存 `t_file` / `t_segment` 或自定义索引明细；这些在 dataset SQLite 中。
 - 没有跨库外键。dataset SQLite 与 PostgreSQL 通过 `dataset_uid`（以及 `dataset_seq`）做逻辑关联。
 - `build/postgres/arcset_schema.sql` 是 v1 baseline，只用于新库初始化；后续 schema 变更写入 `internal/db/postgres_migrations/000N_*.sql`，并用 `packfs db migrate` 应用。
 - `t_fs_mount` 已废弃；新代码不写入，挂载状态以本机 OS 挂载表为准。
@@ -31,18 +32,18 @@ PACKFS_PG_URL='postgres://...' packfs db migrate
 ```text
 t_arcset 1──N t_stripe 1──N t_shard 1──N t_shard_replica
     │
-    └──1──N r_arcset_dataset_ref N──1 t_dataset_ref
+    └──1──N r_arcset_dataset_ref N──1 t_dataset_ref 1──N t_dataset_shard_summary
 
 t_dataset_ref ──(逻辑关联 dataset SQLite)
 ```
 
-`r_arcset_dataset_ref` 的 `UNIQUE(dataset_ref)` 保证一个 dataset 最多加入一个 arcset；`t_shard` 的 DATA 行指向 `t_dataset_ref`，EC/PAD 行不指向 dataset。arcset 与 shard 没有直接外键，全部经过 `t_stripe`。
+`r_arcset_dataset_ref` 的 `UNIQUE(dataset_ref)` 保证一个 dataset 最多加入一个 arcset；`t_shard` 的 DATA 行指向 `t_dataset_ref`，EC/PAD 行不指向 dataset。arcset 与 shard 没有直接外键，全部经过 `t_stripe`。`t_dataset_shard_summary` 只保存 dataset 级 shard 检索摘要，不是 arcset placement；DATA 加入 arcset 后由 `(dataset_ref, seq)` 与 `t_shard` 逻辑关联。
 
 ## 3. 表字段
 
 ### 3.1 `t_dataset_ref`
 
-全局 dataset 身份。对应 dataset SQLite 中的 `t_dataset`，但只保存跨库所需的身份和路径。
+全局 dataset 身份与检索摘要。对应 dataset SQLite 中的 `t_dataset`，同时保存不打开 `dataset.db` 即可检索的摘要字段。配置 PG 时由 `dataset create` 登记，`dataset import-shard` / `dataset mark-built` / `arcset append` 更新；历史 dataset 可用 `dataset register` / `dataset sync` 补登记。
 
 | 字段 | 类型 | 约束/默认 | 含义 |
 |------|------|-----------|------|
@@ -50,9 +51,33 @@ t_dataset_ref ──(逻辑关联 dataset SQLite)
 | `uid` | `UUID` | `NOT NULL`、`UNIQUE` | dataset 全局身份；与 dataset SQLite 的 `t_dataset.uid` 一致 |
 | `name` | `TEXT` | `NOT NULL` | dataset 展示名称；不是唯一键，也不能替代 `uid` |
 | `sqlite_path` | `TEXT` | `NOT NULL`、`UNIQUE` | dataset SQLite 的绝对路径；可随部署变化，不作为身份 |
-| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | dataset SQLite 元数据的快照；append 时写入 |
-| `create_time` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | 首次登记时间 |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'building'`，取值 `building/built` | dataset SQLite 状态快照 |
+| `format` / `compress` | `TEXT` | `NOT NULL DEFAULT ''` | shard 格式与压缩方式 |
+| `shard_max_bytes` | `BIGINT` | `NOT NULL DEFAULT 0` | dataset 分片大小上界 |
+| `num_files` / `total_bytes` | `BIGINT` | `NOT NULL DEFAULT 0` | 原始文件数与总字节数 |
+| `shard_count` / `shard_bytes` | `INTEGER` / `BIGINT` | `NOT NULL DEFAULT 0` | DATA shard 数量与物理 shard 总字节数 |
+| `metadata` | `JSONB` | `NOT NULL DEFAULT '{}'` | dataset SQLite 元数据快照；合并写入，保留 exastore 扩展键；应用扩展摘要（如自定义索引说明）随 metadata 同步，明细不进入 PG |
+| `create_time` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | dataset 创建时间；首次登记时优先取 metadata `create_time` |
+| `build_completed_at` | `TIMESTAMPTZ` | 可空 | `dataset mark-built` 完成时间 |
+| `last_access_at` | `TIMESTAMPTZ` | 可空 | dataset 级最近实际访问时间；由 `dataset touch-access` 或 packfs 访问操作单调更新 |
 | `comment` | `TEXT` | 可空 | 备注 |
+
+索引：`idx_t_dataset_ref_status`、`idx_t_dataset_ref_name`、`idx_t_dataset_ref_create_time`、`idx_t_dataset_ref_last_access_at`。
+
+### 3.1.1 `t_dataset_shard_summary`
+
+dataset 级 shard 摘要，供不打开 `dataset.db` 的列表、筛选和排序使用。它不是 arcset placement；arcset 层 DATA/EC/PAD 布局仍在 `t_shard`。
+
+| 字段 | 类型 | 约束/默认 | 含义 |
+|------|------|-----------|------|
+| `dataset_ref` | `BIGINT` | `NOT NULL`，外键 `t_dataset_ref(id)`，级联删除 | 所属 dataset |
+| `seq` | `INTEGER` | `NOT NULL`，`CHECK (seq >= 0)` | dataset 内 shard 序号 |
+| `logical_path` | `TEXT` | `NOT NULL` | dataset 逻辑路径 `<shard_name>` |
+| `file_size` | `BIGINT` | `NOT NULL DEFAULT 0` | 物理 shard 大小（planned 时通常为 0） |
+| `checksum` | `TEXT` | `NOT NULL DEFAULT ''` | shard checksum |
+| `state` | `TEXT` | `NOT NULL DEFAULT 'planned'`，取值 `planned/packed` | 构建状态 |
+
+约束：`PRIMARY KEY (dataset_ref, seq)`、`UNIQUE (dataset_ref, logical_path)`。索引：`idx_t_dataset_shard_summary_state`。
 
 ### 3.2 `t_arcset`
 
@@ -209,7 +234,7 @@ JSON 字段不是外键，键由业务代码写入。当前常用键如下。
 | `original_size` | shard 原始大小 |
 | `data_bytes` | DATA 实际数据字节数 |
 
-`t_dataset_ref.metadata` 是 dataset SQLite 元数据的快照，常用键见 [`../sqlite/README.md`](../sqlite/README.md)。
+`t_dataset_ref.metadata` 是 dataset SQLite 元数据的快照，常用键见 [`../sqlite/README.md`](../sqlite/README.md)。dataset SQLite 中的应用自定义表不会被 packfs 删除或复制到 PG；可检索摘要由应用写入 `t_dataset.metadata`（建议 `extensions.custom_indexes`），并随 metadata 快照同步到 `t_dataset_ref.metadata`。
 
 ## 5. 相关文档
 

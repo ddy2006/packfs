@@ -150,6 +150,7 @@ func OpenDataset(ctx context.Context, sourceRoot, datasetDB, datasetUID string) 
 
 	idx, err := pfuse.BuildIndex(ctx, dsDB, pfuse.MountOptions{
 		DatasetID:   ds.ID,
+		DatasetUID:  ds.UID,
 		DatasetRoot: shardRoot,
 		ShardPaths:  shardPaths,
 		Format:      format,

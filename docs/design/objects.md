@@ -24,7 +24,8 @@
 | 定义 | 不可变的文件集合，是一个逻辑归档单位 |
 | 存储 | 每个 dataset 一个 SQLite，`<dataset_uid>.db` |
 | 标识 | `dataset_uid`（UUID）、可选的 `dataset_key` |
-| 内含 | `t_file`、`t_segment`、`t_shard`（仅 DATA）、`t_shard_replica`（构建期副本，`mark-built` 清空） |
+| 内含 | `t_file`、`t_segment`、`t_shard`（仅 DATA）、`t_shard_replica`（构建期副本，`mark-built` 清空）；应用可附加自定义表 |
+| 全局摘要 | PG `t_dataset_ref`（dataset 摘要）与 `t_dataset_shard_summary`（dataset 级 shard 摘要）；配置 PG 时自动登记，供检索使用 |
 | 与 arcset 的关系 | 通过 `t_dataset_ref` + `r_arcset_dataset_ref` 逻辑关联；一个 dataset 最多加入一个 arcset |
 
 dataset SQLite 是构建期元数据：
@@ -87,7 +88,7 @@ arcset 不直接拥有 shard；对 arcset 内 shard 的查询一律经过 stripe
 
 ```text
 t_arcset
-  ├── r_arcset_dataset_ref ──> t_dataset_ref
+  ├── r_arcset_dataset_ref ──> t_dataset_ref ──1──N t_dataset_shard_summary
   └── t_stripe
         └── t_shard
               ├── (DATA) ──> t_dataset_ref

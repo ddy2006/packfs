@@ -8,6 +8,7 @@ import (
 
 	"github.com/ddy2006/packfs/internal/dataset"
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/db"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -44,7 +45,15 @@ func createCmd() *cobra.Command {
 			planFile, _ := cmd.Flags().GetString("plan-file")
 			ioMode, _ := cmd.Flags().GetString("io-mode")
 
-			result, err := datasetops.Create(context.Background(), datasetops.CreateOptions{
+			ctx := context.Background()
+			pool, err := db.OpenOptionalPostgres(ctx)
+			if err != nil {
+				return errors.WrapE(err, "open postgres")
+			}
+			if pool != nil {
+				defer pool.Close()
+			}
+			result, err := datasetops.Create(ctx, datasetops.CreateOptions{
 				RootDir:       rootDir,
 				Name:          name,
 				DatasetDB:     datasetDB,
@@ -59,6 +68,7 @@ func createCmd() *cobra.Command {
 				GroupSize:     groupSize,
 				PlanFile:      planFile,
 				IOMode:        ioMode,
+				Pool:          pool,
 			})
 			if err != nil {
 				return err

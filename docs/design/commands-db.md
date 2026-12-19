@@ -46,10 +46,13 @@
 
 | 命令 | 作用 |
 |------|------|
-| `dataset create` | 创建 SQLite，扫描文件，写 `t_file` + `t_shard(planned)` + `t_segment`；可用 `--plan-file` 应用外部计划；不打包 |
-| `dataset import-shard` | 消费 `shard pack` 结果，更新 packed 状态和构建期 dataset 副本 |
+| `dataset create` | 创建 SQLite，扫描文件，写 `t_file` + `t_shard(planned)` + `t_segment`；可用 `--plan-file` 应用外部计划；不打包；配置 PG 时登记 dataset/shard 摘要 |
+| `dataset import-shard` | 消费 `shard pack` 结果，更新 packed 状态和构建期 dataset 副本；配置 PG 时增量更新 shard 摘要 |
 | `dataset add-replica` / `remove-replica` | 构建期副本登记/删除 |
-| `dataset mark-built` | 检查全部 packed、存在性和大小，清空构建期副本，置 `built`，冻结 SQLite |
+| `dataset mark-built` | 检查全部 packed、存在性和大小，清空构建期副本，置 `built`，冻结 SQLite；配置 PG 时同步最终摘要 |
+| `dataset register` | 登记或刷新单个 dataset 的 PG 摘要（历史数据补登记） |
+| `dataset sync` | 扫描目录，批量补登记 dataset 摘要 |
+| `dataset touch-access` | 更新 dataset 级 `last_access_at`，供 packfs 直接访问和 exastore 等外部调用 |
 | `dataset list-shards` | 只读查询计划/packed 状态 |
 | `dataset list` | 扫描 dataset 目录，列出现有 dataset |
 
@@ -268,9 +271,9 @@ packfs dataset create --root-dir=DIR [--dataset-db=./dataset.db] \
 
 - 未指定 `--dataset-db` 且未设置 store root 时，在当前目录创建 `dataset.db`；`--dataset-db` 覆盖。
 - 未指定 `--dataset-db` 且设置 `PACKFS_STORE_ROOT` 或 `--store-root` 时，创建 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`，并写入 `dataset_key` / `default_root`。
-- 扫描 `--root-dir`，写 `t_file`、`t_shard(state=planned)`、`t_segment`；`status=building`。
+- 扫描 `--root-dir`，写 `t_file`、`t_shard(state=planned)`、`t_segment`；`status=building`；metadata 写入 `create_time`。
 - 默认 `stream` 不计算源文件 checksum；`legacy` 保留旧的逐文件 checksum。
-- 不生成 shard 文件；不访问 PG。
+- 不生成 shard 文件；配置 `PACKFS_PG_URL` 时登记 `t_dataset_ref` 与 `t_dataset_shard_summary`，登记失败返回错误；未配置 PG 时只写本地 SQLite。
 - 默认 shard 输出目录为 `<dataset_dir>/shard/`；`--shard-root` 覆盖。
 - `--shard-max-bytes` 必填且 > 0；加入 arcset 时还必须与 arcset 一致。
 - `--group-regex` / `--group-index` / `--group-size` 按文件名分组。
@@ -288,7 +291,7 @@ packfs dataset import-shard [--dataset-db=./dataset.db] --metadata-dir=DIR
 - 读取 `shard pack` / `shard preload` 的 `shards.tsv` + `replicas.tsv`。
 - 更新 `t_shard.state=packed`、`file_size`、`checksum`；插入构建期 `t_shard_replica`（仅 `building`）。
 - 按 `(dataset, seq)` 幂等 upsert；已有 packed 记录与 TSV checksum 不一致时拒绝。
-- 只写 dataset SQLite，不写 PG。
+- 配置 PG 时增量更新对应 `t_dataset_shard_summary` 行及 dataset 聚合字段（`shard_bytes` 等）；未配置 PG 时只写 dataset SQLite。
 
 ### 4.3 `dataset add-replica` / `remove-replica`
 
@@ -308,8 +311,10 @@ packfs dataset mark-built [--dataset-db=./dataset.db] [--io-mode=stream|legacy]
 
 - 检查所有 shard 已 packed、文件存在、大小与记录一致。
 - 默认 `stream` 不重读 shard 算 checksum；`legacy` 保留全量 checksum 校验。
-- 写 `metadata.shard_count`；置 `status=built`；冻结 SQLite（只读）。
-- 已 built 幂等；不访问 PG。
+- 写 `metadata.shard_count`、`metadata.build_completed_at`；置 `status=built`；冻结 SQLite（只读）。
+- 配置 PG 时同步 `t_dataset_ref`（`status`、`build_completed_at` 等）、shard 摘要及 metadata 扩展摘要；未配置 PG 时只写 dataset SQLite。
+- 已 built 幂等；配置 PG 时会刷新摘要。
+- dataset SQLite 中应用自定义表不会被删除或修改；其可检索摘要随 metadata 同步，明细不进入 PG。
 
 ### 4.5 `dataset list-shards` / `list`
 
@@ -320,6 +325,17 @@ packfs dataset list [--dataset-dir=DIR] [--name=...] [--status=building|built]
 
 - 只读；`list-shards` 供调度器领取任务。
 - `list` 默认扫描当前目录，并识别扁平 `<uid>.db` 和固定目录 `<dataset_key>/dataset.db`；输出 UID/名称/状态/文件数/shard 数。
+
+### 4.6 `dataset register` / `sync` / `touch-access`
+
+```sh
+packfs dataset register [--dataset-db=./dataset.db]
+packfs dataset sync [--dataset-dir=.]
+packfs dataset touch-access [--dataset-db=./dataset.db | --dataset-uid=UID]
+```
+
+- `register` / `sync` 用于历史 dataset 或未配置 PG 时创建的 dataset 补登记：从 SQLite 读取 dataset 与 shard，写入 `t_dataset_ref` 和 `t_dataset_shard_summary`；要求配置 PG。
+- `touch-access` 单调更新 dataset 级 `t_dataset_ref.last_access_at`；`--dataset-db` 模式在未登记时先补登记；`--dataset-uid` 模式要求已登记。`shard unpack`、`shard copy` 和 FUSE 实际读取会调用同一更新入口；`shard path` / `verify` / `fsck` / 列表检索不更新。
 
 ## 5. arcset 控制面
 
@@ -346,7 +362,7 @@ packfs arcset append --id=ID [--dataset-db=./dataset.db] [--dataset-key=KEY]
 
 - 读取 dataset SQLite 的计划；不要求 `status=built`，`building` 也可以 append。
 - 校验 `format` / `compress` 与 arcset 一致；dataset 的 `shard_max_bytes` 必须 > 0 且等于 arcset。
-- 写 PG `t_dataset_ref` / `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`。
+- 写 PG `t_dataset_ref` / `r_arcset_dataset_ref`，分配 `dataset_key` / `append_order`；复用已有 `t_dataset_ref` 并补全/更新 dataset 与 shard 摘要，metadata 合并不覆盖其他扩展键。
 - **不构建 shard、不冻结 SQLite**；冻结由 `dataset mark-built` 完成。
 - `completed` 且追加新 dataset 时回到 `building`；已有 relation 幂等返回。
 - 不因其他 stripe 正在 EC 而阻塞；受影响 stripe 由 `import-data-shard` 置 `stale`。
@@ -363,7 +379,7 @@ packfs arcset import-data-shard --id=ID --dataset-uid=UID --dataset-seq=N
 - 允许逻辑槽位暂时空洞；目标槽位已有 PAD 时替换该 PAD 行；若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 行并置 `stale`；若从未有 EC，保持 `pending`。
 - 拒绝 `file_size > shard_max_bytes` 的 shard；容量由逻辑槽位和该上界保证，不再逐 shard 汇总 partition 用量。
 - 创建/复用 stripe；m>0 首次写入 `ec_state=pending`，m=0 为 `none`。
-- 写 PG `t_shard(DATA)` placement；不自动写默认副本记录；幂等。
+- 写 PG `t_shard(DATA)` placement；不自动写默认副本记录；幂等。历史 dataset 若 `t_dataset_shard_summary` 缺失或 metadata 无 `shard_count`，按 `t_dataset_ref.sqlite_path` 自动补登记。
 - 不移动文件；不生成 EC；要求 arcset 为 `building`。恢复已有 DATA 用 `import-recovered`。
 - 所有 shard 是否齐由 `arcset complete` 检查；外部调度器可任意顺序循环调用本命令补漏。
 
@@ -468,7 +484,8 @@ packfs arcset export --id=ID [--target-root=DIR]
 
 | 表 | 关键字段 |
 |----|----------|
-| `t_dataset_ref` | `uid`、`name`、`sqlite_path`、`metadata` |
+| `t_dataset_ref` | `uid`、`name`、`sqlite_path`、`status`、`format`、`compress`、`shard_max_bytes`、`num_files`、`total_bytes`、`shard_count`、`shard_bytes`、`metadata`、`create_time`、`build_completed_at`、`last_access_at` |
+| `t_dataset_shard_summary` | `dataset_ref`、`seq`、`logical_path`、`file_size`、`checksum`、`state` |
 | `t_arcset` | `name`、`metadata`、`status`、`health`、`last_check`；`status` 只有 `building` / `completed`；`build_phase` / `parity_degraded` 为查询时派生，不落库 |
 | `r_arcset_dataset_ref` | `arcset`、`dataset_ref`、`dataset_key`、`append_order` |
 | `t_stripe` | `id`、`arcset`、`group_no`、`stripe_seq`、`padded_size`、`ec_state`、`metadata` |
@@ -476,6 +493,7 @@ packfs arcset export --id=ID [--target-root=DIR]
 | `t_shard_replica` | `shard`、`kind`、`node_ip`、`root`、`rel_path`、`state`、`priority`、`metadata` |
 
 - PG 的 `t_shard` 只保存 arcset 层；EC/PAD 的 `dataset_ref` 为空。
+- `t_dataset_shard_summary` 保存 dataset 级 shard 摘要（`planned/packed`），供不打开 dataset.db 的检索使用；DATA 加入 arcset 后通过 `(dataset_ref, seq)` 与 `t_shard` 逻辑关联。PG 不复制应用自定义索引明细。
 - `t_shard` 不直接引用 `arcset`，归属由 `stripe -> arcset` 表达；不再有 `group_no` / `stripe_seq` 列。
 - `logical_path` 为 arcset 规范相对路径（`<partition>/<logical_name>`）。
 - DATA 的 `file_size` / `checksum` 是 dataset 快照。

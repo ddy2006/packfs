@@ -67,8 +67,9 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 核心链路使用两层存储，见 `docs/design/storage-architecture.md`：
 
-- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica`(构建期副本，`dataset mark-built` 清空) / `t_segment`。
-- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`（临时/额外副本，`arcset complete` 清空）。副本类型为 `global`/`node`/`object`（移除 `offline`）；dataset/arcset 可用 `--shard-object-root`/`--object-root` 配置对象存储规范根（全局文件优先）。`t_fs_mount` 已废弃。
+- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica`(构建期副本，`dataset mark-built` 清空) / `t_segment`；应用可附加自定义表（packfs 不删除），可检索摘要放 `t_dataset.metadata` 随快照同步。
+- 全局元数据使用 PostgreSQL：`PACKFS_PG_URL`；保存全局 dataset 摘要 `t_dataset_ref`（含 `status`/`format`/`compress`/`shard_max_bytes`/`num_files`/`total_bytes`/`shard_count`/`shard_bytes`/`build_completed_at`/`last_access_at`/metadata 快照）、dataset 级 shard 摘要 `t_dataset_shard_summary`、`t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`（临时/额外副本，`arcset complete` 清空）。副本类型为 `global`/`node`/`object`（移除 `offline`）；dataset/arcset 可用 `--shard-object-root`/`--object-root` 配置对象存储规范根（全局文件优先）。`t_fs_mount` 已废弃。
+- 配置 PG 时，`dataset create` / `import-shard` / `mark-built` 自动登记/更新摘要；`arcset append` / `import-data-shard` 复用并补登记；历史 dataset 用 `dataset register` / `dataset sync` 补登记；`dataset touch-access` 及 unpack/copy/FUSE 读取更新 `last_access_at`。
 - 旧 `SQLITE_DB` / `~/data/packfs.db` 路径已删除；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
@@ -108,6 +109,9 @@ packfs dataset create --root-dir=/data/source --shard-max-bytes=1073741824
 packfs shard pack --dataset-seq=0 --metadata-out=/work/meta/0
 packfs dataset import-shard --metadata-dir=/work/meta/0
 packfs dataset mark-built
+packfs dataset register --dataset-db=/data/datasets/<dataset_key>/dataset.db
+packfs dataset sync --dataset-dir=/data/datasets
+packfs dataset touch-access --dataset-db=/data/datasets/<dataset_key>/dataset.db
 packfs arcset append --id=1
 packfs arcset import-data-shard --id=1 --dataset-uid=<uid> --dataset-seq=0
 
@@ -128,10 +132,10 @@ EC 后的文件命名：`<partition>/<seq>D-<dataset_key>-<原名>`（数据）/
 
 ## dataset build 完成
 
-1. `dataset create` 写计划；`shard pack` + `dataset import-shard` 逐个 packed。
-2. `dataset mark-built` 校验所有 DATA shard checksum 和数量。
+1. `dataset create` 写计划；配置 PG 时登记 dataset 摘要与 planned shard 摘要；`shard pack` + `dataset import-shard` 逐个 packed 并更新 shard 摘要。
+2. `dataset mark-built` 校验所有 DATA shard checksum 和数量，写入 `build_completed_at` 并同步最终摘要。
 3. 置 `t_dataset.status=built`，冻结 dataset SQLite；`arcset append` 不冻结。
-4. 不再使用 `dataset finalize`，不复制全局 `packfs.db`。
+4. 不再使用 `dataset finalize`，不复制全局 `packfs.db`。历史 dataset 可用 `dataset register` / `dataset sync` 补登记。
 
 ## Shard 分组逻辑
 

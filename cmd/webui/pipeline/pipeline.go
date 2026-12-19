@@ -127,6 +127,7 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 		GroupRegex:    spec.GroupRegex,
 		GroupIndex:    spec.GroupIndex,
 		GroupSize:     spec.GroupSize,
+		Pool:          r.pool,
 	})
 	if err != nil {
 		return stepError(j, err)
@@ -166,7 +167,8 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 	imported, replicas := 0, 0
 	for seq := 0; seq < shardCount; seq++ {
 		dir := filepath.Join(metaDir, fmt.Sprintf("%04d", seq))
-		res, err := datasetops.ImportShard(ctx, sqlitePath, dir)
+		res, err := datasetops.ImportShardWithOptions(ctx, sqlitePath, dir,
+			datasetops.ImportOptions{Pool: r.pool})
 		if err != nil {
 			return stepError(j, err)
 		}
@@ -178,7 +180,8 @@ func (r *Runner) Run(ctx context.Context, j *job.Job) error {
 	if err := beginStep(j, "dataset.mark_built"); err != nil {
 		return err
 	}
-	if _, count, err := datasetops.MarkBuilt(ctx, sqlitePath); err != nil {
+	if _, count, err := datasetops.MarkBuiltWithOptions(ctx, sqlitePath,
+		datasetops.MarkBuiltOptions{Pool: r.pool}); err != nil {
 		return stepError(j, err)
 	} else {
 		endStep(j, map[string]any{"shard_count": count})

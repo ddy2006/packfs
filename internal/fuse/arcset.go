@@ -144,6 +144,7 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 			}
 			virtual := filepath.ToSlash(filepath.Join(rel.DatasetKey, fp))
 			idx.Files[virtual] = append(idx.Files[virtual], SegmentLoc{
+				DatasetUID: rel.UID,
 				ShardPath:  shardPath,
 				Offset:     offset,
 				Size:       size,

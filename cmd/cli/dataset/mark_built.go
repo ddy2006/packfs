@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/ddy2006/packfs/internal/datasetops"
+	"github.com/ddy2006/packfs/internal/db"
 	"github.com/kaichao/gopkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -25,8 +26,16 @@ func markBuiltCmd() *cobra.Command {
 				return errors.WrapE(err, "resolve dataset sqlite path")
 			}
 			ioMode, _ := cmd.Flags().GetString("io-mode")
-			ds, count, err := datasetops.MarkBuiltWithOptions(context.Background(), absPath,
-				datasetops.MarkBuiltOptions{IOMode: ioMode})
+			ctx := context.Background()
+			pool, err := db.OpenOptionalPostgres(ctx)
+			if err != nil {
+				return errors.WrapE(err, "open postgres")
+			}
+			if pool != nil {
+				defer pool.Close()
+			}
+			ds, count, err := datasetops.MarkBuiltWithOptions(ctx, absPath,
+				datasetops.MarkBuiltOptions{IOMode: ioMode, Pool: pool})
 			if err != nil {
 				return err
 			}

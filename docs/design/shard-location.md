@@ -282,6 +282,7 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 - 交接前：dataset SQLite 副本是权威，用于 `shard pack` 之后、`arcset import-data-shard` 之前。
 - 交接后：位置由 PG placement 关系 + 规范路径表达；临时/额外副本可以写入 PG `t_shard_replica`，但不自动创建默认规范路径副本。
 - dataset mark-built 清空 SQLite 副本；旧冻结文件残留记录读取时忽略。
+- PG `t_dataset_shard_summary` 仅是 dataset 级 shard 检索摘要（`planned/packed`），不是 placement；未加入 arcset 的 dataset 也有摘要，DATA 加入 arcset 后与 `t_shard` 通过 `(dataset_ref, seq)` 逻辑关联，EC/PAD 不进入摘要表。
 - dataset 独立挂载时，SQLite 副本不可用且 dataset 已注册 arcset，可按 PG 关系回退 arcset 规范路径或 PG 临时副本位置；不保证 dataset 根下始终保留副本。
 - 一个 dataset 最多注册到一个 arcset（`r_arcset_dataset_ref` 对 `dataset_ref` 唯一），因此按 `dataset_uid + seq` 回退 PG 是确定的。
 

@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ddy2006/packfs/internal/dataset"
+	"github.com/ddy2006/packfs/internal/datasetreg"
 	"github.com/ddy2006/packfs/internal/db"
 	"github.com/ddy2006/packfs/internal/ec"
 	"github.com/ddy2006/packfs/internal/shard"
 	"github.com/ddy2006/packfs/internal/shardio"
 	"github.com/ddy2006/packfs/internal/shardmeta"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // CreateOptions controls dataset creation.
@@ -36,6 +39,7 @@ type CreateOptions struct {
 	GroupSize     int
 	PlanFile      string // optional app-generated shard plan (TSV)
 	IOMode        string
+	Pool          *pgxpool.Pool // optional; when non-nil register dataset summary in PG
 }
 
 // CreateResult is the outcome of dataset creation.
@@ -212,6 +216,9 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	meta["compress"] = opts.Compress
 	meta["shard_max_bytes"] = opts.ShardMaxBytes
 	meta["shard_root"] = targetRoot
+	if _, ok := meta["create_time"]; !ok {
+		meta["create_time"] = time.Now().UTC().Format(time.RFC3339)
+	}
 	if opts.ObjectRoot != "" {
 		objRoot := opts.ObjectRoot
 		if !strings.Contains(objRoot, "://") {
@@ -249,6 +256,12 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		return nil, fmt.Errorf("publish dataset sqlite: %w", err)
 	}
 	committed = true
+	if opts.Pool != nil {
+		if _, err := datasetreg.Sync(ctx, opts.Pool, sqlitePath); err != nil {
+			_ = os.Remove(sqlitePath)
+			return nil, fmt.Errorf("register dataset summary: %w", err)
+		}
+	}
 	return &CreateResult{Dataset: ds, SQLitePath: sqlitePath, ShardCount: count}, nil
 }
 
@@ -261,6 +274,11 @@ func CreateBuilt(ctx context.Context, opts CreateOptions) (*CreateResult, error)
 	}
 	if _, _, err := BuildAll(ctx, res.SQLitePath); err != nil {
 		return nil, err
+	}
+	if opts.Pool != nil {
+		if _, err := datasetreg.Sync(ctx, opts.Pool, res.SQLitePath); err != nil {
+			return nil, fmt.Errorf("register dataset summary: %w", err)
+		}
 	}
 	return res, nil
 }
@@ -343,8 +361,20 @@ type ImportResult struct {
 	Replicas   int
 }
 
+// ImportOptions controls optional PostgreSQL summary updates during import.
+type ImportOptions struct {
+	Pool *pgxpool.Pool
+}
+
 // ImportShard consumes shards.tsv/replicas.tsv and updates dataset SQLite.
 func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportResult, error) {
+	return ImportShardWithOptions(ctx, sqlitePath, metadataDir, ImportOptions{})
+}
+
+// ImportShardWithOptions consumes shards.tsv/replicas.tsv, updates dataset
+// SQLite, and optionally refreshes the PG dataset summary.
+func ImportShardWithOptions(ctx context.Context, sqlitePath, metadataDir string,
+	opts ImportOptions) (*ImportResult, error) {
 	dsDB, err := db.OpenDatasetSQLite(sqlitePath, false)
 	if err != nil {
 		return nil, fmt.Errorf("open dataset sqlite: %w", err)
@@ -373,6 +403,7 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 	}
 	shardStore := shard.NewDatasetStore(dsDB)
 	result := &ImportResult{DatasetUID: ds.UID}
+	importedSeqs := make([]int, 0, len(shards))
 	for _, rec := range shards {
 		if rec.DatasetUID != "" && rec.DatasetUID != ds.UID {
 			return nil, fmt.Errorf("metadata belongs to dataset %s, not %s", rec.DatasetUID, ds.UID)
@@ -408,6 +439,7 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 			}
 		}
 		result.Shards++
+		importedSeqs = append(importedSeqs, rec.DatasetSeq)
 	}
 
 	for _, rec := range replicas {
@@ -428,6 +460,18 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 			return nil, err
 		}
 		result.Replicas++
+	}
+	if opts.Pool != nil {
+		seen := make(map[int]bool, len(importedSeqs))
+		for _, seq := range importedSeqs {
+			if seen[seq] {
+				continue
+			}
+			seen[seq] = true
+			if _, err := datasetreg.SyncShard(ctx, opts.Pool, sqlitePath, seq); err != nil {
+				return nil, fmt.Errorf("update dataset shard summary seq=%d: %w", seq, err)
+			}
+		}
 	}
 	return result, nil
 }
@@ -527,7 +571,8 @@ func ListShards(ctx context.Context, sqlitePath, state string) ([]*shard.Shard, 
 
 // MarkBuiltOptions controls dataset finalization.
 type MarkBuiltOptions struct {
-	IOMode string // stream: metadata checks only; legacy: re-read checksum
+	IOMode string        // stream: metadata checks only; legacy: re-read checksum
+	Pool   *pgxpool.Pool // optional; when non-nil sync dataset summary in PG
 }
 
 // MarkBuilt validates all DATA shards and sets status=built.
@@ -553,6 +598,11 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 		return nil, 0, err
 	}
 	if ds.Status == "built" {
+		if opts.Pool != nil {
+			if _, err := datasetreg.Sync(ctx, opts.Pool, sqlitePath); err != nil {
+				return nil, 0, fmt.Errorf("register dataset summary: %w", err)
+			}
+		}
 		return ds, 0, nil
 	}
 	shardStore := shard.NewDatasetStore(dsDB)
@@ -634,6 +684,7 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 		ds.Metadata = map[string]any{}
 	}
 	ds.Metadata["shard_count"] = len(shards)
+	ds.Metadata["build_completed_at"] = time.Now().UTC().Format(time.RFC3339)
 	if err := store.UpdateMetadata(ctx, ds.ID, ds.Metadata); err != nil {
 		return nil, 0, fmt.Errorf("update shard_count: %w", err)
 	}
@@ -647,6 +698,11 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 		return nil, 0, fmt.Errorf("freeze dataset sqlite: %w", err)
 	}
 	ds.Status = "built"
+	if opts.Pool != nil {
+		if _, err := datasetreg.Sync(ctx, opts.Pool, sqlitePath); err != nil {
+			return nil, 0, fmt.Errorf("register dataset summary: %w", err)
+		}
+	}
 	return ds, len(shards), nil
 }
 

@@ -21,8 +21,8 @@ dataset SQLite
   └── t_shard(DATA)
         │
         └── dataset_uid ──> PG t_dataset_ref ──r_arcset_dataset_ref──> t_arcset
-                                                                          │
-                                                                          └── t_stripe
+                                │                                         │
+                                └── t_dataset_shard_summary               └── t_stripe
                                                                                 └── t_shard(DATA/EC/PAD)
                                                                                       └── t_shard_replica
 ```
@@ -30,6 +30,7 @@ dataset SQLite
 | 实体 | 存储 | 说明 |
 |------|------|------|
 | dataset | 每 dataset 一个 SQLite | 不可变文件集合，从磁盘目录递归扫描创建 |
+| dataset 摘要 / shard 摘要 | PostgreSQL | `t_dataset_ref` / `t_dataset_shard_summary`；供不打开 SQLite 的检索，配置 PG 时由 packfs 登记 |
 | arcset | PostgreSQL | 多个 dataset 的聚合容器；只直接引用 stripe |
 | stripe | PostgreSQL | 一条 k+m 条带；拥有该条带的全部 shard |
 | shard（dataset 层） | dataset SQLite | 打包后的 DATA shard，含 BLAKE3 checksum |
@@ -57,7 +58,8 @@ dataset create（计划）
 
 - dataset 与 arcset 之间用 `dataset_uid` + `dataset_seq` 逻辑关联，无跨库外键。
 - 控制面只写 SQLite/PG；数据面命令输出 TSV/文件，控制面再导入。
-- `dataset create` 写入 `metadata["shard_count"]`；`dataset mark-built` 检查实际 shard 数；`stripe validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
+- `dataset create` 写入 `metadata["shard_count"]` 等摘要；配置 PG 时自动登记 `t_dataset_ref` / `t_dataset_shard_summary`；`dataset mark-built` 检查实际 shard 数并同步最终摘要；`stripe validate` 检查选中 stripe 的 DATA 数量；全量 `shard_count` 由外部汇总。实际大于预期时告警并更新；实际小于预期报错；未设置则跳过。
+- dataset 实际读取（unpack/copy/FUSE 等）更新 PG `last_access_at`；列表/检索/`shard path`/verify/fsck 不更新。
 - `arcset complete` 只检查 PG 布局完整性并置 `completed`；不读 shard、不更新 `health`。`completed` 表示可导出，不表示全量校验通过。
 - `arcset append` 校验 dataset 与 arcset 的 `format` / `compress` / `shard_max_bytes`；`shard_max_bytes` 必须 > 0 且一致，不一致直接报错，修改参数需新建 dataset/arcset。
 - 不再使用 `dataset finalize`；首版不提供 `dataset rebuild` / `arcset rebuild`。
@@ -69,8 +71,9 @@ dataset create（计划）
 
 | 层 | 存储 | 内容 |
 |----|------|------|
-| dataset | 每个 dataset 一个 SQLite，默认 `./dataset.db` | `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ `t_shard_replica` |
-| arcset | 全局 PostgreSQL | `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`（DATA/EC/PAD）/ `t_shard_replica` |
+| dataset | 每个 dataset 一个 SQLite，默认 `./dataset.db` | `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ `t_shard_replica`；应用自定义表可选 |
+| 全局摘要 | 全局 PostgreSQL | `t_dataset_ref` / `t_dataset_shard_summary`；随 dataset 生命周期同步，支持 `last_access_at` |
+| arcset | 全局 PostgreSQL | `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`（DATA/EC/PAD）/ `t_shard_replica` |
 | 挂载 | 本机 OS 挂载表 | 不持久化；`t_fs_mount` 废弃 |
 
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。

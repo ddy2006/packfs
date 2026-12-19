@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/kaichao/gopkg/errors"
 )
 
 // SegmentLoc describes where a file segment lives on disk.
 type SegmentLoc struct {
+	DatasetUID string // owning dataset (used for access accounting)
 	ShardPath  string // absolute path to the shard file
 	Offset     int64  // byte offset within the shard file
 	Size       int64  // uncompressed data size
@@ -29,11 +32,38 @@ type Index struct {
 	Files    map[string][]SegmentLoc
 	Format   string // bin / tar
 	Compress string // "", "segment:zstd", "segment:xz", "zstd", "xz"
+
+	// OnAccess is invoked asynchronously (at most once per dataset per minute)
+	// when file data is actually read through the mount.
+	OnAccess   func(datasetUID string)
+	accessMu   sync.Mutex
+	lastAccess map[string]time.Time
+}
+
+const accessTouchInterval = time.Minute
+
+func (idx *Index) touchAccess(datasetUID string) {
+	if idx == nil || idx.OnAccess == nil || datasetUID == "" {
+		return
+	}
+	idx.accessMu.Lock()
+	if idx.lastAccess == nil {
+		idx.lastAccess = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if last, ok := idx.lastAccess[datasetUID]; ok && now.Sub(last) < accessTouchInterval {
+		idx.accessMu.Unlock()
+		return
+	}
+	idx.lastAccess[datasetUID] = now
+	idx.accessMu.Unlock()
+	go idx.OnAccess(datasetUID)
 }
 
 // MountOptions selects the dataset index to build.
 type MountOptions struct {
 	DatasetID   int
+	DatasetUID  string
 	DatasetRoot string
 	ShardPaths  map[string]string // logical shard path -> resolved physical path
 	Format      string
@@ -99,6 +129,7 @@ func BuildIndex(ctx context.Context, db *sql.DB, opts MountOptions) (*Index, err
 			shardAbs = resolved
 		}
 		idx.Files[fp] = append(idx.Files[fp], SegmentLoc{
+			DatasetUID: opts.DatasetUID,
 			ShardPath:  shardAbs,
 			Offset:     offset,
 			Size:       size,
