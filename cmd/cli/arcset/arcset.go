@@ -19,6 +19,7 @@ func Command() *cobra.Command {
 	cmd.AddCommand(importParityCmd())
 	cmd.AddCommand(addReplicaCmd())
 	cmd.AddCommand(removeReplicaCmd())
+	cmd.AddCommand(releaseDiskCmd())
 	cmd.AddCommand(completeCmd())
 	cmd.AddCommand(expandCmd())
 	cmd.AddCommand(exportCmd())

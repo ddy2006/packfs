@@ -67,6 +67,7 @@
 | `arcset import-recovered` | 消费 `stripe recover` 的 DATA 元数据，更新已有 DATA 行 |
 | `arcset import-parity` | 消费 `stripe ec` / `stripe pad` 结果，登记 EC/PAD 行；仅临时/额外副本写入 PG |
 | `arcset add-replica` / `remove-replica` | 临时/额外副本登记/删除（跳过规范默认路径） |
+| `arcset release-disk` | 释放已上带校验后的磁盘副本（删除 global/node 副本文件与 PG 副本记录，不触碰 object 副本） |
 | `arcset complete` | 检查 stripe/shard 布局、清空 PG 副本后置 `completed`；不读 shard、不改 health |
 | `arcset expand` | 显式增加分区组 |
 | `arcset export` / `list` / `show` | 只读查询与导出；`list` 只列 arcset，`show` 查看单个 arcset |
@@ -444,6 +445,15 @@ packfs arcset expand --id=ID --add-groups=N
 
 - 增加 `group_count` 和 partition；不改变已有 stripe/shard、layout。
 - 新 `partition_count` 不得超过 `partition_width` 上限。
+
+### 5.8.1 `arcset release-disk`
+
+```sh
+packfs arcset release-disk --id=ID [--partition=P] [--kind=global|node] [--dry-run]
+```
+
+- 解析 arcset shard 的可用磁盘副本（`global` / `node`），在 `--partition` 过滤范围内删除物理文件及对应 `t_shard_replica` 记录；`--dry-run` 仅统计不删除。
+- 不触碰 `object` 副本；路径必须位于副本 root 之下。用于 D2T 写带并校验成功后的磁盘副本释放。
 
 ### 5.9 `arcset export`
 
