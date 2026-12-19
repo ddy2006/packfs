@@ -46,7 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_t_shard__dataset ON t_shard(dataset);
 CREATE TABLE IF NOT EXISTS t_shard_replica (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   shard INTEGER NOT NULL REFERENCES t_shard(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('global','node','object','offline')),
+  kind TEXT NOT NULL CHECK (kind IN ('global','node','object')),
   node_ip TEXT,
   root TEXT NOT NULL DEFAULT '',
   rel_path TEXT NOT NULL DEFAULT '',

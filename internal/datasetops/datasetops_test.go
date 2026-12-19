@@ -106,7 +106,7 @@ func TestCreateBuildScanMarkBuilt(t *testing.T) {
 	}
 }
 
-func TestMarkBuiltClearsGlobalReplicaRoot(t *testing.T) {
+func TestMarkBuiltClearsBuildStageReplicas(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	src := filepath.Join(tmp, "src")
@@ -182,22 +182,8 @@ func TestMarkBuiltClearsGlobalReplicaRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var globalEmpty, globalOther, nodeRoot int
-	for _, replica := range replicas {
-		switch {
-		case replica.Kind == "global" && replica.Root == "":
-			globalEmpty++
-		case replica.Kind == "global" && replica.Root == otherDir:
-			globalOther++
-		case replica.Kind == "node" && replica.Root == shardDir:
-			nodeRoot++
-		default:
-			t.Fatalf("unexpected replica kind=%s root=%q", replica.Kind, replica.Root)
-		}
-	}
-	if globalEmpty != 1 || globalOther != 1 || nodeRoot != 1 {
-		t.Fatalf("global_empty=%d global_other=%d node_shard_root=%d replicas=%+v",
-			globalEmpty, globalOther, nodeRoot, replicas)
+	if len(replicas) != 0 {
+		t.Fatalf("built dataset should have no replica records, got %+v", replicas)
 	}
 }
 

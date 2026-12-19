@@ -37,6 +37,7 @@ func createCmd() *cobra.Command {
 				datasetDB = "./dataset.db"
 			}
 			shardRoot, _ := cmd.Flags().GetString("shard-root")
+			shardObjectRoot, _ := cmd.Flags().GetString("shard-object-root")
 			groupRegex, _ := cmd.Flags().GetString("group-regex")
 			groupIndex, _ := cmd.Flags().GetInt("group-index")
 			groupSize, _ := cmd.Flags().GetInt("group-size")
@@ -49,6 +50,7 @@ func createCmd() *cobra.Command {
 				DatasetDB:     datasetDB,
 				StoreRoot:     storeRoot,
 				TargetRoot:    shardRoot,
+				ObjectRoot:    shardObjectRoot,
 				Format:        format,
 				Compress:      compress,
 				ShardMaxBytes: shardMaxBytes,
@@ -72,6 +74,7 @@ func createCmd() *cobra.Command {
 	cmd.Flags().String("dataset-db", "", "path to dataset SQLite (default ./dataset.db or $PACKFS_STORE_ROOT/datasets/<dataset_key>/dataset.db)")
 	cmd.Flags().String("store-root", "", "store root for fixed-directory layout (default $PACKFS_STORE_ROOT)")
 	cmd.Flags().String("shard-root", "", "output root for DATA shards (default <dataset_dir>/shard)")
+	cmd.Flags().String("shard-object-root", "", "optional canonical object-storage root for DATA shards")
 	cmd.Flags().String("format", "bin", "shard format: bin / tar / iso")
 	cmd.Flags().String("compress", "", "compression: zstd / xz / segment:zstd / segment:xz")
 	cmd.Flags().Int64("shard-max-bytes", 0, "max shard size in bytes (required)")

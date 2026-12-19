@@ -42,13 +42,14 @@ func newDatasetResponse(info datasetops.Info) datasetResponse {
 }
 
 type createDatasetRequest struct {
-	RootDir       string `json:"root_dir"`
-	Name          string `json:"name"`
-	ShardRoot     string `json:"shard_root"`
-	PlanFile      string `json:"plan_file"`
-	Format        string `json:"format"`
-	Compress      string `json:"compress"`
-	ShardMaxBytes int64  `json:"shard_max_bytes"`
+	RootDir         string `json:"root_dir"`
+	Name            string `json:"name"`
+	ShardRoot       string `json:"shard_root"`
+	ShardObjectRoot string `json:"shard_object_root"`
+	PlanFile        string `json:"plan_file"`
+	Format          string `json:"format"`
+	Compress        string `json:"compress"`
+	ShardMaxBytes   int64  `json:"shard_max_bytes"`
 }
 
 func (s *Server) listDatasets(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +92,7 @@ func (s *Server) createDataset(w http.ResponseWriter, r *http.Request) {
 		Name:          req.Name,
 		DBDir:         s.DBDir,
 		TargetRoot:    req.ShardRoot,
+		ObjectRoot:    req.ShardObjectRoot,
 		Format:        req.Format,
 		Compress:      req.Compress,
 		ShardMaxBytes: req.ShardMaxBytes,
@@ -455,6 +457,10 @@ func (s *Server) deleteDatasetReplica(w http.ResponseWriter, r *http.Request) {
 	info, err := datasetops.LoadInfoByUID(r.Context(), s.DBDir, uid)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "dataset not found")
+		return
+	}
+	if info.Dataset.Status == "built" {
+		writeError(w, http.StatusConflict, "dataset is built; replica records are build-stage only")
 		return
 	}
 	dsDB, err := db.OpenDatasetSQLite(info.SQLitePath, false)

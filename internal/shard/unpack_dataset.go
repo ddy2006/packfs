@@ -20,7 +20,7 @@ type DatasetUnpackStore interface {
 // large file across multiple shards; segments are ordered by file_offset when
 // available, with append order as a fallback for old metadata.
 func unpackDatasetLegacy(ctx context.Context, store DatasetUnpackStore, datasetID int,
-	shardRoot, targetRoot, compress, format string) (int, error) {
+	shardPath func(*Shard) string, targetRoot, compress, format string) (int, error) {
 	if format == "" {
 		format = "bin"
 	}
@@ -40,7 +40,7 @@ func unpackDatasetLegacy(ctx context.Context, store DatasetUnpackStore, datasetI
 		total := 0
 		for _, sh := range shards {
 			n, err := unpackShardFileLegacy(ctx, store, sh.ID,
-				filepath.Join(shardRoot, sh.FilePath), targetRoot, compress, format)
+				shardPath(sh), targetRoot, compress, format)
 			if err != nil {
 				return total, errors.WrapE(err, "unpack shard", "path", sh.FilePath)
 			}
@@ -70,7 +70,7 @@ func unpackDatasetLegacy(ctx context.Context, store DatasetUnpackStore, datasetI
 
 	created := map[string]bool{}
 	for _, sh := range shards {
-		src, err := os.ReadFile(filepath.Join(shardRoot, sh.FilePath))
+		src, err := os.ReadFile(shardPath(sh))
 		if err != nil {
 			return len(created), errors.WrapE(err, "open shard file", "path", sh.FilePath)
 		}

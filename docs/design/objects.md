@@ -24,7 +24,7 @@
 | 定义 | 不可变的文件集合，是一个逻辑归档单位 |
 | 存储 | 每个 dataset 一个 SQLite，`<dataset_uid>.db` |
 | 标识 | `dataset_uid`（UUID）、可选的 `dataset_key` |
-| 内含 | `t_file`、`t_segment`、`t_shard`（仅 DATA）、`t_shard_replica` |
+| 内含 | `t_file`、`t_segment`、`t_shard`（仅 DATA）、`t_shard_replica`（构建期副本，`mark-built` 清空） |
 | 与 arcset 的关系 | 通过 `t_dataset_ref` + `r_arcset_dataset_ref` 逻辑关联；一个 dataset 最多加入一个 arcset |
 
 dataset SQLite 是构建期元数据：
@@ -35,7 +35,7 @@ t_dataset 1─N t_shard(DATA) 1─N t_segment N─1 t_file
 t_shard 1─N t_shard_replica
 ```
 
-`dataset mark-built` 后 SQLite 被 `chmod 0444` 冻结；交接后副本状态以 PG 为准，不再回写 dataset SQLite。
+`dataset mark-built` 校验后清空 SQLite 构建期副本记录，并被 `chmod 0444` 冻结；定稿后的 shard 按规范路径定位（全局文件优先，对象存储其次），arcset 临时/额外副本写 PG 并在 `arcset complete` 清空。
 
 ### 2.2 shard
 
@@ -45,12 +45,12 @@ t_shard 1─N t_shard_replica
 | 存储 | 文件在 POSIX 目录或下游介质；元数据在 dataset SQLite（DATA）和 PG（DATA/EC/PAD） |
 | 标识 | PG 内为 `(stripe, pos)`；DATA 另外对应 `(dataset_ref, seq)` |
 | 归属 | 恰好属于一个 stripe |
-| 副本 | `t_shard_replica`，state = online / offline / staging |
+| 副本 | `t_shard_replica`，kind = global / node / object；state = online / offline / staging；dataset 仅构建期，arcset 仅临时/额外位置 |
 
 DATA shard 同时存在于两层元数据：
 
 - dataset SQLite：构建计划、packed 状态、checksum、segment 布局；
-- PG：placement、partition、stripe/pos、全局副本。
+- PG：placement、partition、stripe/pos、临时/额外副本。
 
 EC/PAD 只存在于 PG（以及文件系统）。
 
@@ -230,8 +230,8 @@ building ──[complete]──> completed
 | 命令 | 对象 | 作用 | 状态影响 |
 |------|------|------|----------|
 | `dataset create` | dataset | 扫描源目录，写计划 | `building`，shard=planned |
-| `dataset import-shard` | dataset | 消费 `shards.tsv` / `replicas.tsv` | shard=packed，副本登记 |
-| `dataset add-replica` / `remove-replica` | dataset | 构建期副本登记/删除 | 仅副本 |
+| `dataset import-shard` | dataset | 消费 `shards.tsv` / `replicas.tsv` | shard=packed，构建期副本登记 |
+| `dataset add-replica` / `remove-replica` | dataset | 构建期副本登记/删除（`built` 后拒绝） | 仅构建期副本 |
 | `dataset mark-built` | dataset | 全部 packed 后冻结 | `building → built` |
 | `dataset list-shards` / `list` | dataset | 只读查询 | 无 |
 | `arcset create` | arcset | 建 arcset、容量和分区参数 | `building` |
@@ -239,8 +239,8 @@ building ──[complete]──> completed
 | `arcset import-data-shard` | arcset | 登记一个 packed DATA shard 的 placement | 创建 stripe，`ec_state=pending` 或 `none`；替换 PAD 时已有/曾有 EC 为 `stale`，否则 `pending` |
 | `arcset import-recovered` | arcset | 导入 `stripe recover` 的 DATA 元数据 | 更新已有 DATA 行；m>0 且已有/曾有 EC 置 `stale`，否则 `pending` |
 | `arcset import-parity` | arcset | 导入 EC/PAD 元数据 | EC 行齐全后 `ready`；仅 PAD 保持 `pending` |
-| `arcset add-replica` / `remove-replica` | arcset | 交接后副本登记/删除 | 仅副本 |
-| `arcset complete` | arcset | 检查 stripe/shard 布局 | `building → completed` |
+| `arcset add-replica` / `remove-replica` | arcset | 临时/额外副本登记/删除（跳过规范默认路径） | 仅临时/额外副本 |
+| `arcset complete` | arcset | 检查 stripe/shard 布局并清空 PG 副本 | `building → completed` |
 | `arcset expand` | arcset | 增加 group 和容量 | 不改变 status |
 | `arcset export` | arcset | 生成 `arcset.json` | 要求 `completed` |
 | `arcset list` / `show` | arcset | 只读查询 | 无 |
@@ -597,4 +597,4 @@ stripe validate
 5. WebUI/REST API 是否继续暴露 `build_phase` / `parity_degraded` 同名字段；可以保留为派生展示字段，但不重新落库。
 6. WebUI pipeline step 名是否从 `shard.ec` / `shard.pad` / `arcset.validate` 改为 `stripe.*`。
 7. 孤儿 shard 扫描是否由 `fsck` 的 arcset 级扩展实现；不放在 `stripe` 命令中。
-8. `offline` / `staging` 副本在 stripe 级恢复中的取回流程。
+8. `object` URI / `staging` 副本在 stripe 级恢复中的取回流程（`offline` 副本类型已移除）。

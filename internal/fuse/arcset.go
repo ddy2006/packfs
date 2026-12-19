@@ -109,6 +109,7 @@ func BuildArcsetIndex(ctx context.Context, pool *pgxpool.Pool, opts ArcsetMountO
 		if dsRoot == "" {
 			dsRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
 		}
+		// Keep the canonical root fallback aligned with location.ResolveDataset.
 		rows, err := dsDB.QueryContext(ctx, `
 			SELECT f.file_path, f.file_size, COALESCE(seg.offset,0),
 			       COALESCE(seg.size,0), COALESCE(seg.csize,0),

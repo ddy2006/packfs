@@ -72,18 +72,22 @@ func unpackCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				path := filepath.Join(shardRoot, sh.FilePath)
 				pool := openOptionalPG(ctx)
 				if pool != nil {
 					defer pool.Close()
 				}
 				shards, err := location.ResolveDataset(ctx, absDB, location.Filter{DatasetSeq: &seq}, pool)
-				if err == nil && len(shards) == 1 {
-					for _, r := range shards[0].Replicas {
-						if r.Available {
-							path = r.Path
-							break
-						}
+				if err != nil {
+					return err
+				}
+				if len(shards) != 1 || !shards[0].Available() {
+					return fmt.Errorf("shard %d has no available replica (NEED_STAGE)", seq)
+				}
+				path := ""
+				for _, r := range shards[0].Replicas {
+					if r.Available {
+						path = r.Path
+						break
 					}
 				}
 				count, err := shard.UnpackShardFileWithOptions(ctx, shardStore, sh.ID,
@@ -95,8 +99,25 @@ func unpackCmd() *cobra.Command {
 				return nil
 			}
 
-			count, err := shard.UnpackDatasetWithOptions(ctx, shardStore, ds.ID,
-				shardRoot, targetRoot, compress, format, unpackOpts)
+			pool := openOptionalPG(ctx)
+			if pool != nil {
+				defer pool.Close()
+			}
+			resolved, err := location.ResolveDataset(ctx, absDB, location.Filter{}, pool)
+			if err != nil {
+				return err
+			}
+			resolvedPaths := make(map[string]string, len(resolved))
+			for _, sp := range resolved {
+				for _, r := range sp.Replicas {
+					if r.Available {
+						resolvedPaths[sp.LogicalPath] = r.Path
+						break
+					}
+				}
+			}
+			count, err := shard.UnpackDatasetWithResolvedPaths(ctx, shardStore, ds.ID,
+				shardRoot, resolvedPaths, targetRoot, compress, format, unpackOpts)
 			if err != nil {
 				return err
 			}

@@ -13,7 +13,7 @@ import (
 type ReplicaRow struct {
 	ID        int64
 	ShardID   int64
-	Kind      string // global / node / object / offline
+	Kind      string // global / node / object
 	NodeIP    *string
 	Root      string
 	RelPath   string // empty means logical_path
@@ -110,6 +110,19 @@ func (s *PGStore) ListArcsetReplicas(ctx context.Context, arcsetID int64) (map[i
 		out[r.ShardID] = append(out[r.ShardID], r)
 	}
 	return out, rows.Err()
+}
+
+// DeleteArcsetReplicas removes every replica record for shards in one arcset.
+// Finalized arcsets use canonical layout paths only.
+func (s *PGStore) DeleteArcsetReplicas(ctx context.Context, arcsetID int64) (int64, error) {
+	res, err := s.Pool.Exec(ctx,
+		`DELETE FROM t_shard_replica r
+		 USING t_shard sh, t_stripe st
+		 WHERE r.shard = sh.id AND sh.stripe = st.id AND st.arcset = $1`, arcsetID)
+	if err != nil {
+		return 0, fmt.Errorf("delete arcset replicas: %w", err)
+	}
+	return res.RowsAffected(), nil
 }
 
 // DeleteShardReplicas removes all replicas of one shard.

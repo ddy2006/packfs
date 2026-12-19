@@ -91,9 +91,6 @@ func TestOpenDatasetUsesReplicaPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(altDir, shardName), data, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(shardDir, shardName)); err != nil {
-		t.Fatal(err)
-	}
 
 	if err := os.Chmod(result.SQLitePath, 0644); err != nil {
 		t.Fatal(err)
@@ -130,7 +127,7 @@ func TestOpenDatasetUsesReplicaPath(t *testing.T) {
 	if len(segs) != 1 {
 		t.Fatalf("segments for a.txt = %d", len(segs))
 	}
-	want := filepath.Join(altDir, shardName)
+	want := filepath.Join(shardDir, shardName)
 	if segs[0].ShardPath != want {
 		t.Fatalf("shard path = %q, want %q", segs[0].ShardPath, want)
 	}

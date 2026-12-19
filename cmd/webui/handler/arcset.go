@@ -118,6 +118,7 @@ func (s *Server) buildArcsetResponse(r *http.Request, a *arcset.Arcset) (arcsetR
 type createArcsetRequest struct {
 	Name              string          `json:"name"`
 	TargetRoot        string          `json:"target_root"`
+	ObjectRoot        string          `json:"object_root"`
 	EC                string          `json:"ec"`
 	Groups            int             `json:"groups"`
 	Layout            string          `json:"layout"`
@@ -153,6 +154,7 @@ func (s *Server) createArcset(w http.ResponseWriter, r *http.Request) {
 	result, err := arcsetops.Create(r.Context(), s.Pool, arcsetops.CreateOptions{
 		Name:              req.Name,
 		TargetRoot:        req.TargetRoot,
+		ObjectRoot:        req.ObjectRoot,
 		EC:                req.EC,
 		Groups:            req.Groups,
 		Layout:            req.Layout,

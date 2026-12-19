@@ -106,7 +106,7 @@ arcset:          building ──> completed
 ## 6. 分组与压缩
 
 - 分组结果直接写入 `t_shard` + `t_segment`，不再使用旧 `.def` 文件；`dataset create` 扫描源目录生成计划，`shard pack --dataset-seq=N` 生成单个 shard。
-- `dataset import-shard` 写回 packed 状态和副本；`dataset mark-built` 校验 checksum/数量并冻结 SQLite。
+- `dataset import-shard` 写回 packed 状态和构建期副本；`dataset mark-built` 校验 checksum/数量，清空 SQLite 副本记录并冻结 SQLite。
 - 压缩取值：不压缩、`zstd`、`xz`、`segment:zstd`、`segment:xz`；`zstd_seekable` 未实现。
 - 格式、分组、并行打包、ISO 与 PAD 命名见 [packaging.md](packaging.md)；命令参数见 [commands-db.md](commands-db.md)。
 

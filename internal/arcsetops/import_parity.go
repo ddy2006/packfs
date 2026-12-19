@@ -166,6 +166,9 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 		if rec.ArcsetID != 0 && rec.ArcsetID != arcsetID {
 			return imported, fmt.Errorf("metadata belongs to arcset %d, not %d", rec.ArcsetID, arcsetID)
 		}
+		if !supportedReplicaKind(rec.Kind) {
+			continue
+		}
 		row, err := store.FindShardByPlacement(ctx, arcsetID, rec.Partition, rec.StripeSeq, rec.Pos)
 		if err != nil {
 			return imported, err
@@ -173,6 +176,9 @@ func ImportParity(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metad
 		if row == nil {
 			return imported, fmt.Errorf("EC/PAD shard not found at partition=%d stripe=%d pos=%d",
 				rec.Partition, rec.StripeSeq, rec.Pos)
+		}
+		if isCanonicalArcsetReplica(a, row, rec.Kind, rec.Root, rec.RelPath) {
+			continue
 		}
 		var node *string
 		if rec.NodeIP != "" {

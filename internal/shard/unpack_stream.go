@@ -59,6 +59,27 @@ func UnpackDataset(ctx context.Context, store DatasetUnpackStore, datasetID int,
 // UnpackDatasetWithOptions extracts all files of one dataset.
 func UnpackDatasetWithOptions(ctx context.Context, store DatasetUnpackStore, datasetID int,
 	shardRoot, targetRoot, compress, format string, opts UnpackOptions) (int, error) {
+	return unpackDatasetWithResolver(ctx, store, datasetID,
+		func(sh *Shard) string { return filepath.Join(shardRoot, sh.FilePath) },
+		targetRoot, compress, format, opts)
+}
+
+// UnpackDatasetWithResolvedPaths extracts all files of one dataset using
+// resolved shard paths where available, falling back to shardRoot+logical path.
+func UnpackDatasetWithResolvedPaths(ctx context.Context, store DatasetUnpackStore,
+	datasetID int, shardRoot string, shardPaths map[string]string,
+	targetRoot, compress, format string, opts UnpackOptions) (int, error) {
+	return unpackDatasetWithResolver(ctx, store, datasetID,
+		func(sh *Shard) string {
+			if p := shardPaths[sh.FilePath]; p != "" {
+				return p
+			}
+			return filepath.Join(shardRoot, sh.FilePath)
+		}, targetRoot, compress, format, opts)
+}
+
+func unpackDatasetWithResolver(ctx context.Context, store DatasetUnpackStore, datasetID int,
+	shardPath func(*Shard) string, targetRoot, compress, format string, opts UnpackOptions) (int, error) {
 	if format == "" {
 		format = "bin"
 	}
@@ -73,10 +94,10 @@ func UnpackDatasetWithOptions(ctx context.Context, store DatasetUnpackStore, dat
 		return 0, err
 	}
 	if format != "bin" || mode.IsLegacy() {
-		return unpackDatasetLegacy(ctx, store, datasetID, shardRoot, targetRoot,
+		return unpackDatasetLegacy(ctx, store, datasetID, shardPath, targetRoot,
 			compress, format)
 	}
-	return unpackDatasetStream(ctx, store, datasetID, shardRoot, targetRoot,
+	return unpackDatasetStream(ctx, store, datasetID, shardPath, targetRoot,
 		compress, opts.ChunkSize)
 }
 
@@ -122,7 +143,7 @@ func unpackShardFileStream(ctx context.Context, store UnpackStore, shardID int,
 }
 
 func unpackDatasetStream(ctx context.Context, store DatasetUnpackStore, datasetID int,
-	shardRoot, targetRoot, compress string, chunkSize int) (int, error) {
+	shardPath func(*Shard) string, targetRoot, compress string, chunkSize int) (int, error) {
 	shards, err := store.FindByDataset(ctx, datasetID)
 	if err != nil {
 		return 0, fmt.Errorf("list dataset shards: %w", err)
@@ -151,7 +172,7 @@ func unpackDatasetStream(ctx context.Context, store DatasetUnpackStore, datasetI
 	created := map[string]bool{}
 	createdCount := 0
 	for _, sh := range shards {
-		src, cleanup, err := openUnpackSource(filepath.Join(shardRoot, sh.FilePath),
+		src, cleanup, err := openUnpackSource(shardPath(sh),
 			compress, targetRoot)
 		if err != nil {
 			return createdCount, fmt.Errorf("open shard %s: %w", sh.FilePath, err)

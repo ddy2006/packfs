@@ -122,7 +122,7 @@ seq=6  D D D D E E
 
 ### 3.1 dataset 生命周期与冻结
 
-- 每个 dataset 一个 SQLite 文件，默认当前目录的 `dataset.db`；保存 `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ `t_shard_replica`。
+- 每个 dataset 一个 SQLite 文件，默认当前目录的 `dataset.db`；保存 `t_dataset` / `t_file` / `t_segment` / `t_shard`（仅 DATA）/ 构建期 `t_shard_replica`（`mark-built` 清空）。
 - `t_dataset.status`：`building` → `built`；`dataset create` 只写计划，`shard pack` + `dataset import-shard` 逐个生成 packed shard；全部 packed 后 `dataset mark-built` 置 `built` 并冻结。
 - `arcset append` 在 PG 注册 dataset 并分配 `dataset_key` / `append_order`；允许 dataset 处于 `building`，不冻结 SQLite。
 - 不记录 relation 的 registered/absorbed 状态；arcset `t_shard` 中 DATA 行是否存在表示该 shard 是否已导入。
@@ -320,7 +320,7 @@ failed ──外部补齐 shard──> degraded
    - 若 arcset 为 `status=completed`，追加新 dataset 时回到 `building`。
 2. **import data**
    - `arcset import-data-shard` 每次登记一个已 packed DATA shard；直接使用 dataset SQLite 中的 shard，不重新生成。
-   - 按 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算固定逻辑槽位，创建/复用 `t_stripe`，写 PG `t_shard(DATA)` + `t_shard_replica`；导入顺序任意。
+   - 按 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算固定逻辑槽位，创建/复用 `t_stripe`，写 PG `t_shard(DATA)`；不自动写默认副本记录；导入顺序任意。
    - **不移动/复制文件**；物理文件留在原副本，跨节点/介质由 `shard copy` 或下游完成。
    - 一个 dataset 只加入一个 arcset；需要第二份归档时重新创建 dataset。
    - 若目标逻辑槽位已有 PAD，替换 PAD 行；已有 EC 行或 `ec_state=ready/stale` 时删除 EC 行并置 `stale`，从未有 EC 则保持 `pending`。
@@ -328,7 +328,7 @@ failed ──外部补齐 shard──> degraded
 3. **EC/PAD**
    - `m=0` 时没有 EC/PAD：`import-data-shard` 后即可 `arcset complete`；`stripe validate` 只报告 stripe DATA。
    - `m>0` 时数据命令 `stripe ec` 按 stripe 生成 EC，`stripe pad` 为不满 stripe 生成 0 字节 PAD；两者都不写 PG。
-   - `arcset import-parity` 消费 EC/PAD 元数据，写/替换 PG `t_shard(EC/PAD)` + `t_shard_replica`；EC 行齐全后把该 stripe `ec_state` 置为 `ready`，只导入 PAD 时保持 `pending`。
+   - `arcset import-parity` 消费 EC/PAD 元数据，写/替换 PG `t_shard(EC/PAD)`；仅临时/额外副本写入 `t_shard_replica`；EC 行齐全后把该 stripe `ec_state` 置为 `ready`，只导入 PAD 时保持 `pending`；`arcset complete` 清空 arcset 的 PG 副本记录。
    - DATA 不在本节点时先用 `shard path` 查看副本，必要时 `shard copy` staging；不可访问则 `NEED_STAGE`。
    - 按 [ec-streaming.md](ec-streaming.md) 分块流式编码，禁止整 shard 读入内存；同一 stripe 重跑必须幂等。
    - EC/PAD 导入完成后执行 `arcset complete`；`validate` 不置 `completed`。

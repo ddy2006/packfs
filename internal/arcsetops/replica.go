@@ -17,10 +17,17 @@ func AddReplica(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metadat
 		return 0, err
 	}
 	store := arcset.NewPGStore(pool)
+	a, err := store.FindByIDBasic(ctx, arcsetID)
+	if err != nil {
+		return 0, fmt.Errorf("find arcset: %w", err)
+	}
 	n := 0
 	for _, rec := range replicas {
 		if rec.ArcsetID != 0 && rec.ArcsetID != arcsetID {
 			return n, fmt.Errorf("metadata belongs to arcset %d, not %d", rec.ArcsetID, arcsetID)
+		}
+		if !supportedReplicaKind(rec.Kind) {
+			continue
 		}
 		sh, err := store.FindShardByPlacement(ctx, arcsetID, rec.Partition, rec.StripeSeq, rec.Pos)
 		if err != nil {
@@ -29,6 +36,9 @@ func AddReplica(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, metadat
 		if sh == nil {
 			return n, fmt.Errorf("shard not found at partition=%d stripe=%d pos=%d",
 				rec.Partition, rec.StripeSeq, rec.Pos)
+		}
+		if isCanonicalArcsetReplica(a, sh, rec.Kind, rec.Root, rec.RelPath) {
+			continue
 		}
 		var node *string
 		if rec.NodeIP != "" {

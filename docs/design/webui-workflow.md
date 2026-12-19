@@ -24,7 +24,7 @@
 - WebUI 重启后的 job 恢复。
 - 生产级认证、多租户、审计、配额。
 - 真正的 `arcset freeze`；`completed` 只表示布局完整、可导出，不表示全量 checksum/EC 校验通过。
-- `object` / `offline` 副本的自动 staging；这些仍由下游或 scalebox 处理。
+- `object` URI 副本的自动 staging；`offline` 副本类型已移除，磁带/离线位置由下游或 scalebox 处理。
 
 ## 2. 架构
 

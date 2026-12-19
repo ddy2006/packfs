@@ -8,7 +8,7 @@
 | 优先级 | 缺口 | 现状 | 下一步 |
 |---|---|---|---|
 | P0 | 固定目录模型 | `dataset create` / `arcset create` 已支持 `PACKFS_STORE_ROOT`/`--store-root` 默认路径；`dataset list`、WebUI、`fs mount --source-root` 已识别固定目录；`node_root` 仍待补 | 暂不展开多节点，先处理 locator |
-| P0 | dataset 作用域定位 | `shard path`、`shard copy`、`shard verify`、`shard unpack --dataset-seq`、FUSE dataset 挂载和 `fsck --dataset-db` 已接入本地/SQLite 副本和可选 PG 回退；全量 `shard unpack` 仍只读 `shard_root` | 全量 unpack 按需再补，暂不改 |
+| P0 | dataset 作用域定位 | `shard path`、`shard copy`、`shard verify`、`shard unpack`（含全量）、FUSE dataset 挂载和 `fsck --dataset-db` 已接入统一解析（构建期副本 → 规范路径/对象存储 → arcset/PG 临时副本回退） | 已完成 |
 | P1 | PG schema 版本化与测试 | `schema_migrations` + 嵌入式迁移 + `packfs db migrate` 已实现；v1 应用/幂等测试已补；仍缺迁移断点/故障注入和 CI | 上生产前补故障测试；当前不阻塞功能验证 |
 | P1 | 下游交接契约 | manifest 注册方式、多 group 分区编号、原文件名字符集、恢复取回目录与目标仍待定 | 与下游确认后更新 `downstream-handoff.md` |
 | P2 | WebUI 缺口 | 缺 dataset/arcset 删除、单 shard 校验/解包 API、FUSE 挂载 API、job 持久化；写操作无进程内串行化 | 按实际使用需求逐项补 |

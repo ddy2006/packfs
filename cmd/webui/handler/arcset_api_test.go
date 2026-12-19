@@ -240,8 +240,8 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if err := json.Unmarshal(env.Data, &arcShardDetail); err != nil {
 		t.Fatal(err)
 	}
-	if arcShardDetail.ID != dataShardID || len(arcShardDetail.Replicas) == 0 {
-		t.Fatalf("unexpected arcset shard detail: %+v", arcShardDetail)
+	if arcShardDetail.ID != dataShardID || len(arcShardDetail.Replicas) != 0 {
+		t.Fatalf("completed arcset shard should have no replica records: %+v", arcShardDetail)
 	}
 
 	code, env = doJSON(t, mux, http.MethodGet, "/api/arcsets/"+itoa(arc.ID)+"/plan", nil)
@@ -324,31 +324,53 @@ func TestArcsetEndpointsWithPostgres(t *testing.T) {
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("import recovered: code=%d body=%+v", code, env)
 	}
-	rep := arcShardDetail.Replicas[0]
+	extraRoot := filepath.Join(tmp, "arc-extra-object")
 	replicaMeta := filepath.Join(tmp, "arc-replica-meta")
 	if err := shardmeta.WriteArcsetReplicas(replicaMeta, []shardmeta.ReplicaRecord{{
 		ArcsetID:  arc.ID,
 		Partition: *arcShardDetail.Partition,
 		StripeSeq: *arcShardDetail.StripeSeq,
 		Pos:       *arcShardDetail.Pos,
-		Kind:      rep.Kind,
-		Root:      rep.Root,
-		RelPath:   rep.RelPath,
-		State:     rep.State,
-		Priority:  rep.Priority,
+		Kind:      "object",
+		Root:      extraRoot,
+		RelPath:   arcShardDetail.FilePath,
+		State:     "online",
+		Priority:  5,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-
+	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/add-replica",
+		map[string]any{"metadata_dir": replicaMeta})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("add arcset replica: code=%d body=%+v", code, env)
+	}
+	code, env = doJSON(t, mux, http.MethodGet,
+		"/api/arcsets/"+itoa(arc.ID)+"/shards/"+itoa(dataShardID), nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("arcset shard detail: code=%d body=%+v", code, env)
+	}
+	var withReplica struct {
+		Replicas []struct {
+			ID   int64  `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"replicas"`
+	}
+	if err := json.Unmarshal(env.Data, &withReplica); err != nil {
+		t.Fatal(err)
+	}
+	if len(withReplica.Replicas) != 1 || withReplica.Replicas[0].Kind != "object" {
+		t.Fatalf("unexpected arcset replicas: %+v", withReplica.Replicas)
+	}
 	code, env = doJSON(t, mux, http.MethodDelete,
-		"/api/arcsets/"+itoa(arc.ID)+"/shards/"+itoa(dataShardID)+"/replicas/"+itoa(rep.ID), nil)
+		"/api/arcsets/"+itoa(arc.ID)+"/shards/"+itoa(dataShardID)+"/replicas/"+
+			itoa(withReplica.Replicas[0].ID), nil)
 	if code != http.StatusOK || !env.OK {
 		t.Fatalf("delete arcset replica: code=%d body=%+v", code, env)
 	}
 	code, env = doJSON(t, mux, http.MethodPost, "/api/arcsets/"+itoa(arc.ID)+"/add-replica",
 		map[string]any{"metadata_dir": replicaMeta})
 	if code != http.StatusOK || !env.OK {
-		t.Fatalf("add arcset replica: code=%d body=%+v", code, env)
+		t.Fatalf("re-add arcset replica: code=%d body=%+v", code, env)
 	}
 }
 

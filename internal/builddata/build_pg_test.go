@@ -126,19 +126,10 @@ func TestBuildDataIdempotentAndRetry(t *testing.T) {
 		t.Fatalf("restored row: %+v err=%v", restored, err)
 	}
 	replicas, err := store.ListShardReplicas(ctx, restored.ID)
-	if err != nil || len(replicas) == 0 {
-		t.Fatalf("restored replicas: %+v err=%v", replicas, err)
+	if err != nil || len(replicas) != 0 {
+		t.Fatalf("finalized DATA shard should have no replica records: %+v err=%v", replicas, err)
 	}
-	r := replicas[0]
-	root := r.Root
-	if root == "" {
-		root = arcDir
-	}
-	rel := r.RelPath
-	if rel == "" {
-		rel = restored.FilePath
-	}
-	sum, err := ec.ChecksumFile(filepath.Join(root, rel))
+	sum, err := ec.ChecksumFile(filepath.Join(shardDir, "0000.bin"))
 	if err != nil || sum != lostSum {
 		t.Fatalf("restored checksum=%s err=%v, want %s", sum, err, lostSum)
 	}
@@ -194,15 +185,12 @@ func TestImportShardOutOfOrder(t *testing.T) {
 	if err != nil || row == nil {
 		t.Fatalf("find seq 2: %+v err=%v", row, err)
 	}
-	if err := store.DeleteShardReplicas(ctx, row.ID); err != nil {
-		t.Fatalf("delete replicas: %v", err)
-	}
 	if n, err := builddata.ImportShard(ctx, pool, id, ds.Dataset.UID, 2); err != nil || n != 0 {
 		t.Fatalf("idempotent import: n=%d err=%v", n, err)
 	}
 	replicas, err := store.ListShardReplicas(ctx, row.ID)
-	if err != nil || len(replicas) != 1 {
-		t.Fatalf("replicas after idempotent import: %+v err=%v", replicas, err)
+	if err != nil || len(replicas) != 0 {
+		t.Fatalf("import-data-shard must not write replica records: %+v err=%v", replicas, err)
 	}
 	if _, err := arcsetops.Complete(ctx, pool, id); err != nil {
 		t.Fatalf("complete: %v", err)

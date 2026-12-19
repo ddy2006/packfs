@@ -29,7 +29,7 @@
 | **shard command** | 数据面 `shard` 命名空间：`pack` / `preload` / `unpack` / `copy` / `verify` / `path`；arcset 作用域的 `verify` 支持 stripe/pos 过滤 | — |
 | **stripe command** | 数据面 `stripe` 命名空间：`list` / `show` / `pad` / `ec` / `validate` / `recover`；除 `list` 外一次一个 stripe | — |
 | **logical_path** | shard 的规范相对路径：dataset 为 `<shard_name>`，arcset 为 `<partition>/<logical_name>` | — |
-| **t_shard_replica** | shard 的物理副本：`kind`（global/node/object/offline）、`node_ip`、`root`、`rel_path`、`state`、`priority` | — |
+| **t_shard_replica** | shard 的物理副本：`kind`（global/node/object）、`node_ip`、`root`、`rel_path`、`state`、`priority`；dataset 构建期 SQLite 副本定稿清空，PG 仅作临时/额外副本并在 arcset complete 清空 | — |
 | **frozen（冻结）** | dataset SQLite 在 `dataset mark-built` 后转为只读；`arcset append` 不触发冻结 | — |
 | **file** | dataset 中的原始文件 | — |
 | **segment** | file 在 shard 内的一个字节区间，记录 offset/size/csize | — |

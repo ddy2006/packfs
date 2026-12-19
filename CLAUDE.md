@@ -67,8 +67,8 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 核心链路使用两层存储，见 `docs/design/storage-architecture.md`：
 
-- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica` / `t_segment`。
-- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`。`t_fs_mount` 已废弃。
+- 每个 dataset 一个 SQLite：`--dataset-db`，缺省当前目录 `./dataset.db`；设置 `PACKFS_STORE_ROOT`/`--store-root` 时 `dataset create` 使用 `$STORE_ROOT/datasets/<dataset_key>/dataset.db`；保存 `t_dataset` / `t_file` / `t_shard`(DATA) / `t_shard_replica`(构建期副本，`dataset mark-built` 清空) / `t_segment`。
+- arcset 元数据使用全局 PostgreSQL：`PACKFS_PG_URL`；保存 `t_dataset_ref` / `t_arcset` / `r_arcset_dataset_ref` / `t_stripe` / `t_shard`(DATA/EC/PAD) / `t_shard_replica`（临时/额外副本，`arcset complete` 清空）。副本类型为 `global`/`node`/`object`（移除 `offline`）；dataset/arcset 可用 `--shard-object-root`/`--object-root` 配置对象存储规范根（全局文件优先）。`t_fs_mount` 已废弃。
 - 旧 `SQLITE_DB` / `~/data/packfs.db` 路径已删除；新代码不要依赖它。
 - 大部分业务字段在 JSON `metadata` 列中，表结构只保留 id、关联键和核心状态。
 
@@ -162,7 +162,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 ```
 
 - 基于 `hanwen/go-fuse/v2`，只读；bin 随机读最优。
-- dataset 挂载当前按 `shard_root + logical_path` 读取；SQLite `t_shard_replica` 与 PG 回退尚未接入。
+- dataset 挂载按统一 `location` 定位：构建期 SQLite 副本优先；定稿后规范路径回退（全局文件优先，对象存储其次），已注册 arcset 时回退 arcset 布局/PG 临时副本。全量 `shard unpack` 也使用解析路径。
 - arcset 挂载读 PG + 各 dataset SQLite；根目录为 `<dataset_key>/`。
 - 无压缩直接 seek+read；segment 级压缩按需解压；shard 级压缩全量解压（慢）。
 - 物理 shard 缺失时 `Open` 返回 `ENOENT`。
@@ -175,5 +175,5 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec]
 不再使用旧 shard 分组 `.def` 文件；`examples/astro/dataset-1.def`、`dataset-2.def` 仅为仿真/脚本配置。`dataset create` 扫描源目录，写 `t_file` + `t_shard(state=planned)` + `t_segment`；`shard pack --dataset-seq=N` 读计划生成单个 shard。
 
 - 自定义分组通过 `dataset create` 参数或一次性导入结果实现；最终落在三张表。
-- `dataset import-shard` 写 packed 状态和 `t_shard_replica`；`dataset mark-built` 冻结 SQLite。
+- `dataset import-shard` 写 packed 状态和构建期 `t_shard_replica`；`dataset mark-built` 校验后清空 SQLite 副本并冻结 SQLite。
 - 压缩模式和打包格式从 dataset metadata 读取；`shard pack` 不再读 `.def`。

@@ -96,7 +96,7 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 - `--arcset-id`：校验 arcset 的 DATA/EC/PAD shard；支持 `--group` / `--stripe-seq` / `--pos` 过滤。
 - 默认只检查副本可用性和大小；`--checksum` 计算 BLAKE3 checksum。
 - DATA/EC 比较 checksum；PAD 只检查 `size=0`。
-- 只接受 `state=online` 的 replica；`offline`、`kind=offline` 返回 `NEED_STAGE`；`staging` 建议跳过，等 promote 后再校验。
+- 只接受 `state=online` 的 replica；`offline` 状态、`node` 非本节点和 `object` URI 返回 `NEED_STAGE`；`staging` 建议跳过，等 promote 后再校验；无可用副本记录时按规范路径回退。
 - 按 `priority` 顺序尝试 replica；第一个 checksum 失败时继续尝试下一个 online replica，只要有一个通过，shard 有效；失败 replica 单独报告。
 - 不写 dataset/PG health；只输出结果。
 
@@ -109,10 +109,10 @@ packfs stripe recover --arcset-id=ID [--group=0] --stripe-seq=N \
 
 `dataset list-shards` 只列元数据，不读文件、不算 checksum，不能替代校验。
 
-## 6. PAD、offline 和副本
+## 6. PAD 与副本
 
 - PAD 是 0 字节定义文件，没有 checksum；validate 只查存在性和大小。
-- `offline` / `kind=offline` 不可读，不能作为有效 survivor；报告 `NEED_STAGE`。
+- 旧 `kind=offline` 记录已移除并忽略；`node` 非本节点/`object` URI 等不可用位置报告 `NEED_STAGE`，存在规范路径时回退。
 - `staging` 副本可能未完成，不作为可校验副本；等 promote 到 `online`。
 - 多副本按 `priority` 选择；`t_shard_replica.priority` 已存在，不需要新增排序字段。
 - 一个 shard 至少一个 online replica 通过才有效；失败副本逐个报告。

@@ -98,7 +98,7 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 | POST | `/api/arcsets/{id}/import-data-shard` | 登记一个 DATA shard 的 placement；请求体 `{dataset_uid, dataset_seq}`，均必填 |
 | POST | `/api/arcsets/{id}/import-parity` | 导入 EC/PAD 元数据 |
 | POST | `/api/arcsets/{id}/import-recovered` | 导入 `stripe recover` 的 DATA 元数据 |
-| POST | `/api/arcsets/{id}/add-replica` | 交接后副本登记 |
+| POST | `/api/arcsets/{id}/add-replica` | 交接后临时/额外副本登记（规范默认路径不写入） |
 | DELETE | `/api/arcsets/{id}/shards/{shardID}/replicas/{replicaID}` | 删除单个副本记录 |
 | GET | `/api/arcsets/{id}/stripes` | 列出 stripe、计数和派生状态；支持 `group` / `state` / 分页 |
 | GET | `/api/arcsets/{id}/stripes/{group}/{seq}` | 展示一个 stripe 的完整位置布局 |
@@ -133,4 +133,4 @@ PACKFS_PG_URL='postgres://...' ./packfs-webui \
 - 单 shard 校验 / 单 shard 解包 API。
 - FUSE 挂载/卸载 API；挂载仍用 CLI。
 - job 持久化、跨进程队列、并行/分布式执行、重启恢复。
-- dataset FUSE 挂载的 `t_shard_replica` / PG 回退。
+- dataset FUSE 挂载的同一定位模型：构建期 SQLite 副本；定稿后规范路径（全局文件优先，对象存储其次），已注册 arcset 时回退 arcset 布局/PG 临时副本。

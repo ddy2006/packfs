@@ -80,7 +80,7 @@ func CheckDataset(ctx context.Context, sqlitePath string, opts Options) (*Report
 
 	shardRoot, _ := ds.Metadata["shard_root"].(string)
 	if shardRoot == "" {
-		shardRoot = ds.CurrentPath
+		shardRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
 	}
 	if !filepath.IsAbs(shardRoot) {
 		report.add("shard_root", shardRoot, "shard root is not absolute")

@@ -342,22 +342,17 @@ func (s *DatasetStore) UpsertReplica(ctx context.Context, r *Replica) error {
 	return nil
 }
 
-// ClearGlobalReplicaRoots clears root on global replicas whose root equals
-// root, so readers resolve them against the dataset's shard_root. UPDATE OR
-// REPLACE handles a pre-existing empty-root replica with the same key.
-func (s *DatasetStore) ClearGlobalReplicaRoots(ctx context.Context, root string) (int64, error) {
-	if root == "" {
-		return 0, nil
-	}
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE OR REPLACE t_shard_replica SET root = ''
-		 WHERE kind = 'global' AND root = ?`, root)
+// DeleteAllReplicas removes every build-stage replica record. It is used at
+// dataset mark-built before the SQLite file is frozen; finalized datasets use
+// canonical shard locations only.
+func (s *DatasetStore) DeleteAllReplicas(ctx context.Context) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM t_shard_replica`)
 	if err != nil {
-		return 0, errors.WrapE(err, "clear global shard replica roots", "root", root)
+		return 0, errors.WrapE(err, "delete all shard replicas")
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, errors.WrapE(err, "count cleared shard replicas")
+		return 0, errors.WrapE(err, "count deleted shard replicas")
 	}
 	return n, nil
 }

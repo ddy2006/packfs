@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code when working in `internal/`.
 
-> **2026-12 设计**：dataset 计划与 `t_shard_replica` 模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。核心链路已切换；旧全局 SQLite Store、`.def` 解析器、`makeec` 和 `recoverec.Run` 已删除；WebUI 已拆为独立 `cmd/webui`，REST handler 在 `cmd/webui/handler`。
+> **2026-12 设计**：dataset 计划与 `t_shard_replica` 简化模型见 `docs/design/shard-location.md`，命令拆分见 `docs/design/commands-db.md`。dataset 定稿后不依赖副本记录，arcset complete 清空 PG 副本；支持对象存储规范根（全局文件优先）。核心链路已切换；旧全局 SQLite Store、`.def` 解析器、`makeec` 和 `recoverec.Run` 已删除；WebUI 已拆为独立 `cmd/webui`，REST handler 在 `cmd/webui/handler`。
 
 ## 领域模型
 
@@ -14,9 +14,9 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 | 包 | 存储 | 说明 |
 |----|--------|------|
 | `checksum` | 无 | BLAKE3-256 算法常量、hasher、官方测试向量 |
-| `dataset` | dataset SQLite：`t_dataset`、`t_file`、`t_shard`(DATA)、`t_shard_replica`、`t_segment` | 不可变文件集合，`CreateFromDir` 扫描目录创建计划 |
+| `dataset` | dataset SQLite：`t_dataset`、`t_file`、`t_shard`(DATA)、`t_shard_replica`(仅构建期)、`t_segment` | 不可变文件集合，`CreateFromDir` 扫描目录创建计划 |
 | `datasetops` | dataset SQLite | CLI/API 共享的 create、import-shard、mark-built、scan |
-| `arcset` | PG：`t_arcset`、`t_dataset_ref`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`、`t_shard_replica` | 多 dataset 的聚合容器；`t_shard` 只引用 `t_stripe` |
+| `arcset` | PG：`t_arcset`、`t_dataset_ref`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`、`t_shard_replica`(临时/额外副本) | 多 dataset 的聚合容器；`t_shard` 只引用 `t_stripe` |
 | `arcsetops` | PG + dataset SQLite | CLI/API 共享的 create、append、complete、expand |
 | `shard` | dataset SQLite + PG | dataset 层构建 DATA shard；arcset 层管理 DATA/EC/PAD 布局 |
 | `shardio` | 文件 | bin 打包双路径、分块 I/O、buffer 复用、写时 checksum、原子发布 |
@@ -32,7 +32,7 @@ dataset SQLite ──dataset_uid──> PG t_dataset_ref ──r_arcset_dataset_
 
 依赖方向：`shard` → `arcset`（使用 `SegmentDesc`），`arcset` 直连 `t_file` 查询。
 
-当前实现：`dataset` 包有 `DatasetStore` 操作每个 dataset 的 SQLite；arcset 层（`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`、`t_shard_replica`）走 `arcset.PGStore`。`t_fs_mount` 已废弃，挂载不写数据库。CLI 与 API 共享 `datasetops` / `arcsetops` / `fsops` / `fsck`，避免重复业务逻辑。无跨库外键，用 `dataset_uid` + `dataset_seq` 逻辑关联。旧的 `SQLiteStore` / `OpenSQLite` 已删除。
+当前实现：`dataset` 包有 `DatasetStore` 操作每个 dataset 的 SQLite；arcset 层（`t_dataset_ref`、`t_arcset`、`r_arcset_dataset_ref`、`t_stripe`、`t_shard`、`t_shard_replica`）走 `arcset.PGStore`。副本类型为 `global`/`node`/`object`（移除 `offline`）；`dataset mark-built` 清空 SQLite 构建期副本，`arcset complete` 清空 PG 副本；`location` 统一处理规范路径回退与对象存储规范根。`t_fs_mount` 已废弃，挂载不写数据库。CLI 与 API 共享 `datasetops` / `arcsetops` / `fsops` / `fsck`，避免重复业务逻辑。无跨库外键，用 `dataset_uid` + `dataset_seq` 逻辑关联。旧的 `SQLiteStore` / `OpenSQLite` 已删除。
 
 ## 包约定
 

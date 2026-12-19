@@ -107,7 +107,7 @@ GROUP BY s.id, s.arcset, s.group_no, s.stripe_seq, s.padded_size, s.ec_state;
 CREATE TABLE IF NOT EXISTS t_shard_replica (
   id BIGSERIAL PRIMARY KEY,
   shard BIGINT NOT NULL REFERENCES t_shard(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('global','node','object','offline')),
+  kind TEXT NOT NULL CHECK (kind IN ('global','node','object')),
   node_ip TEXT,                  -- node 类型使用
   root TEXT NOT NULL DEFAULT '', -- global 目录 / node 绝对路径 / 对象存储池名 / 离线介质编号
   rel_path TEXT NOT NULL DEFAULT '', -- 空=与 logical_path 相同；非空=相对根的物理路径 / 对象 key

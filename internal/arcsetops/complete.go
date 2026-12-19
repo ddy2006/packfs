@@ -46,6 +46,9 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 		Stripes: len(stripeRows), Shards: len(rows),
 	}
 	if a.Status == "completed" {
+		if _, err := store.DeleteArcsetReplicas(ctx, arcsetID); err != nil {
+			return nil, fmt.Errorf("cleanup arcset replicas: %w", err)
+		}
 		return result, nil
 	}
 	if a.Status != "building" {
@@ -200,6 +203,9 @@ func Complete(ctx context.Context, pool *pgxpool.Pool, arcsetID int64) (*Complet
 					key.group, key.stripe, pos)
 			}
 		}
+	}
+	if _, err := store.DeleteArcsetReplicas(ctx, arcsetID); err != nil {
+		return nil, fmt.Errorf("cleanup arcset replicas: %w", err)
 	}
 	if err := store.MarkCompleted(ctx, arcsetID); err != nil {
 		return nil, err

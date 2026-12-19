@@ -26,7 +26,7 @@ type Shard struct {
 type Replica struct {
 	ID        int
 	ShardID   int
-	Kind      string // global / node / object / offline
+	Kind      string // global / node / object
 	NodeIP    string // node only
 	Root      string
 	RelPath   string // empty means logical_path

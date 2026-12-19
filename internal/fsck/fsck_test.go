@@ -51,9 +51,6 @@ func TestCheckDatasetUsesReplicaPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(altDir, shardName), data, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(shardDir, shardName)); err != nil {
-		t.Fatal(err)
-	}
 
 	if err := os.Chmod(result.SQLitePath, 0644); err != nil {
 		t.Fatal(err)

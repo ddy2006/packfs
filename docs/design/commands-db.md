@@ -47,9 +47,9 @@
 | 命令 | 作用 |
 |------|------|
 | `dataset create` | 创建 SQLite，扫描文件，写 `t_file` + `t_shard(planned)` + `t_segment`；可用 `--plan-file` 应用外部计划；不打包 |
-| `dataset import-shard` | 消费 `shard pack` 结果，更新 packed 状态和 dataset 副本 |
+| `dataset import-shard` | 消费 `shard pack` 结果，更新 packed 状态和构建期 dataset 副本 |
 | `dataset add-replica` / `remove-replica` | 构建期副本登记/删除 |
-| `dataset mark-built` | 检查全部 packed、存在性和大小，置 `built`，冻结 SQLite |
+| `dataset mark-built` | 检查全部 packed、存在性和大小，清空构建期副本，置 `built`，冻结 SQLite |
 | `dataset list-shards` | 只读查询计划/packed 状态 |
 | `dataset list` | 扫描 dataset 目录，列出现有 dataset |
 
@@ -61,9 +61,9 @@
 | `arcset append` | 注册 dataset 计划；不构建、不冻结 |
 | `arcset import-data-shard` | 登记一个 packed DATA shard 的 placement；创建 stripe |
 | `arcset import-recovered` | 消费 `stripe recover` 的 DATA 元数据，更新已有 DATA 行 |
-| `arcset import-parity` | 消费 `stripe ec` / `stripe pad` 结果，登记 EC/PAD 行和副本 |
-| `arcset add-replica` / `remove-replica` | 交接后副本登记/删除 |
-| `arcset complete` | 检查 stripe/shard 布局后置 `completed`；不读 shard、不改 health |
+| `arcset import-parity` | 消费 `stripe ec` / `stripe pad` 结果，登记 EC/PAD 行；仅临时/额外副本写入 PG |
+| `arcset add-replica` / `remove-replica` | 临时/额外副本登记/删除（跳过规范默认路径） |
+| `arcset complete` | 检查 stripe/shard 布局、清空 PG 副本后置 `completed`；不读 shard、不改 health |
 | `arcset expand` | 显式增加分区组 |
 | `arcset export` / `list` / `show` | 只读查询与导出；`list` 只列 arcset，`show` 查看单个 arcset |
 
@@ -119,7 +119,7 @@ packfs shard unpack [--dataset-db=./dataset.db] [--dataset-seq=N] --target-root=
 - 默认 `stream`：bin 按 segment 分块读写；segment 压缩流式解压；shard 压缩先解压到临时文件。
 - `legacy` 保留整 shard `os.ReadFile` 的旧实现，仅用于基线对比。
 - tar/iso 暂保持传统实现；不写数据库；shard 缺失时报数据不可用。
-- `--dataset-seq` 单 shard 模式按 dataset 副本/PG 回退解析路径；全量模式仍只读 `shard_root`。
+- 单 shard 与全量模式均按统一 dataset 解析规则定位：构建期 SQLite 副本 → 规范路径（全局文件优先、对象存储其次）→ arcset 布局/PG 临时副本回退。
 
 ### 2.4 `shard verify`
 
@@ -131,7 +131,7 @@ packfs shard verify (--dataset-db=./dataset.db | --arcset-id=ID) \
 
 - dataset/arcset 作用域：检查逻辑 shard 是否有可用副本；`--checksum` 时重算 DATA/EC BLAKE3 checksum。
 - arcset 作用域支持 `--group`、`--stripe-seq`、`--pos` 过滤；可据此校验单个 stripe 的 DATA/EC/PAD 副本。
-- PAD 只检查 `size=0`；`offline` 返回 `NEED_STAGE`，`staging` 跳过。
+- PAD 只检查 `size=0`；旧 `offline` 类型已移除并忽略，`node` 非本节点/`object` URI 返回 `NEED_STAGE`，`staging` 跳过；无可用副本记录时回退规范路径。
 - 按 priority 尝试副本；只要一个副本通过，shard 有效；失败副本逐个报告。
 - 只读；不更新 health/status。
 - `stripe validate` 负责 stripe 级 DATA 校验；`shard verify` 是 shard 级原语。
@@ -145,7 +145,7 @@ packfs shard path (--dataset-db=./dataset.db | --arcset-id=ID) \
 ```
 
 - 只读；返回逻辑 shard、大小、checksum、所有副本的 `kind`/`node_ip`/`root`/`rel_path`/绝对路径/`state`/`priority`/`available`。
-- 没有数据文件也可以查询；默认仍返回记录，`available=false`。`--require-available` 时无可用副本直接失败。
+- 没有数据文件也可以查询；无可用显式副本时输出合成的规范路径条目（`global`/`object`），仍不可用时 `available=false` 且带 `NEED_STAGE`。`--require-available` 时无可用副本直接失败。
 - arcset 作用域通过 `t_stripe` join 过滤 group/stripe/pos。
 
 ### 2.6 `shard copy`
@@ -159,7 +159,7 @@ packfs shard copy (--dataset-db=./dataset.db | --arcset-id=ID) \
 ```
 
 - 只支持当前进程可见的 POSIX 目录（本地盘或已挂载共享文件系统）。
-- dataset 作用域按本地/SQLite 副本及可选 PG 回退选择源；目标仍是可访问的 POSIX 根。
+- dataset 作用域按构建期 SQLite 副本优先，其次全局文件规范路径（dataset/arcset），再对象存储规范路径，必要时回退 PG 临时副本；目标仍是可访问的 POSIX 根。
 - 默认 `stream`：8 MiB 分块拷贝，写时计算 checksum，`.tmp` 校验通过后 rename；`legacy` 保留旧的整体拷贝路径。
 - 复制后校验 BLAKE3 checksum；不提供 `--move`。需要删除源文件时由外部 `rm` 完成，避免复制和删除耦合。
 - 输出目标副本元数据；由 `dataset add-replica` 或 `arcset add-replica` 入库。
@@ -286,7 +286,7 @@ packfs dataset import-shard [--dataset-db=./dataset.db] --metadata-dir=DIR
 ```
 
 - 读取 `shard pack` / `shard preload` 的 `shards.tsv` + `replicas.tsv`。
-- 更新 `t_shard.state=packed`、`file_size`、`checksum`；插入 `t_shard_replica`。
+- 更新 `t_shard.state=packed`、`file_size`、`checksum`；插入构建期 `t_shard_replica`（仅 `building`）。
 - 按 `(dataset, seq)` 幂等 upsert；已有 packed 记录与 TSV checksum 不一致时拒绝。
 - 只写 dataset SQLite，不写 PG。
 
@@ -297,7 +297,7 @@ packfs dataset add-replica [--dataset-db=./dataset.db] --metadata-dir=DIR
 packfs dataset remove-replica [--dataset-db=./dataset.db] --dataset-seq=N --kind=... [--node=...] [--root=...]
 ```
 
-- 构建期副本登记/删除；只写 dataset SQLite。
+- 构建期副本登记/删除；只写 dataset SQLite；`built` 后拒绝修改。
 - 交接后改用 `arcset add-replica` / `remove-replica`。
 
 ### 4.4 `dataset mark-built`
@@ -363,7 +363,7 @@ packfs arcset import-data-shard --id=ID --dataset-uid=UID --dataset-seq=N
 - 允许逻辑槽位暂时空洞；目标槽位已有 PAD 时替换该 PAD 行；若该 stripe 已有 EC 行或 `ec_state=ready/stale`，删除旧 EC 行并置 `stale`；若从未有 EC，保持 `pending`。
 - 拒绝 `file_size > shard_max_bytes` 的 shard；容量由逻辑槽位和该上界保证，不再逐 shard 汇总 partition 用量。
 - 创建/复用 stripe；m>0 首次写入 `ec_state=pending`，m=0 为 `none`。
-- 写 PG `t_shard(DATA)` + `t_shard_replica`；幂等；已有 DATA 行但副本缺失时补 `t_shard_replica`。
+- 写 PG `t_shard(DATA)` placement；不自动写默认副本记录；幂等。
 - 不移动文件；不生成 EC；要求 arcset 为 `building`。恢复已有 DATA 用 `import-recovered`。
 - 所有 shard 是否齐由 `arcset complete` 检查；外部调度器可任意顺序循环调用本命令补漏。
 
@@ -374,7 +374,7 @@ packfs arcset import-recovered --id=ID --metadata-dir=DIR
 ```
 
 - 消费 `stripe recover` 输出的 `shards.tsv` + `replicas.tsv`，只接受 DATA 行。
-- 要求目标 DATA 行已存在；更新大小、checksum 和副本，不创建新 placement。
+- 要求目标 DATA 行已存在；更新大小、checksum 和非规范临时副本，不创建新 placement。
 - 改写已有 DATA 时，m>0 且该 stripe 已有 EC 行或 `ec_state=ready/stale` 则删除 EC 行并置 `stale`；从未有 EC 保持 `pending`；m=0 保持 `none`。`import-recovered` 不替换 PAD。
 - 只写 PG；不移动文件；幂等。
 - `building` / `completed` 下都允许，用于修复已有 DATA；新增 placement 必须先 `arcset append` 回到 `building` 并使用 `import-data-shard`。
@@ -386,7 +386,7 @@ packfs arcset import-parity --id=ID --metadata-dir=DIR
 ```
 
 - 消费 `stripe ec` / `stripe pad` 的 `shards.tsv` + `replicas.tsv`。
-- 要求目标 stripe 已存在；注册大小、checksum 和副本元数据，按 stripe 替换旧 EC/PAD 行，并用 TSV 的 `padded_size` 更新 `t_stripe.padded_size`。
+- 要求目标 stripe 已存在；注册大小、checksum，按 stripe 替换旧 EC/PAD 行，仅非规范/额外副本写入 `t_shard_replica`，并用 TSV 的 `padded_size` 更新 `t_stripe.padded_size`。
 - 成功后若该 stripe EC 行齐全（`ec_count=m`）置 `ec_state=ready`；只导入 PAD 时保持 `pending`。
 - 不生成 shard 文件；不改变 `status`；`building` / `completed` 下都允许修复 EC/PAD。
 - 完成由 `arcset complete` 显式设置。
@@ -398,7 +398,7 @@ packfs arcset add-replica --id=ID --metadata-dir=DIR
 packfs arcset remove-replica --id=ID --partition=P --stripe-seq=S --pos=P --kind=... [--node=...] [--root=...]
 ```
 
-- 交接后副本登记/删除；只写 PG。
+- 临时/额外副本登记/删除；只写 PG，规范默认路径不写入。
 
 ### 5.7 `arcset complete`
 
@@ -407,7 +407,7 @@ packfs arcset complete --id=ID
 ```
 
 - 只读 PG 元数据，不读 shard 文件，不计算 checksum。
-- 检查布局完整性：
+- 检查布局完整性，随后清空该 arcset 的 `t_shard_replica`：
   - 至少一个 stripe；每个 dataset 的 DATA 行数与 relation 的 `shard_count` 一致；
   - DATA 行有 `checksum`、`pos` 和所属 stripe；
   - `m>0` 时每个 stripe full，EC/PAD 行齐全，DATA/EC 的 `checksum` 非空，PAD 的 `file_size=0`；

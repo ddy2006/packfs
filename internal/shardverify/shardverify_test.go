@@ -85,7 +85,7 @@ func TestCheckNeedStageAndStaging(t *testing.T) {
 	sh := location.ShardPath{
 		Type: "DATA", FileSize: 4, Checksum: sum,
 		Replicas: []location.ReplicaPath{
-			{Kind: "offline", State: "online", Path: path, Reason: "NEED_STAGE: offline replica is managed downstream"},
+			{Kind: "node", State: "online", Path: path, Reason: "NEED_STAGE: shard is on another node"},
 			{Kind: "global", State: "staging", Path: path},
 		},
 	}

@@ -6,7 +6,7 @@
 > 非目标：ISO 新功能、下游介质、介质写入、外部流水线、跨节点文件同步。
 > 存储基础：[storage-architecture.md](storage-architecture.md)；arcset 生命周期：[arcset-lifecycle.md](arcset-lifecycle.md)。
 >
-> 2026-12 定位设计：shard 使用 `t_shard_replica`（global/node/object/offline）。dataset 挂载按“本地 `shard/` → SQLite 副本 → 已注册时 PG 回退”解析；object/offline 仍返回 NEED_STAGE。见 [shard-location.md](shard-location.md)。
+> 2026-12 定位设计：副本类型为 `global`/`node`/`object`（移除 `offline`）；dataset 构建期 SQLite 副本优先，定稿后按规范路径回退（全局文件优先，对象存储其次），已注册 arcset 时回退 arcset 布局/PG 临时副本；`object` URI 返回 NEED_STAGE。见 [shard-location.md](shard-location.md)。
 
 ## 1. 现状
 
@@ -63,7 +63,7 @@
 
 由此确定：
 
-1. dataset 挂载按“本地 `shard/` → SQLite `t_shard_replica` → 已注册时回退 PG”解析 DATA shard；PG 未配置时仅使用本地/SQLite。
+1. dataset 挂载按 `location.ResolveDataset` 解析 DATA shard：构建期 SQLite 副本 → 全局文件规范路径（dataset/arcset）→ 对象存储规范路径 → PG 临时副本/仍不可用 NEED_STAGE；PG 未配置时不访问 arcset/PG。
 2. dataset 挂载不要求 PostgreSQL，也不写挂载记录。
 3. arcset 挂载需要 PostgreSQL 读取布局；dataset SQLite 路径可以按 `--dataset-db-dir` 覆盖。
 4. `dataset_ref.sqlite_path` 和 arcset 目录（`$STORE_ROOT/arcsets/<arcset_key>/`）必须对执行挂载的节点可见；跨节点共享由外部系统负责。
@@ -119,13 +119,13 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 - `--source-root` 和 `--dataset-db` 二选一；`--source-root` 与 `--arcset-id` 互斥。
 - `--source-root` 下恰好一个 dataset SQLite 时直接使用；支持扁平 `<uid>.db`、固定目录 `<dataset_key>/dataset.db`，以及直接指向 dataset 目录。多个时必须指定 `--dataset-uid` 或 `--dataset-db`。
 - `--dataset-uid` 用于在 `--source-root` 下定位 `<uid>.db` 或 `<dataset_key>/dataset.db`。
-- shard 路径按 `location.ResolveDataset` 解析：本地 `shard_root + logical_path` 优先，其次 SQLite `t_shard_replica`，本地不可用且 dataset 已注册时回退 PG；本地默认 `<dataset_dir>/shard/`。
+- shard 路径按 `location.ResolveDataset` 解析：构建期 SQLite 副本优先；定稿后按规范路径回退（`shard_root` 或 `<dataset_dir>/shard/` → arcset 布局 → 对象存储根），必要时使用 PG 临时副本；本地默认 `<dataset_dir>/shard/`。
 - 前置条件：
   1. SQLite 中只有一个 dataset；
   2. `status=built`；
   3. dataset SQLite 可读；当前按 `shard_root + logical_path` 解析 shard，`open` 时再检查文件；
   4. `format` / `compress` 合法且属于 FUSE 支持范围。
-- 本地读取不要求 PG；当前也不访问 PG。副本回退实现后才在本地副本不可用时访问 PG；挂载不写数据库。
+- 本地读取不要求 PG；仅当本地/规范副本不可用且需要 arcset 回退时才尝试 PG；挂载不写数据库。
 - 当前 shard 文件缺失时挂载仍可列出元数据，`open` 返回 `ENOENT`。
 
 ### 4.2 arcset 挂载
@@ -395,7 +395,7 @@ packfs fs fsck --arcset-id=1 [--dataset-db-dir=...] [--checksum] [--ec] [--json]
 | C10 | shard 缺失时 `Open` 返回 `ENOENT` |
 | D1 | tar/iso 单文件超过 `shard_max_bytes` 时 pack/import 直接拒绝 |
 | D2 | dataset 和 arcset 都不写数据库挂载记录；`t_fs_mount` 废弃 |
-| D3 | dataset 挂载按 `shard_root` → `t_shard_replica` → PG 回退解析；全量 `shard unpack` 仍只用 `shard_root` |
+| D3 | dataset 挂载与全量 `shard unpack` 均按 `location.ResolveDataset` 解析（构建期副本 → 全局规范路径 → 对象规范路径 → PG/NEED_STAGE） |
 | D4 | `--dataset-db-dir` 仅在显式指定时覆盖 PG 的 `sqlite_path` |
 
 ## 11. 实施顺序

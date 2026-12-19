@@ -49,7 +49,7 @@
 - **路径可见性**：`--dataset-db` 和 `--arcset-id` 必须对执行节点可见；共享存储或本地副本由外部调度器负责。
 - **EC 流式**：大 shard 的编码/恢复/校验使用 [ec-streaming.md](ec-streaming.md) 的分块 API。
 - 不把 scalebox 依赖引入 packfs 核心包。
-- object/offline 和无共享挂载的远程节点：数据迁移由下游执行，packfs 只提供 `shard path` 和副本元数据。
+- object URI、离线介质和无共享挂载的远程节点：数据迁移/映射由下游执行，packfs 只提供 `shard path` 和临时副本元数据；离线副本类型已移除。
 
 ## 7. PAD shard 与命名（仅 m>0）
 

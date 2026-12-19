@@ -4,7 +4,7 @@
 
 ## 1. PostgreSQL
 
-现状（2026-12）：核心链路已切到两层存储，`logical_path`、`t_shard_replica` 和增量导入已落地；WebUI 已拆为独立 `packfs-webui` 并使用新端点，旧 API 已删除。
+现状（2026-12）：核心链路已切到两层存储，`logical_path`、`t_shard_replica` 简化（构建期 SQLite → 定稿规范路径，arcset complete 清 PG 副本，支持对象存储规范根）和增量导入已落地；WebUI 已拆为独立 `packfs-webui` 并使用新端点，旧 API 已删除。
 
 已实现（2026-12-07）：
 
@@ -41,7 +41,7 @@
 
 仍待同步：
 
-- dataset FUSE 挂载和 `fsck --dataset-db` 已接入副本/PG 回退；全量 `shard unpack` 仍只读 `shard_root`。
+- dataset FUSE 挂载、`fsck --dataset-db` 和全量 `shard unpack` 已接入统一 shard 定位；构建期副本优先，定稿后规范路径回退（全局文件优先，对象存储其次），已注册 arcset 时回退 arcset 布局/PG 临时副本。
 
 ## 4. 自动补全
 

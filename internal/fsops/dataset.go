@@ -102,7 +102,7 @@ func OpenDataset(ctx context.Context, sourceRoot, datasetDB, datasetUID string) 
 
 	shardRoot, _ := ds.Metadata["shard_root"].(string)
 	if shardRoot == "" {
-		shardRoot = ds.CurrentPath
+		shardRoot = filepath.Join(filepath.Dir(sqlitePath), "shard")
 	}
 	if !filepath.IsAbs(shardRoot) {
 		return fail(fmt.Errorf("dataset shard root must be absolute: %q", shardRoot))

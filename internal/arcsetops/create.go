@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ddy2006/packfs/internal/arcset"
@@ -18,6 +19,7 @@ type CreateOptions struct {
 	Name              string
 	TargetRoot        string
 	StoreRoot         string
+	ObjectRoot        string // optional canonical object-storage root for arcset shards
 	EC                string
 	Groups            int
 	Layout            string
@@ -120,6 +122,16 @@ func Create(ctx context.Context, pool *pgxpool.Pool, opts CreateOptions) (*Creat
 		"data_capacity":      int64(ecCfg.K) * int64(opts.Groups) * stripesPerGroup * opts.ShardMaxBytes,
 		"raw_capacity":       int64(ecCfg.Total()) * int64(opts.Groups) * opts.PartitionCapacity,
 		"create_time":        time.Now().Format(time.RFC3339),
+	}
+	if opts.ObjectRoot != "" {
+		objectRoot := opts.ObjectRoot
+		if !strings.Contains(objectRoot, "://") {
+			objectRoot, err = filepath.Abs(objectRoot)
+			if err != nil {
+				return nil, fmt.Errorf("resolve object root: %w", err)
+			}
+		}
+		metadata["object_root"] = objectRoot
 	}
 
 	store := arcset.NewPGStore(pool)

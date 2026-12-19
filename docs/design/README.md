@@ -78,7 +78,7 @@
 尚未完成：
 
 - 固定目录 create 默认路径和发现链路已落地：`PACKFS_STORE_ROOT`/`--store-root` 下使用 `$STORE_ROOT/datasets/<dataset_key>/` 和 `$STORE_ROOT/arcsets/<arcset_key>/`；`dataset list`、WebUI、`fs mount --source-root` 已识别嵌套布局；`node_root` 仍待补。
-- dataset 的 `shard copy/verify`、`shard unpack --dataset-seq`、FUSE 挂载和 `fsck --dataset-db` 已接入 `t_shard_replica` 与可选 PG 回退；`shard unpack` 全量模式仍只读 `shard_root`。
+- dataset 的 `shard copy/verify`、`shard unpack`（含全量）、FUSE 挂载和 `fsck --dataset-db` 均接入统一 `location` 解析：构建期 SQLite 副本 → 规范路径（全局文件优先、对象存储其次）→ arcset/PG 临时副本回退。
 - macOS + osxfuse 环境未能完成真实挂载；Linux 已验收。
 - 尚无 100GB 级内存基准、PG 迁移断点/故障测试和 WebUI 浏览器自动化。
 

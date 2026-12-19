@@ -20,7 +20,7 @@ PACKFS_PG_URL='postgres://...' packfs db migrate
 
 ## 1. 作用与边界
 
-- PostgreSQL 保存 arcset 的全局身份、dataset relation、DATA/EC/PAD 布局和物理副本。
+- PostgreSQL 保存 arcset 的全局身份、dataset relation、DATA/EC/PAD 布局和临时/额外物理副本。
 - 不保存 `t_file` / `t_segment`；这些在 dataset SQLite 中。
 - 没有跨库外键。dataset SQLite 与 PostgreSQL 通过 `dataset_uid`（以及 `dataset_seq`）做逻辑关联。
 - `build/postgres/arcset_schema.sql` 是 v1 baseline，只用于新库初始化；后续 schema 变更写入 `internal/db/postgres_migrations/000N_*.sql`，并用 `packfs db migrate` 应用。
@@ -140,15 +140,15 @@ arcset 层的逻辑 shard 清单；包含 DATA、EC、PAD 三类。
 
 ### 3.6 `t_shard_replica`
 
-shard 的物理副本。一个 shard 可以有多个副本。
+shard 的临时/额外物理副本。规范默认路径不写入；`arcset complete` 清空。
 
 | 字段 | 类型 | 约束/默认 | 含义 |
 |------|------|-----------|------|
 | `id` | `BIGSERIAL` | 主键 | 副本主键 |
 | `shard` | `BIGINT` | `NOT NULL`，外键 `t_shard(id)`，级联删除 | 所属逻辑 shard |
-| `kind` | `TEXT` | `NOT NULL`，取值 `global/node/object/offline` | 副本类型：全局目录、计算节点、对象存储、离线介质 |
+| `kind` | `TEXT` | `NOT NULL`，取值 `global/node/object` | 副本类型：全局目录、计算节点、对象存储 |
 | `node_ip` | `TEXT` | 可空；`kind='node'` 时必填 | 计算节点 IP |
-| `root` | `TEXT` | `NOT NULL DEFAULT ''` | `global` 为目录；`node` 为节点绝对路径；`object` 为对象池名；`offline` 为介质编号 |
+| `root` | `TEXT` | `NOT NULL DEFAULT ''` | `global` 为目录；`node` 为节点绝对路径；`object` 为对象存储规范根（POSIX 映射路径或 URI） |
 | `rel_path` | `TEXT` | `NOT NULL DEFAULT ''` | 相对根的路径或对象 key；为空表示与 `logical_path` 相同 |
 | `state` | `TEXT` | `NOT NULL DEFAULT 'online'`，取值 `online/offline/staging` | 副本可读状态；`offline` 不直接读 |
 | `priority` | `INTEGER` | `NOT NULL DEFAULT 0` | 读取优先级，数值小优先 |
@@ -162,7 +162,7 @@ shard 的物理副本。一个 shard 可以有多个副本。
 - `ix_t_shard_replica_shard(shard, priority)`：按 shard 取可读副本。
 - `ix_t_shard_replica_kind_root(kind, root)`：按存储类型/根查询。
 
-当前实现只读取 `global` / `node`；`object` / `offline` 只保存元数据，实际取回由下游完成。
+当前实现：`global`/`node` 按文件读取；`object` 的 POSIX 映射路径按文件读取，URI 形式返回 NEED_STAGE，由下游映射/取回；`offline` 副本类型已移除，磁带/离线位置由 exastore 管理。
 
 ### 3.7 `t_fs_mount`（已废弃）
 

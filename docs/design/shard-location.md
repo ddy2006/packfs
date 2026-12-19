@@ -1,6 +1,6 @@
 # packfs shard 目录、位置模型与表结构（讨论稿）
 
-> 状态：部分实现（核心）；旧命令已移除，`examples/astro` 已迁移并验收，WebUI 已切换到元数据面 API。固定目录 create/发现已实现；dataset 作用域 copy/verify/unpack seq、FUSE/fsck 已接副本回退；`node_root` 和全量 unpack 回退仍待补。
+> 状态：部分实现（核心）；旧命令已移除，`examples/astro` 已迁移并验收，WebUI 已切换到元数据面 API。固定目录 create/发现已实现；2026-12 已收敛 `t_shard_replica` 生命周期（构建期 SQLite 副本定稿清理、定稿后规范路径、arcset complete 清空 PG 副本）并支持 dataset/arcset 对象存储规范根（全局文件优先）；全量 unpack 已接解析路径；`node_root` 仍待补。
 > 范围：目录规范、shard 逻辑模型、物理副本、定位规则、packfs-cli 结果元数据。
 > 不在本文展开：GC、容量口径、EC 调度细节。
 >
@@ -29,7 +29,8 @@ $STORE_ROOT/
 - `arcset.json` 是 `arcset export` 生成的清单，不是权威元数据，也不参与定位。
 - 运行状态只存在 `dataset.db` 或 PG，不设本地 `state/` 目录。
 - packfs 只定义到 partition；对象存储池名、离线介质编号只作为物理位置元数据。
-- 当前 packfs 只实现 `global`/`node` 的读取；`object`/`offline` 只存元数据，由下游项目实现访问。
+- 副本类型保留 `global`/`node`/`object`，移除 `offline`；`object` 与 `global` 使用相同的 `root + rel_path` 位置模型，可通过 POSIX 映射/网关或 staging 文件访问；磁带/离线位置由下游（exastore）管理。
+- 规范 shard 数据位置（dataset 的 `shard/` 和 arcset 的 `<partition>/`）可以使用全局文件系统或对象存储后端：dataset metadata `shard_object_root`、arcset metadata `object_root` 记录对象存储规范根；同一 shard 同时存在两种规范副本时全局文件优先。`dataset.db`、`arcset.json`、日志和临时目录仍在全局文件系统。
 - 不再有 `def/`；分组计划直接写入 `t_shard` + `t_segment`。
 - 不再有 `arcsets/<arcset_key>/datasets/`，也不再有 `media/`。
 - `dataset_key` 默认 `ds<uid 前 8 位>`；`arcset_key` 固定为 `arcset_<id>`，不使用可变的 arcset 名称。
@@ -188,9 +189,9 @@ SQLite 的 `JSON`/`DATETIME` 只是类型亲和，不强制 JSON/时间格式；
 CREATE TABLE t_shard_replica (
   id BIGSERIAL PRIMARY KEY,
   shard BIGINT NOT NULL REFERENCES t_shard(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('global','node','object','offline')),
+  kind TEXT NOT NULL CHECK (kind IN ('global','node','object')),
   node_ip TEXT,                  -- node 类型使用
-  root TEXT NOT NULL DEFAULT '', -- global 目录 / node 绝对路径 / 对象存储池名 / 离线介质编号
+  root TEXT NOT NULL DEFAULT '', -- global/node 目录或节点路径 / object 存储根（路径或 URI）
   rel_path TEXT NOT NULL DEFAULT '', -- 空=与 logical_path 相同；非空=相对根的物理路径 / 对象 key
   state TEXT NOT NULL DEFAULT 'online'
     CHECK (state IN ('online','offline','staging')),
@@ -216,12 +217,11 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 |------|---------|------|----------|
 | `global` | 空 | 全局目录；为空表示默认根 | 物理相对路径 |
 | `node` | 节点 IP | 节点绝对路径 | 物理相对路径 |
-| `object` | 空 | 对象存储池名 | 对象 key |
-| `offline` | 空 | 离线介质编号 | 介质内相对路径 |
+| `object` | 空 | 对象存储规范根（POSIX 映射路径或 URI） | 对象 key / 相对路径 |
 
 多副本就是多条 `t_shard_replica`。读取按 `priority`（数值小优先）；`state=offline` 不直接读，由流水线 staging 后再读。`state=staging` 的进入/退出规则待定（见 §7），确定前不作为可读副本。
 
-当前 packfs 只读取 `global`/`node`；`object`/`offline` 只保存元数据，读取由下游项目完成，未接入时返回 NEED_STAGE。
+`dataset.db` 的 `t_shard_replica` 只用于构建阶段，`dataset mark-built` 时清空；冻结后的旧残留记录忽略。PG 的 `t_shard_replica` 只记录 arcset 构建/使用阶段的临时或额外副本位置，`arcset complete` 时清空；最终定稿的 dataset/arcset 不依赖副本表，按规范路径解析。`object` 的 `root` 为 POSIX 映射路径时按普通文件读取；为 URI 时当前 packfs 返回 NEED_STAGE，由下游映射/取回到文件或 staging 后读取。
 
 ### 3.4 为什么用副本表而不是数组
 
@@ -242,8 +242,8 @@ SQLite：字段相同，`id INTEGER PRIMARY KEY AUTOINCREMENT`，`shard INTEGER 
 
 1. `dataset create --dataset-db=./dataset.db --root-dir=...` 扫描目录，写 `t_file`；同时写 `t_shard(state=planned)` 和 `t_segment`；不打包。
 2. `shard pack --dataset-db=... --dataset-seq=N` 读取 `t_shard` + `t_segment`，生成 shard 文件，输出 `shards.tsv` + `replicas.tsv`；不写数据库。
-3. `dataset import-shard --dataset-db=... --metadata-dir=...` 读取 TSV，更新 `t_shard.file_size/checksum/state=packed`，插入 `t_shard_replica`；只写 dataset SQLite，不写 PG。
-4. `dataset mark-built --dataset-db=...` 检查所有 DATA shard 已 packed、checksum 通过，置 dataset `built` 并冻结 SQLite。
+3. `dataset import-shard --dataset-db=... --metadata-dir=...` 读取 TSV，更新 `t_shard.file_size/checksum/state=packed`，插入构建期 `t_shard_replica`（`building` 阶段）；只写 dataset SQLite，不写 PG。
+4. `dataset mark-built --dataset-db=...` 检查所有 DATA shard 已 packed、checksum 通过，清空 SQLite 构建期副本记录，置 dataset `built` 并冻结 SQLite。
 
 数据操作与元数据操作分开：
 
@@ -273,16 +273,16 @@ t_segment: (shard=0, file=1, file_offset=0, size=10240)
 
 dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 shard 的两个阶段：
 
-- dataset SQLite 的 `t_shard` / `t_shard_replica`：打包计划和构建期结果；shard 进入 arcset 前，副本以 SQLite 为准。
-- PG 的 `t_shard` / `t_shard_replica`：进入 arcset 后的放置和活副本；一旦出现对应 `(dataset_ref, seq)` 的 DATA shard 行，即完成交接。
+- dataset SQLite 的 `t_shard` / `t_shard_replica`：打包计划和构建期结果；构建阶段以 SQLite 副本记录优先，`dataset mark-built` 清理后只用规范路径。
+- PG 的 `t_shard` / `t_shard_replica`：进入 arcset 后的放置和临时/额外副本；`arcset complete` 后只保留 `t_shard` placement，不依赖副本记录。
 
 交接规则：
 
 - 交接标记是 PG 中存在对应 DATA shard 行；不需要额外状态字段。
 - 交接前：dataset SQLite 副本是权威，用于 `shard pack` 之后、`arcset import-data-shard` 之前。
-- 交接后：PG 副本是权威；移动、复制、删除、恢复只更新 PG，不回写已冻结的 dataset SQLite。
-- dataset SQLite 的副本记录保留为历史快照，不参与 arcset 定位，也不作为第二份独立副本管理。
-- dataset 独立挂载时，SQLite 副本不可用且 dataset 已注册 arcset，可回退 PG 读取；不保证 dataset 根下始终保留副本。
+- 交接后：位置由 PG placement 关系 + 规范路径表达；临时/额外副本可以写入 PG `t_shard_replica`，但不自动创建默认规范路径副本。
+- dataset mark-built 清空 SQLite 副本；旧冻结文件残留记录读取时忽略。
+- dataset 独立挂载时，SQLite 副本不可用且 dataset 已注册 arcset，可按 PG 关系回退 arcset 规范路径或 PG 临时副本位置；不保证 dataset 根下始终保留副本。
 - 一个 dataset 最多注册到一个 arcset（`r_arcset_dataset_ref` 对 `dataset_ref` 唯一），因此按 `dataset_uid + seq` 回退 PG 是确定的。
 
 ## 4. 定位规则
@@ -297,43 +297,50 @@ dataset shard 和 arcset DATA shard 不是两个独立对象，而是同一份 s
 
 三种入口使用相同的 dataset 模式解析规则：
 
-1. 先看 `<dataset_dir>/shard/` 下是否有 shard；有则直接读。
-2. 没有则查该 dataset SQLite 的 `t_shard_replica`；这是构建期快照。
-3. SQLite 副本都不可用时，如果 dataset 已注册到 arcset，再按 `dataset_uid + seq` 查 PG 的 `t_shard_replica`。
-4. dataset 如果未注册 arcset（可移植或独立 dataset），本地和 SQLite 副本都不可用就直接报错，不回退。
-5. PG 回退只用于读取，不修改 dataset SQLite 的副本记录。
+1. dataset 处于 `building` 时，SQLite `t_shard_replica` 中可用的 `global`/`node`/`object` 记录优先，按 `priority`/`state` 解析；`dataset mark-built` 后忽略残留记录。
+2. 无可用副本记录（或显式记录均不可用）时按规范路径回退，同一 shard 全局文件优先于对象存储：
+   1. 全局文件：`<shard_root>/<logical_path>`；未设置 `shard_root` 时为 `<dataset.db 所在目录>/shard/<logical_path>`。
+   2. 若 dataset 已加入 arcset，再查 `<arcset_root>/<partition>/<logical_name>`。
+   3. 对象存储：dataset metadata `shard_object_root` + `<logical_path>`；如果已加入 arcset 且 arcset metadata 有 `object_root`，再查 arcset 对象根 + `<partition>/<logical_name>`。
+   4. 仍不可用返回 `NEED_STAGE`。
+3. 若 dataset 配置 PG 且已注册 arcset，可读取 PG `t_shard_replica` 中该 DATA shard 的临时/额外副本记录（`global`/`node`/`object`），同样优先于规范路径回退。
+4. PG 回退/解析只用于读取，不修改 dataset SQLite 的副本记录；`object` 的 POSIX 映射路径按普通文件读取，URI 形式返回 `NEED_STAGE`。
+5. 未配置 PG 的独立 dataset 不读取 PG，只能使用 SQLite 构建期副本和 dataset 规范位置。
 
-> `shard path` / `shard copy` / `shard verify` / `shard unpack --dataset-seq` 在 dataset 作用域支持本地/SQLite 副本及 PG 回退；`fs mount` 和 `fsck --dataset-db` 也按同一规则解析。`shard unpack` 全量模式仍只读 `shard_root`。
+> `shard path` / `shard copy` / `shard verify` / `shard unpack` / `fs mount` / `fsck --dataset-db` 按同一规则解析；全量 `shard unpack` 也使用解析后的路径。
 
 ### 4.2 arcset 级
 
-arcset 模式只以 PG 为准，不读取 dataset SQLite 的副本快照。
+arcset 模式只以 PG 为准，不读取 dataset SQLite 的构建期副本记录。
 
-1. 从 PG 取 `t_shard` 和 `t_shard_replica`。
+1. 从 PG 取 `t_shard` 和 `t_shard_replica`（PG 副本记录只保存临时/额外副本位置）。
 2. 按 `priority` 依次解析副本：
    - `global`：`<root or default_root/current_path>/<rel_path 或 logical_path>`
    - `node`：当前节点 == `node_ip` 时用 `<root>/<rel_path 或 logical_path>`；否则 NEED_STAGE
-   - `object`：当前 packfs 不读取，NEED_STAGE；由下游项目按 pool + key 取回。
-   - `offline`：当前 packfs 不读取，NEED_STAGE；由下游项目按介质编号取回。
-3. 校验 size / checksum；失败时尝试下一副本，全部失败则报错。
-4. 没有可访问副本 → NEED_STAGE。
+   - `object`：`root` 为 POSIX 映射路径时按文件读取；为 URI 时返回 NEED_STAGE，由下游映射/取回到文件后读取。
+3. 无可用副本记录或显式记录都不可用时，按规范路径回退：
+   1. 全局文件：`<arcset default_root/current_path>/<partition>/<logical_name>`；DATA shard 再按 PG 关系回退到 dataset 规范 shard 路径。
+   2. 对象存储：`<arcset object_root>/<partition>/<logical_name>`；DATA shard 再按 PG 关系回退到 dataset 的 `shard_object_root` + dataset 逻辑路径。
+   3. 仍不可用返回 `NEED_STAGE`。
+4. 校验 size / checksum；失败时尝试下一副本，全部失败则报错。
 
 默认根：
 
-- 目标模型：dataset metadata 提供 `default_root`（全局默认根）和 `node_root`（节点默认根）；arcset metadata 同。
-- 当前实现：dataset 使用 metadata `shard_root`，未设置时为 `<dataset_dir>/shard/`；arcset 使用 `default_root`（若已写入），否则回退 `current_path`；`node_root` 尚未写入。
+- dataset 使用 metadata `shard_root`（未设置时为 `<dataset_dir>/shard/`）和可选 `shard_object_root`。
+- arcset 使用 metadata `default_root`（若已写入），否则回退 `current_path`；可选 `object_root`。`node_root` 尚未写入。
 - `global` 的 `root` 为空时：DATA 仍属于 dataset 时用 dataset 的 `shard_root`；EC/PAD 或已复制到 arcset 目录的 shard 用 arcset 的 `default_root`/`current_path`。
+- `object` 的 `root` 为空时使用对应对象规范根；无对象规范根且非 POSIX 映射时返回 NEED_STAGE。
 - `node` 的 `root` 为空时：当前同样回退上述根；`node_root` 写入后切换为节点默认根。
-- `object`/`offline` 只存元数据，当前 packfs 不读取；root 按下游约定填写。
 
 ### 4.3 约定
 
-- `dataset.db` 冻结后，SQLite 的 `t_shard_replica` 只作构建期历史快照；arcset 级以及交接后的 shard 均以 PG 的 `t_shard_replica` 为准。
-- dataset 模式在 SQLite 副本不可用且 dataset 已注册时，可回退 PG；回退只读，不回写 SQLite。
+- `dataset mark-built` 清空 SQLite 构建期副本并冻结；`arcset complete` 清空该 arcset 的 PG 副本；旧 `offline` 副本记录忽略并在清理时移除。
+- 解析阶段只读，不修改数据库；不可用副本记录会继续回退规范路径。
 - 本地文件存在但校验失败时报错，并尝试其他副本。
-- `NEED_STAGE` 输出 shard 列表（节点/对象池/介质、rel_path 或 logical_path），供流水线取数。
-- `stripe ec`、`stripe recover`、`stripe validate` 和 `shard unpack --dataset-seq` 要求所需 shard 至少有一个可访问副本；否则 fail-fast。全量 `shard unpack` 当前只读 `shard_root`。`fs mount` 只需元数据可读，缺失 shard 在 `open` 时返回错误。
-- 构建期副本由 `dataset import-shard` 写入 dataset SQLite；交接后的副本新增/删除由 router 调 `arcset add-replica`/`remove-replica` 更新 PG；只读命令不改库。
+- `NEED_STAGE` 输出 shard 列表（节点/对象池、rel_path 或 logical_path），供流水线取数。
+- `stripe ec`、`stripe recover`、`stripe validate` 和 `shard unpack` 要求所需 shard 至少有一个可访问副本；否则 fail-fast。`fs mount` 只需元数据可读，缺失 shard 在 `open` 时返回错误。
+- 构建期副本由 `dataset import-shard` 写入 dataset SQLite；交接后的临时/额外副本由 router 调 `arcset add-replica`/`remove-replica` 更新 PG；`arcset complete` 会清理全部 PG 副本。只读命令不改库。
+- `shard path` 在无可用显式副本且规范路径也不可用时输出合成的 `NEED_STAGE` 条目；可用时输出合成的规范路径条目（全局文件为 `kind=global`，对象存储为 `kind=object`），保持调用方兼容。
 
 ## 5. packfs-cli 结果元数据
 
@@ -356,10 +363,10 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 默认 location：
 
-- dataset 的 `shard/` 下：`kind=global`，`root` 为实际输出根（`dataset mark-built` 会把等于 dataset `shard_root` 的 `global` 副本 root 清空；为空时按 dataset `shard_root` 解析），`rel_path=<shard_name>`
+- dataset 的 `shard/` 下：`kind=global`，`root` 为实际输出根（`dataset mark-built` 会清空 SQLite 构建期副本记录；定稿后按 dataset `shard_root`/规范目录解析），`rel_path=<shard_name>`
 - 节点本地：`kind=node`，`node_ip` 由路由模块提供，`root` 为节点绝对路径，`rel_path=<shard_name>`
-- 对象存储：`kind=object`，`root` 为池名，`rel_path` 为对象 key；仅元数据，当前 packfs 不读取
-- 离线介质：`kind=offline`，`root` 为介质编号，`rel_path` 为介质内路径；仅元数据，当前 packfs 不读取
+- 对象存储：`kind=object`，`root` 为对象存储根（POSIX 映射路径或 URI），`rel_path` 为对象 key/相对路径；POSIX 映射路径可直接读取，URI 当前返回 NEED_STAGE 由下游映射/取回
+- 离线介质不再使用 packfs 副本类型；磁带/离线位置由下游（exastore）管理
 
 ### 5.2 EC/PAD shard（`stripe ec` / `stripe pad`）
 
@@ -373,8 +380,9 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 
 默认 location：
 
-- arcset 目录：`kind=global`，`root` 为实际输出根（当前写绝对路径；为空时按 arcset `default_root`/`current_path` 解析），`rel_path=<partition>/<logical_name>`
+- arcset 目录：`kind=global`，`root` 为实际输出根（为空时按 arcset `default_root`/`current_path` 解析），`rel_path=<partition>/<logical_name>`；规范默认路径在 `arcset import-parity`/`arcset add-replica` 中不写入 PG 副本表。
 - 节点本地：`kind=node`，`node_ip`，`root` 为节点绝对路径，`rel_path=<partition>/<logical_name>`
+- 额外对象位置：`kind=object`，`root` 为对象存储根（POSIX 映射路径或 URI），`rel_path=<partition>/<logical_name>` 或对象 key；URI 当前返回 NEED_STAGE。
 
 ### 5.3 DATA 进入 arcset（`arcset import-data-shard`）
 
@@ -383,15 +391,15 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
 - `dataset_uid`、`dataset_seq`
 - `partition`、`group_no`、`stripe_seq`、`pos`
 - `logical_path`
-- `replicas`：仍指向 dataset 的 `global`/`node` 根，`rel_path=<shard_name>`
+- 只写 PG placement 关系，不自动写 `t_shard_replica`；定稿后的 DATA shard 通过 arcset 规范路径或 dataset 规范路径回退解析。
 
-跨节点传输或复制后，由路由模块追加/替换为指向 arcset 规范路径的 location。
+跨节点传输或复制后，由路由模块按需登记 `node`/额外 `object`/非默认 `global` 副本；`arcset complete` 清空这些临时/额外副本记录。
 
 ## 6. 未闭环问题
 
-1. **对象存储/离线介质（已定）**：packfs 只存元数据，当前只实现 `global`/`node` 读取；`object`/`offline` 由下游项目实现。剩余问题只是下游取回后如何回写 staging 副本。
+1. **对象存储/离线介质（已定）**：副本类型保留 `global`/`node`/`object`，移除 `offline`；`object` 的 POSIX 映射路径可按文件读取，URI 形式返回 NEED_STAGE，由下游映射/取回后按文件接口读取；离线/磁带位置由 exastore 管理。
 2. **`rel_path` 为空时的语义（已定）**：`t_shard_replica.rel_path` 为空表示与 `logical_path` 相同；非空表示物理路径不同。所有副本遵循该规则。
-3. **默认根字段**：dataset/arcset metadata 的 `default_root`、`node_root` 字段命名和写入时机；`object`/`offline` 的 root 由下游填写。
+3. **默认根字段**：dataset metadata 使用 `shard_root`/`shard_object_root`，arcset metadata 使用 `default_root`/`object_root`/`current_path`；`node_root` 尚未写入；对象 URI 由下游映射或 staging 后按文件路径访问。
 4. **副本校验与回退**：是否每副本单独存 `checksum`/`verified_at`；校验失败时是否自动尝试下一副本。
 5. **副本迁移原子性**：先加新 location、校验通过、再删旧 location；`priority`/`state` 如何配合。
 6. **`shard pack` 输出接口（已定）**：`shard pack --dataset-db --dataset-seq` 读 `t_shard`/`t_segment`，只输出 `shards.tsv` + `replicas.tsv`，不写库；`dataset import-shard` 入库。剩余问题是 TSV 字段版本化。
@@ -443,7 +451,7 @@ CLI 现有 JSON 输出可供人工查看；控制面入库建议使用 `--metada
    packfs arcset import-data-shard --id=1 --dataset-uid=... --dataset-seq=N
    ```
 
-   每次只登记一个 packed shard；只写 PG placement + replica，不移动文件。位置由 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算，调用方可以乱序循环。若目标槽位已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `ec_state=stale`。
+   每次只登记一个 packed shard；只写 PG placement，不自动写默认副本记录，不移动文件。位置由 `global_order = 前面 dataset 的 shard_count + dataset_seq` 计算，调用方可以乱序循环。若目标槽位已有 PAD，替换 PAD 行并删除该 stripe 的 EC 行，置 `ec_state=stale`。
 
 5. **EC 与 PAD**
 

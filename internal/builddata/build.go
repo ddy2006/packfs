@@ -264,14 +264,14 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 
 	shardRoot, _ := ds.Metadata["shard_root"].(string)
 	if shardRoot == "" {
-		shardRoot = ds.CurrentPath
+		shardRoot = filepath.Join(filepath.Dir(rel.SQLitePath), "shard")
 	}
 	existing, err := im.store.FindDataShard(ctx, int64(im.a.ID), rel.DatasetRef, sh.Seq)
 	if err != nil {
 		return 0, err
 	}
 	if existing != nil {
-		return 0, im.ensureReplica(ctx, existing.ID, shardRoot, sh.FilePath)
+		return 0, nil
 	}
 
 	group, stripe, pos, partition, err := im.position(rel, sh.Seq)
@@ -350,30 +350,16 @@ func (im *Importer) importShard(ctx context.Context, rel arcset.RelationDatasetR
 	row.Type = "DATA"
 	row.Checksum = stringPtr(sh.Checksum)
 	row.Metadata = map[string]any{"data_bytes": size}
-	if err := persistPlacedShard(ctx, im.store, row, shardRoot, sh.FilePath); err != nil {
+	if err := persistPlacedShard(ctx, im.store, row); err != nil {
 		if isUniqueViolation(err) {
 			existing, findErr := im.store.FindDataShard(ctx, int64(im.a.ID), rel.DatasetRef, sh.Seq)
 			if findErr == nil && existing != nil {
-				return 0, im.ensureReplica(ctx, existing.ID, shardRoot, sh.FilePath)
+				return 0, nil
 			}
 		}
 		return 0, err
 	}
 	return 1, nil
-}
-
-func (im *Importer) ensureReplica(ctx context.Context, shardID int64, root, relPath string) error {
-	replicas, err := im.store.ListShardReplicas(ctx, shardID)
-	if err != nil {
-		return err
-	}
-	if len(replicas) > 0 {
-		return nil
-	}
-	return im.store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
-		ShardID: shardID, Kind: "global", Root: root,
-		RelPath: relPath, State: "online", Priority: 0,
-	})
 }
 
 // position maps dataset_seq to the fixed logical slot derived from the sum of
@@ -415,23 +401,15 @@ func openDataset(ctx context.Context, rel arcset.RelationDatasetRow) (*sql.DB, *
 }
 
 func persistPlacedShard(ctx context.Context, store *arcset.PGStore,
-	row *arcset.ShardRow, shardRoot, shardFile string) error {
+	row *arcset.ShardRow) error {
 	if row.ID == 0 {
-		if err := store.InsertShard(ctx, row); err != nil {
-			return err
-		}
-	} else {
-		if err := store.UpdateShardData(ctx, row); err != nil {
-			return err
-		}
-		if err := store.DeleteShardReplicas(ctx, row.ID); err != nil {
-			return err
-		}
+		return store.InsertShard(ctx, row)
 	}
-	return store.UpsertShardReplica(ctx, &arcset.ReplicaRow{
-		ShardID: row.ID, Kind: "global", Root: shardRoot,
-		RelPath: shardFile, State: "online", Priority: 0,
-	})
+	if err := store.UpdateShardData(ctx, row); err != nil {
+		return err
+	}
+	// A changed placement/path invalidates old temporary or extra replicas.
+	return store.DeleteShardReplicas(ctx, row.ID)
 }
 
 func parseEC(metadata map[string]any) (int, int, error) {

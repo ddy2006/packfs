@@ -22,6 +22,7 @@ func createCmd() *cobra.Command {
 				return errors.NewUsage("--name is required")
 			}
 			targetRoot, _ := cmd.Flags().GetString("target-root")
+			objectRoot, _ := cmd.Flags().GetString("object-root")
 			storeRoot, _ := cmd.Flags().GetString("store-root")
 			if storeRoot == "" {
 				storeRoot = os.Getenv("PACKFS_STORE_ROOT")
@@ -59,6 +60,7 @@ func createCmd() *cobra.Command {
 			result, err := arcsetops.Create(ctx, pool, arcsetops.CreateOptions{
 				Name:              name,
 				TargetRoot:        targetRoot,
+				ObjectRoot:        objectRoot,
 				StoreRoot:         storeRoot,
 				EC:                ecStr,
 				Groups:            groupCount,
@@ -83,6 +85,7 @@ func createCmd() *cobra.Command {
 	}
 	cmd.Flags().String("name", "", "arcset name")
 	cmd.Flags().String("target-root", "", "output directory for shard files (default $PACKFS_STORE_ROOT/arcsets/<arcset_key>)")
+	cmd.Flags().String("object-root", "", "optional canonical object-storage root for arcset shards")
 	cmd.Flags().String("store-root", "", "store root for fixed-directory layout (default $PACKFS_STORE_ROOT)")
 	cmd.Flags().String("ec", "", "erasure code config: k or k+m (e.g. 8 or 8+4)")
 	cmd.Flags().Int("groups", 1, "partition group count")

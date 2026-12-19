@@ -27,6 +27,7 @@ type CreateOptions struct {
 	DatasetDB     string // explicit SQLite path; default ./dataset.db in CLI
 	StoreRoot     string // fixed-directory root; used when DatasetDB and DBDir are empty
 	TargetRoot    string // shard output root (--shard-root)
+	ObjectRoot    string // optional canonical object-storage root (--shard-object-root)
 	Format        string
 	Compress      string
 	ShardMaxBytes int64
@@ -211,6 +212,16 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	meta["compress"] = opts.Compress
 	meta["shard_max_bytes"] = opts.ShardMaxBytes
 	meta["shard_root"] = targetRoot
+	if opts.ObjectRoot != "" {
+		objRoot := opts.ObjectRoot
+		if !strings.Contains(objRoot, "://") {
+			objRoot, err = filepath.Abs(objRoot)
+			if err != nil {
+				return nil, fmt.Errorf("resolve shard object root: %w", err)
+			}
+		}
+		meta["shard_object_root"] = objRoot
+	}
 	if opts.GroupRegex != "" {
 		meta["group_regex"] = opts.GroupRegex
 		meta["group_index"] = opts.GroupIndex
@@ -303,6 +314,9 @@ func BuildAll(ctx context.Context, sqlitePath string) (*dataset.Dataset, int, er
 			return nil, 0, err
 		}
 		for _, rec := range res.Replicas {
+			if !supportedReplicaKind(rec.Kind) {
+				continue
+			}
 			if err := shardStore.UpsertReplica(ctx, &shard.Replica{
 				ShardID: sh.ID, Kind: rec.Kind, NodeIP: rec.NodeIP, Root: rec.Root,
 				RelPath: rec.RelPath, State: rec.State, Priority: rec.Priority,
@@ -341,6 +355,9 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 	ds, err := FindSingle(ctx, store)
 	if err != nil {
 		return nil, err
+	}
+	if ds.Status == "built" {
+		return nil, fmt.Errorf("dataset %s is already built; build-stage metadata cannot be imported", ds.UID)
 	}
 	shards, replicas, err := shardmeta.ReadDataset(metadataDir)
 	if err != nil {
@@ -394,6 +411,9 @@ func ImportShard(ctx context.Context, sqlitePath, metadataDir string) (*ImportRe
 	}
 
 	for _, rec := range replicas {
+		if !supportedReplicaKind(rec.Kind) {
+			continue
+		}
 		if rec.DatasetUID != "" && rec.DatasetUID != ds.UID {
 			return nil, fmt.Errorf("metadata belongs to dataset %s, not %s", rec.DatasetUID, ds.UID)
 		}
@@ -424,12 +444,19 @@ func AddReplica(ctx context.Context, sqlitePath, metadataDir string) (int, error
 	if err != nil {
 		return 0, err
 	}
+	if ds.Status == "built" {
+		return 0, fmt.Errorf("dataset %s is already built; replica records are build-stage only", ds.UID)
+	}
 	replicas, err := shardmeta.ReadDatasetReplicas(metadataDir)
 	if err != nil {
 		return 0, err
 	}
 	shardStore := shard.NewDatasetStore(dsDB)
+	added := 0
 	for _, rec := range replicas {
+		if !supportedReplicaKind(rec.Kind) {
+			continue
+		}
 		if rec.DatasetUID != "" && rec.DatasetUID != ds.UID {
 			return 0, fmt.Errorf("metadata belongs to dataset %s, not %s", rec.DatasetUID, ds.UID)
 		}
@@ -443,8 +470,9 @@ func AddReplica(ctx context.Context, sqlitePath, metadataDir string) (int, error
 		}); err != nil {
 			return 0, err
 		}
+		added++
 	}
-	return len(replicas), nil
+	return added, nil
 }
 
 // RemoveReplica deletes replicas matching the given key.
@@ -458,6 +486,9 @@ func RemoveReplica(ctx context.Context, sqlitePath string, seq int, kind, nodeIP
 	ds, err := FindSingle(ctx, store)
 	if err != nil {
 		return 0, err
+	}
+	if ds.Status == "built" {
+		return 0, fmt.Errorf("dataset %s is already built; replica records are frozen", ds.UID)
 	}
 	sh, err := shard.NewDatasetStore(dsDB).FindBySeq(ctx, ds.ID, seq)
 	if err != nil {
@@ -535,7 +566,11 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 	shardRoot := metaString(ds.Metadata, "shard_root")
 	root := shardRoot
 	if root == "" {
-		root = ds.CurrentPath
+		root = filepath.Join(filepath.Dir(sqlitePath), "shard")
+	}
+	objectRoot := metaString(ds.Metadata, "shard_object_root")
+	if objectRoot == "" {
+		objectRoot = metaString(ds.Metadata, "object_root")
 	}
 	for _, sh := range shards {
 		if sh.State != "packed" {
@@ -544,9 +579,15 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 		path := ""
 		replicas, _ := shardStore.ListReplicas(ctx, sh.ID)
 		for _, r := range replicas {
+			if !supportedReplicaKind(r.Kind) {
+				continue
+			}
 			rroot := r.Root
 			if rroot == "" {
 				rroot = root
+			}
+			if strings.Contains(rroot, "://") {
+				continue
 			}
 			rel := r.RelPath
 			if rel == "" {
@@ -560,6 +601,13 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 		}
 		if path == "" {
 			path = filepath.Join(root, sh.FilePath)
+			if _, err := os.Stat(path); err != nil && objectRoot != "" &&
+				!strings.Contains(objectRoot, "://") {
+				objectPath := filepath.Join(objectRoot, sh.FilePath)
+				if _, objErr := os.Stat(objectPath); objErr == nil {
+					path = objectPath
+				}
+			}
 		}
 		info, err := os.Stat(path)
 		if err != nil {
@@ -579,10 +627,8 @@ func MarkBuiltWithOptions(ctx context.Context, sqlitePath string, opts MarkBuilt
 			}
 		}
 	}
-	if shardRoot != "" {
-		if _, err := shardStore.ClearGlobalReplicaRoots(ctx, shardRoot); err != nil {
-			return nil, 0, err
-		}
+	if _, err := shardStore.DeleteAllReplicas(ctx); err != nil {
+		return nil, 0, fmt.Errorf("clean build-stage replicas: %w", err)
 	}
 	if ds.Metadata == nil {
 		ds.Metadata = map[string]any{}
@@ -824,6 +870,10 @@ func planShards(ctx context.Context, dsDB *sql.DB, store *dataset.DatasetStore,
 }
 
 func intPtr(v int) *int { return &v }
+
+func supportedReplicaKind(kind string) bool {
+	return kind == "global" || kind == "node" || kind == "object"
+}
 
 func metaString(m map[string]any, key string) string {
 	if m == nil {

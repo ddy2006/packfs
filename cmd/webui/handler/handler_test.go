@@ -225,7 +225,7 @@ func TestDatasetEndpointsWithoutPostgres(t *testing.T) {
 	if err := json.Unmarshal(env.Data, &shardDetail); err != nil {
 		t.Fatal(err)
 	}
-	if shardDetail.Seq != 0 || shardDetail.SegmentCount == 0 || len(shardDetail.Replicas) == 0 {
+	if shardDetail.Seq != 0 || shardDetail.SegmentCount == 0 || len(shardDetail.Replicas) != 0 {
 		t.Fatalf("unexpected shard detail: %+v", shardDetail)
 	}
 
