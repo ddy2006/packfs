@@ -282,6 +282,9 @@ func ResolveArcset(ctx context.Context, pool *pgxpool.Pool, arcsetID int64, filt
 			FileSize: row.FileSize}
 		if row.DatasetRef != nil {
 			sp.DatasetRef = *row.DatasetRef
+			if rel, ok := relationsByRef[*row.DatasetRef]; ok {
+				sp.DatasetUID = rel.UID
+			}
 		}
 		if row.DatasetKey != nil {
 			sp.DatasetKey = *row.DatasetKey

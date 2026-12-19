@@ -23,6 +23,7 @@ func Command() *cobra.Command {
 	cmd.AddCommand(touchAccessCmd())
 	cmd.AddCommand(listShardsCmd())
 	cmd.AddCommand(listFilesCmd())
+	cmd.AddCommand(readFileCmd())
 	cmd.AddCommand(listCmd())
 	return cmd
 }

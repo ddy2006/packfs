@@ -2,12 +2,14 @@ package copyops_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"github.com/ddy2006/packfs/internal/checksum"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/ddy2006/packfs/internal/checksum"
 	"github.com/ddy2006/packfs/internal/copyops"
 	"github.com/ddy2006/packfs/internal/location"
 )
@@ -52,6 +54,25 @@ func TestCopyIOModes(t *testing.T) {
 				t.Fatalf("copied data=%q", got)
 			}
 		})
+	}
+}
+
+func TestResultJSONUsesSnakeCase(t *testing.T) {
+	data, err := json.Marshal(copyops.Result{
+		DatasetSeq: 2, LogicalPath: "0/002", TargetPath: "/stage/0/002",
+		TargetKind: "global", TargetRoot: "/stage", FileSize: 12, Checksum: "abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(data)
+	for _, want := range []string{
+		`"dataset_seq":2`, `"logical_path":"0/002"`, `"target_path":"/stage/0/002"`,
+		`"target_kind":"global"`, `"target_root":"/stage"`, `"file_size":12`, `"checksum":"abc"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("result JSON missing %s: %s", want, out)
+		}
 	}
 }
 

@@ -53,6 +53,7 @@
 | `dataset register` | 登记或刷新单个 dataset 的 PG 摘要（历史数据补登记） |
 | `dataset sync` | 扫描目录，批量补登记 dataset 摘要 |
 | `dataset touch-access` | 更新 dataset 级 `last_access_at`，供 packfs 直接访问和 exastore 等外部调用 |
+| `dataset read-file` | 按 dataset 文件路径流式读取单文件内容（复用 FUSE 索引与定位） |
 | `dataset list-shards` | 只读查询计划/packed 状态 |
 | `dataset list` | 扫描 dataset 目录，列出现有 dataset |
 
@@ -320,6 +321,7 @@ packfs dataset mark-built [--dataset-db=./dataset.db] [--io-mode=stream|legacy]
 
 ```sh
 packfs dataset list-shards [--dataset-db=./dataset.db] [--state=planned|packed]
+packfs dataset read-file [--dataset-db=./dataset.db] --file-path=REL [--output=FILE]
 packfs dataset list [--dataset-dir=DIR] [--name=...] [--status=building|built]
 ```
 
@@ -335,7 +337,8 @@ packfs dataset touch-access [--dataset-db=./dataset.db | --dataset-uid=UID]
 ```
 
 - `register` / `sync` 用于历史 dataset 或未配置 PG 时创建的 dataset 补登记：从 SQLite 读取 dataset 与 shard，写入 `t_dataset_ref` 和 `t_dataset_shard_summary`；要求配置 PG。
-- `touch-access` 单调更新 dataset 级 `t_dataset_ref.last_access_at`；`--dataset-db` 模式在未登记时先补登记；`--dataset-uid` 模式要求已登记。`shard unpack`、`shard copy` 和 FUSE 实际读取会调用同一更新入口；`shard path` / `verify` / `fsck` / 列表检索不更新。
+- `touch-access` 单调更新 dataset 级 `t_dataset_ref.last_access_at`；`--dataset-db` 模式在未登记时先补登记；`--dataset-uid` 模式要求已登记。`shard unpack`、`shard copy`、`dataset read-file` 和 FUSE 实际读取会调用同一更新入口；`shard path` / `verify` / `fsck` / 列表检索不更新。
+- `read-file` 基于 `fsops.OpenDataset` 构建索引，按 `file-path` 顺序输出文件内容到 stdout（或 `--output` 指定的文件）；要求 dataset 已 built 且磁盘副本可用。
 
 ## 5. arcset 控制面
 

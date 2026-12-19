@@ -28,14 +28,15 @@ type Options struct {
 
 // Result describes one copied shard.
 type Result struct {
-	LogicalPath string
-	SourcePath  string
-	TargetPath  string
-	TargetKind  string
-	TargetNode  string
-	TargetRoot  string
-	FileSize    int64
-	Checksum    string
+	DatasetSeq  int    `json:"dataset_seq"`
+	LogicalPath string `json:"logical_path"`
+	SourcePath  string `json:"source_path"`
+	TargetPath  string `json:"target_path"`
+	TargetKind  string `json:"target_kind"`
+	TargetNode  string `json:"target_node,omitempty"`
+	TargetRoot  string `json:"target_root"`
+	FileSize    int64  `json:"file_size"`
+	Checksum    string `json:"checksum"`
 }
 
 // Copy copies each shard to ToRoot/<logical_path>.
@@ -77,7 +78,7 @@ func Copy(ctx context.Context, opts Options) ([]Result, error) {
 			size = info.Size()
 		}
 		out = append(out, Result{
-			LogicalPath: sh.LogicalPath, SourcePath: src.Path, TargetPath: targetPath,
+			DatasetSeq: sh.DatasetSeq, LogicalPath: sh.LogicalPath, SourcePath: src.Path, TargetPath: targetPath,
 			TargetKind: opts.ToKind, TargetNode: opts.ToNode, TargetRoot: toRoot,
 			FileSize: size, Checksum: sum,
 		})

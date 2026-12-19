@@ -75,6 +75,7 @@ packfs dataset mark-built --dataset-db=...
 packfs dataset register --dataset-db=...                    # 补登记 PG dataset/shard 摘要
 packfs dataset sync --dataset-dir=...                       # 批量补登记
 packfs dataset touch-access --dataset-db=... | --dataset-uid=...
+packfs dataset read-file --dataset-db=... --file-path=... [--output=...]  # 流式读取单文件（复用 FUSE 索引）
 packfs dataset list-shards --dataset-db=... [--state=planned|packed]
 packfs dataset list [--dataset-dir=...]
 
