@@ -32,7 +32,10 @@ type fileInterval struct {
 }
 
 // parsePlanFile parses plan.tsv and validates it against the scanned files.
-func parsePlanFile(path string, files []*dataset.File) ([]planShard, error) {
+func parsePlanFile(path string, files []*dataset.File, format string, shardMaxBytes int64) ([]planShard, error) {
+	if format == "" {
+		format = "bin"
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open plan file: %w", err)
@@ -93,6 +96,8 @@ func parsePlanFile(path string, files []*dataset.File) ([]planShard, error) {
 			idx = len(shards)
 			indexByName[name] = idx
 			shards = append(shards, planShard{Name: name})
+		} else if idx != len(shards)-1 {
+			return nil, fmt.Errorf("plan line %d: shard %q appears non-contiguously", lineNo, name)
 		}
 		shards[idx].Segments = append(shards[idx].Segments, planSegment{
 			FilePath: filePath,
@@ -120,6 +125,7 @@ func parsePlanFile(path string, files []*dataset.File) ([]planShard, error) {
 			return nil, err
 		}
 		seenSegments := make(map[string]bool, len(sh.Segments))
+		var shardSize int64
 		for _, seg := range sh.Segments {
 			if err := validatePlanPath(seg.FilePath); err != nil {
 				return nil, fmt.Errorf("shard %q: %w", sh.Name, err)
@@ -141,6 +147,23 @@ func parsePlanFile(path string, files []*dataset.File) ([]planShard, error) {
 			if seg.Offset > fileSize || effectiveSize > fileSize-seg.Offset {
 				return nil, fmt.Errorf("shard %q: file %q offset+size exceeds file size %d",
 					sh.Name, seg.FilePath, fileSize)
+			}
+			if format != "bin" {
+				if seg.Offset != 0 {
+					return nil, fmt.Errorf("shard %q: %s does not support split segments (file %q offset %d)",
+						sh.Name, format, seg.FilePath, seg.Offset)
+				}
+				if seg.Size > 0 && seg.Size != fileSize {
+					return nil, fmt.Errorf("shard %q: %s does not support partial file segments (file %q size %d file_size %d)",
+						sh.Name, format, seg.FilePath, seg.Size, fileSize)
+				}
+			}
+			if shardMaxBytes > 0 {
+				if effectiveSize > shardMaxBytes-shardSize {
+					return nil, fmt.Errorf("shard %q planned size exceeds shard_max_bytes %d",
+						sh.Name, shardMaxBytes)
+				}
+				shardSize += effectiveSize
 			}
 			key := fmt.Sprintf("%s\x00%d\x00%d", seg.FilePath, seg.Offset, effectiveSize)
 			if seenSegments[key] {

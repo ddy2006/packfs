@@ -27,7 +27,7 @@ shard_name	file_path	offset	size
 1177940019_1177940020_ch133.tar.zst	1177938016/1177938016_1177940019_ch133.dat	0	0
 1177940019_1177940020_ch133.tar.zst	1177938016/1177938016_1177940020_ch133.dat	0	0
 `)
-	shards, err := parsePlanFile(path, files)
+	shards, err := parsePlanFile(path, files, "tar", 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ shard_name	file_path	offset	size
 first.tar	a.dat	0	4
 second.tar	a.dat	4	6
 `)
-	shards, err := parsePlanFile(path, files)
+	shards, err := parsePlanFile(path, files, "bin", 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +70,48 @@ func TestParsePlanFileRejectsInvalid(t *testing.T) {
 		"shard_name\tfile_path\toffset\tsize\nx\ta.dat\t0\t0\n",
 	}
 	for i, content := range cases {
-		if _, err := parsePlanFile(writePlan(t, content), files); err == nil {
+		if _, err := parsePlanFile(writePlan(t, content), files, "bin", 1<<20); err == nil {
 			t.Fatalf("case %d: expected error", i)
 		}
+	}
+}
+
+func TestParsePlanFileRejectsShardOversize(t *testing.T) {
+	files := []*dataset.File{
+		{FilePath: "a.dat", FileSize: 10},
+		{FilePath: "b.dat", FileSize: 10},
+	}
+	path := writePlan(t, `# packfs-plan v1
+shard_name	file_path	offset	size
+x	a.dat	0	0
+x	b.dat	0	0
+`)
+	if _, err := parsePlanFile(path, files, "bin", 15); err == nil {
+		t.Fatal("expected shard size error")
+	}
+}
+
+func TestParsePlanFileRejectsNonContiguousShard(t *testing.T) {
+	files := []*dataset.File{{FilePath: "a.dat", FileSize: 10}}
+	path := writePlan(t, `# packfs-plan v1
+shard_name	file_path	offset	size
+x	a.dat	0	4
+y	a.dat	4	6
+x	a.dat	0	4
+`)
+	if _, err := parsePlanFile(path, files, "bin", 1<<20); err == nil {
+		t.Fatal("expected non-contiguous shard error")
+	}
+}
+
+func TestParsePlanFileRejectsArchiveSplit(t *testing.T) {
+	files := []*dataset.File{{FilePath: "a.dat", FileSize: 10}}
+	path := writePlan(t, `# packfs-plan v1
+shard_name	file_path	offset	size
+first.tar	a.dat	0	4
+second.tar	a.dat	4	6
+`)
+	if _, err := parsePlanFile(path, files, "tar", 1<<20); err == nil {
+		t.Fatal("expected tar split error")
 	}
 }

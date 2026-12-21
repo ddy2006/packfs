@@ -47,7 +47,10 @@ func GenerateShardDefsGrouped(files []*File, shardMaxBytes int64, datasetID int,
 			if end > len(group) {
 				end = len(group)
 			}
-			defs := GenerateShardDefsForFormat(group[start:end], shardMaxBytes, datasetID, format)
+			defs, err := GenerateShardDefsForFormat(group[start:end], shardMaxBytes, datasetID, format)
+			if err != nil {
+				return nil, err
+			}
 			out = append(out, defs...)
 		}
 	}

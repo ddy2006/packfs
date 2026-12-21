@@ -53,8 +53,9 @@ shard_name	file_path	offset	size
 
 - 首行 `# packfs-plan v1` 固定；plan 在 dataset 创建前生成，因此不包含 `dataset_uid`。
 - 表头必须为 `shard_name\tfile_path\toffset\tsize`。
-- 同一个 `shard_name` 的多行组成一个 shard；按首次出现顺序分配 `dataset_seq`（0..N-1）。
+- 同一个 `shard_name` 的多行必须连续出现，组成一个 shard；shard 顺序按块顺序分配 `dataset_seq`（0..N-1），块内行顺序即 segment 顺序。
 - `file_path` 是相对 dataset 根的路径，必须与扫描出的 `t_file.file_path` 完全一致。
+- 文件是否跨 shard 不增加独立字段：同一 `file_path` 在多个 `shard_name` 中出现即表示跨 shard；不跨 shard 时不得拆分。
 - `offset=0,size=0` 表示完整文件；`offset>0` 时必须给出 `size>0`。
 - `size` 是原始文件字节数，不是压缩后大小。
 - `shard_name` 只允许单层文件名，不允许路径分隔符；`shard_name` 和 `file_path` 都不允许制表符或换行。
@@ -63,6 +64,9 @@ shard_name	file_path	offset	size
 - 每个 shard 至少一个 segment；整个文件至少一行数据。
 - 扫描出的每个源文件必须被 segment 完整覆盖：区间从 0 到 `file_size`，不能有洞或重叠。只出现部分字节不算覆盖。
 - `size=0` 只有在 `offset=0` 时表示完整文件；否则必须显式给出 `size`。
+- 每个 shard 内所有 segment 的有效原始字节数之和不得超过 `shard_max_bytes`。
+- `bin` 默认划分策略：不大于 `shard_max_bytes` 的文件不拆分，放不下时提前关闭当前 shard（允许未填满）；只有大于 `shard_max_bytes` 的文件才从新 shard 开始按上限切分，最后一个余量 shard 可继续接纳后续能完整放入的小文件。
+- `tar`/`iso` 不允许拆文件：segment 必须 `offset=0` 且为完整文件；文件大于 `shard_max_bytes` 时创建阶段直接报错。
 
 ## 4. 校验与原子性
 
@@ -72,16 +76,18 @@ shard_name	file_path	offset	size
 - 所有 `file_path` 都能映射到扫描出的文件；
 - 所有扫描出的文件都在 plan 中出现；
 - `offset`、`size` 不越界，segment 不重复；
-- `shard_name` 非空、唯一、无路径分隔符；
+- `shard_name` 非空、无路径分隔符，且同一 `shard_name` 的行连续出现；
+- 每个 shard 的有效原始字节数之和不超过 `shard_max_bytes`；
+- `tar`/`iso` 不允许部分文件 segment 或拆分文件，文件不得大于 `shard_max_bytes`；
 - 分配出的 `dataset_seq` 连续。
 
 任何一项失败，`dataset create` 失败，不能留下半个 dataset。实现上应先扫描并校验，再创建 dataset、文件记录和 shard/segment 计划；必要时使用临时 DB 或事务。
 
-不传 `--plan-file` 时，平台生成默认 `<seq>.<format>` 计划，行为与当前版本一致。
+不传 `--plan-file` 时，平台按 `bin` 的“不拆普通文件、只拆超限文件”策略生成默认 `<seq>.<format>` 计划。
 
 ## 5. 平台缺省计划
 
-`dataset create` 缺省仍生成 `<seq>.<format>` 名称，并把计划写入 SQLite。平台不导出默认 plan 文件。
+`dataset create` 缺省生成 `<seq>.<format>` 名称并把计划写入 SQLite；`bin` 下普通文件不拆分，只有超过 `shard_max_bytes` 的文件才跨 shard，`tar`/`iso` 遇到超限文件在创建阶段报错。平台不导出默认 plan 文件。
 
 如果应用需要“基于默认计划再修改”，暂时需要自己重新生成完整 plan；后续确有需求时再增加独立的 `dataset export-plan`，不要塞回 create。
 

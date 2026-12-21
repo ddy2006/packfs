@@ -86,7 +86,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		customPlan, err = parsePlanFile(opts.PlanFile, scan.Files)
+		customPlan, err = parsePlanFile(opts.PlanFile, scan.Files, format, opts.ShardMaxBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -881,7 +881,10 @@ func planShards(ctx context.Context, dsDB *sql.DB, store *dataset.DatasetStore,
 			return 0, err
 		}
 	} else {
-		defs = dataset.GenerateShardDefsForFormat(files, shardMaxBytes, ds.ID, format)
+		defs, err = dataset.GenerateShardDefsForFormat(files, shardMaxBytes, ds.ID, format)
+		if err != nil {
+			return 0, err
+		}
 	}
 	fileIDs, err := store.FileIDsByPath(ctx, ds.ID)
 	if err != nil {
